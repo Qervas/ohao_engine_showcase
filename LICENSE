@@ -1,0 +1,11 @@
+Copyright (c) 2024-2026 Qervas (https://github.com/Qervas). All rights reserved.
+
+This repository shows images of the OHAO engine and describes it. Its text and images may be viewed and linked to.
+They may not be copied, redistributed, modified, or used to train, fine-tune or evaluate a machine-learning model,
+without written permission from the copyright holder.
+
+The third-party models shown in the images remain under their own licences (README.md, "Credits").
+
+The OHAO engine itself is not in this repository. It is licensed separately, under the OHAO Engine License.
+
+OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32
