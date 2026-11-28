@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Fresnel, metals and lost energy | Drawing Light</title>
+<meta name="description" content="Fresnel reflectance at dielectrics and conductors, why Schlick's polynomial survives, the F82-tint model for metals, and the energy a single-scattering microfacet BRDF loses, put back by Kulla and Conty's lobe and by Turquin's scaling and judged against the exact random walk.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch04.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 4</p>
+    <h1>Fresnel, metals and lost energy</h1>
+    <p class="lede">A facet is a mirror, but no mirror reflects everything. How much it reflects depends on what it
+    is made of and on the angle at which light arrives. This chapter derives Fresnel's equations, the approximations
+    renderers use for them and the model OpenPBR uses for metals; then it measures the light a single-scattering
+    microfacet model throws away, and judges the two ways of putting it back against the exact answer.</p>
+  </header>
+
+  <h2 id="dielectric"><span class="sn">4.1</span>Fresnel at a smooth interface</h2>
+  <p>Light meeting the boundary between two media, of refractive indices \(\eta_1\) on its side and \(\eta_2\) on
+  the other, splits into a reflected and a refracted part. The refracted direction obeys Snell's law,
+  \(\eta_1\sin\theta_i = \eta_2\sin\theta_t\). How the power splits follows from Maxwell's equations at the
+  boundary, which require the components of the electric and magnetic fields along the surface to be continuous
+  across it (<a class="cite" href="#r-born99">Born and Wolf 1999</a>). The answer depends on the polarisation. For
+  light polarised perpendicular to the plane of incidence (\(s\)) and parallel to it (\(p\)), the reflected
+  amplitudes are</p>
+  $$r_s = \frac{\eta_1\cos\theta_i-\eta_2\cos\theta_t}{\eta_1\cos\theta_i+\eta_2\cos\theta_t},\qquad
+    r_p = \frac{\eta_2\cos\theta_i-\eta_1\cos\theta_t}{\eta_2\cos\theta_i+\eta_1\cos\theta_t}. \tag{4.1}$$
+  <p>A renderer treats light as unpolarised, an even mix of the two, so the reflectance is the mean of the two
+  squared amplitudes. A smooth interface absorbs nothing, so what it does not reflect it transmits:</p>
+  $$\qp{F} = \tfrac12\big(r_s^2+r_p^2\big),\qquad T = 1-\qp{F}. \tag{4.2}$$
+  <p>Both are fractions of power. The transmitted <em>radiance</em> is \(T\,(\eta_2/\eta_1)^2\) times the
+  incident radiance, because the refracted beam is squeezed into a smaller solid angle, and a path tracer carries
+  that factor across every refraction (<a href="08-path-tracing.html#glass">chapter 8</a>). At normal incidence the
+  two amplitudes are equal and opposite, \(r_s = -r_p = (\eta_1-\eta_2)/(\eta_1+\eta_2)\), so</p>
+  $$\qp{F_0} = \left(\frac{\eta_2-\eta_1}{\eta_2+\eta_1}\right)^2, \tag{4.3}$$
+  <p>0.04 for glass in air (\(\eta = 1.5\)), 0.02 for water and 0.17 for diamond (\(\eta = 2.42\)).</p>
+  <p>Two angles shape the rest of the curve. The \(p\) amplitude vanishes when
+  \(\eta_2\cos\theta_i = \eta_1\cos\theta_t\), that is when \(\cos\theta_i/\cos\theta_t = \eta_1/\eta_2\). Snell's
+  law gives the same ratio for \(\sin\theta_t/\sin\theta_i\), so \(\sin\theta_i\cos\theta_i =
+  \sin\theta_t\cos\theta_t\), or \(\sin 2\theta_i = \sin 2\theta_t\). The two angles differ, so
+  \(\theta_i+\theta_t = 90°\): the reflected and refracted rays are perpendicular. Then
+  \(\sin\theta_t = \cos\theta_i\), and Snell's law gives <em id="def-brewster-s-angle">Brewster's angle</em>,</p>
+  $$\tan\theta_B = \frac{\eta_2}{\eta_1},$$
+  <p>56.3° for glass and 53.1° for water. Light reflected there is purely \(s\)-polarised, which is why glare off
+  water is mostly \(s\)-polarised and why sunglasses that block that polarisation cut it. Going from the denser
+  medium into the lighter one, beyond the <em id="def-critical-angle">critical angle</em> \(\sin\theta_c = \eta_2/\eta_1\), Snell's law has
+  no solution and the reflection is total: 41.8° inside glass.</p>
+  <p>Within the critical angle the two sides of an interface are tied together. A ray that refracts from
+  \(\theta_i\) to \(\theta_t\), sent back along its refracted direction, retraces its path, and Stokes's relations
+  between the amplitudes on the two sides say that it is reflected in the same proportion:</p>
+  $$\qp{F}(\theta_i;\ \eta_1\to\eta_2) = \qp{F}(\theta_t;\ \eta_2\to\eta_1). \tag{4.4}$$
+  <p>Seen from inside, the outside curve is squeezed into the cone \(\theta \lt \theta_c\), and beyond it
+  everything is reflected. Every curve rises to 1 at grazing incidence, which is why a lake mirrors the far shore
+  yet lets you see the stones at your feet. Figure 4.1 draws all of this.</p>
+
+  <figure class="wide" id="fig-4-1">
+    <div class="plate">
+      <svg id="fd-plot" viewBox="0 0 760 432" role="img" aria-label="Interactive plot of the reflectance of a smooth dielectric against the angle of incidence, for water, glass or diamond, seen from outside or from inside. Pink curves show the s-polarised, p-polarised and unpolarised reflectance; the p curve falls to zero at Brewster's angle. A dashed white curve is Schlick's approximation. From inside, the reflection becomes total beyond the critical angle. A lower panel shows Schlick's relative error.">
+        <g class="ax" stroke-width="1.2"><path d="M70 40V270H560"/><path d="M233.3 270v6M396.7 270v6M560 270v6M64 155h6M64 40h6"/></g>
+        <path d="M70 155H560M70 40H560" class="grid" stroke-width="1" stroke-dasharray="3 5"/>
+        <g font-size="14" class="t-m">
+          <text x="70" y="292" text-anchor="middle">0°</text><text x="233.3" y="292" text-anchor="middle">30°</text><text x="396.7" y="292" text-anchor="middle">60°</text><text x="560" y="292" text-anchor="middle">90°</text>
+          <text x="60" y="275" text-anchor="end">0</text><text x="60" y="160" text-anchor="end">0.5</text><text x="60" y="45" text-anchor="end">1</text>
+        </g>
+        <path d="M70 316V404" class="ax" stroke-width="1.2"/>
+        <path d="M70 360H560" class="ax" stroke-width="1"/>
+        <path d="M70 316H560M70 404H560" class="grid" stroke-width="1" stroke-dasharray="3 5"/>
+        <g font-size="13" class="t-m">
+          <text x="60" y="320" text-anchor="end">+50%</text><text x="60" y="364" text-anchor="end">0</text><text x="60" y="408" text-anchor="end">−50%</text>
+        </g>
+        <text x="78" y="331" class="lab" font-size="13">Schlick's error relative to the exact curve</text>
+        <text x="315" y="428" class="t-m" font-size="15" text-anchor="middle">angle of incidence</text>
+        <g id="fd-dyn"></g>
+        <g font-size="14" class="t-m">
+          <path d="M588 60h30" class="s-p" stroke-width="3"/><text x="626" y="65">unpolarised</text>
+          <path d="M588 84h30" class="s-p" stroke-width="1.4" stroke-dasharray="2 4"/><text x="626" y="89"><tspan class="m">s</tspan>-polarised</text>
+          <path d="M588 108h30" class="s-p" stroke-width="1.4" stroke-dasharray="7 4"/><text x="626" y="113"><tspan class="m">p</tspan>-polarised</text>
+          <path d="M588 132h30" class="s-w" stroke-width="1.6" stroke-dasharray="5 4"/><text x="626" y="137">Schlick</text>
+          <path d="M588 156h30" class="s-w" stroke-width="1.2" stroke-dasharray="1 4" opacity=".8"/><text x="626" y="161">Schlick on the</text>
+          <text x="626" y="179">incident cosine,</text><text x="626" y="197">from inside</text>
+        </g>
+      </svg>
+      <div class="controls">
+        <div role="group" aria-label="Medium" id="fd-eta" class="group">
+          <button type="button" data-eta="1.33" aria-pressed="false">Water, 1.33</button>
+          <button type="button" data-eta="1.5" aria-pressed="true">Glass, 1.5</button>
+          <button type="button" data-eta="2.42" aria-pressed="false">Diamond, 2.42</button>
+        </div>
+        <div role="group" aria-label="Side of the interface" id="fd-side" class="group">
+          <button type="button" data-side="out" aria-pressed="true">From outside</button>
+          <button type="button" data-side="in" aria-pressed="false">From inside</button>
+        </div>
+      </div>
+      <p class="readout" id="fd-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 4.1</span> Glass reflects 4% of the light that meets it head on and all of
+    the light that grazes it, and nearly all of the change happens in the last 30 degrees. From inside, the same
+    curve is squeezed into the critical cone and the reflection is total beyond it. Schlick's polynomial (dashed) is
+    within a few hundredths everywhere, but 23% low in relative terms near Brewster's angle; from inside it must be
+    evaluated on the cosine outside, and evaluated on the incident cosine (dotted) it misses total reflection
+    altogether.</figcaption>
+  </figure>
+
+  <p>Averaging the two polarisations is exact for one reflection of unpolarised light and approximate after it,
+  because reflected light is partly polarised and the next interface treats its two components differently. Two
+  reflections off glass at Brewster's angle in the same plane of incidence return 1.1% of the light, twice the
+  0.55% that the unpolarised product predicts; in perpendicular planes they return none. Renderers that track
+  polarisation exist (<a class="cite" href="#r-mojzik16">Mojzík et al. 2016</a>;
+  <a class="cite" href="#r-mitsuba3">Mitsuba 3</a>), and the error of ignoring it is largest after two or more
+  specular reflections off glass or water.</p>
+
+  <h2 id="schlick"><span class="sn">4.2</span>Schlick's approximation</h2>
+  <p><a class="cite" href="#r-schlick94">Schlick (1994)</a> noticed that the unpolarised curve is close to a
+  polynomial that matches it at both ends:</p>
+  $$\qp{F}(\theta) \approx \qp{F_0} + (1-\qp{F_0})\,(1-\cos\theta)^5. \tag{4.5}$$
+  <p>It is good to a few hundredths. For glass its largest error is 0.036, at 85°, where the true reflectance is
+  0.61; for water it is 0.060 at 84°, and for diamond 0.076 at 84.5°. In relative terms it is worst where the true
+  curve has a shoulder the polynomial lacks, near Brewster's angle: for glass it is 23% low at 55°.</p>
+  <p>Renderers do not keep it for its cost. The exact formula needs a square root, a division or two and a test
+  for total reflection, little next to the rest of a BRDF. They keep it because (4.5) is affine in \(F_0\),
+  \(F = F_0\big(1-(1-\cos\theta)^5\big) + (1-\cos\theta)^5\), so every integral of a microfacet lobe against
+  Schlick's Fresnel, its directional albedo among them, splits into the material's \(F_0\) times one number plus
+  another, neither of which depends on the material:</p>
+  $$\int_{H^2}\qp{f}\cos\theta_i\,\dd\wi = \qp{F_0}\int_{H^2}\qp{f_1}\big(1-(1-c)^5\big)\cos\theta_i\,\dd\wi
+    + \int_{H^2}\qp{f_1}\,(1-c)^5\cos\theta_i\,\dd\wi, \tag{4.6}$$
+  <p>where \(\qp{f_1}\) is the lobe with \(F = 1\) and \(c = \wi\cdot\qr{\mathbf h}\). The two integrals depend only
+  on roughness and angle, so they are tabulated once. <a class="cite" href="#r-karis13">Karis's (2013)</a>
+  split-sum table for image-based lighting stores exactly these two numbers, and the material's \(F_0\) scales the
+  first of them outside the integral. A Fresnel term that depends on its parameters non-linearly allows no such
+  split. There is a second reason, which section 4.3 comes to: in an RGB renderer the exact equations, as they are
+  commonly used, are no more accurate.</p>
+  <p>Two cautions. Light leaving a denser medium must use the cosine on the lighter side, \(\cos\theta_t\), by
+  (4.4), and reflects totally past the critical angle, which (4.5) knows nothing about: evaluated on the incident
+  cosine inside glass at 40°, it gives 0.04 where the truth is 0.25. And in a microfacet BRDF the angle is the one
+  at the facet, \(\cos\theta = \wi\cdot\qr{\mathbf h}\), not at the macrosurface.</p>
+
+  <h2 id="conductors"><span class="sn">4.3</span>Conductors</h2>
+  <p>A metal's free electrons absorb light within a few tens of nanometres, which shows up as a complex refractive
+  index \(\tilde\eta = n + i\kappa\). The same equations hold with complex arithmetic, the reflectances being
+  squared magnitudes, and in air the reflectance at normal incidence is</p>
+  $$\qp{F_0} = \frac{(n-1)^2+\kappa^2}{(n+1)^2+\kappa^2}. \tag{4.7}$$
+  <p>A large \(\kappa\) pushes \(F_0\) toward 1, which is why metals are bright, and \(n\) and \(\kappa\) vary with
+  wavelength, which is why gold and copper are coloured: their reflectance falls toward the blue.</p>
+  <p>The full curve has a feature Schlick's polynomial cannot produce. No real angle makes a metal's \(r_p\) vanish,
+  but \(|r_p|^2\) still has a minimum, at the <em>pseudo-Brewster angle</em>, which for a large \(|\tilde\eta|\)
+  lies close to \(\tan\theta = |\tilde\eta|\). The \(s\) reflectance rises steadily, so their mean dips a little
+  below \(F_0\) and then climbs to 1 at grazing. For \(\tilde\eta = 1.2+7i\), \(|\tilde\eta| = 7.1\) and the \(p\)
+  minimum is at 81.8°, against \(\arctan 7.1 = 82.0°\); the mean starts at \(F_0 = 0.911\) and reaches its
+  minimum, 0.846, at 81.4°, where (4.5) says 0.950. Where the dip falls, and how far Schlick's polynomial misses
+  it, follow \(|\tilde\eta|\). Aluminium at 550 nm, \(|\tilde\eta| = 6.7\), behaves like the example. Chromium,
+  \(|\tilde\eta| = 4.6\), dips at 73°, and the polynomial misses it by up to 0.20. Gold and copper,
+  \(|\tilde\eta|\) of 2.5 and 2.8, dip by less than 0.002, and the polynomial misses them by at most 0.01 and
+  0.04 (figure 4.2).</p>
+  <p>Measured \(n\) and \(\kappa\) are spectra, and they are no way to paint a material.
+  <a class="cite" href="#r-gulbrandsen14">Gulbrandsen (2014)</a> inverted (4.7): an artist picks the reflectance at
+  normal incidence, \(r = F_0\), and an <em id="def-edge-tint">edge tint</em> \(g\); his mapping returns an \(n\) and a \(\kappa\) per
+  colour channel, and the conductor equations do the rest (he derived the mapping on their common approximate
+  form). Autodesk Standard Surface adopted it (<a class="cite" href="#r-georgiev19">Georgiev et al. 2019</a>). It
+  needs complex Fresnel arithmetic per evaluation, its RGB \(n\) and \(\kappa\) have no physical meaning, and its
+  edge tint is not the reflectance at any angle.</p>
+  <p><a class="cite" href="#r-hoffman19">Hoffman (2019)</a> asked what the exact equations buy in an RGB renderer.
+  They are exact for one wavelength at a time. The true RGB reflectance of a metal is its spectral reflectance
+  weighted by a white illuminant and the colour-matching functions, and no principled rule turns spectral \(n\) and
+  \(\kappa\) into one pair per channel. Of the rules in use, point sampling one wavelength per channel, the most
+  common, makes errors well beyond Schlick's, and the others errors of about the same size; only carefully
+  computed or numerically fitted parameters beat the polynomial, whose error averaged over angles is under 2
+  \(\Delta E\) (CIE 2000) for most metals. The RGB equations are also less robust, since blending their parameters
+  or converting them to another colour space introduces errors that Schlick's linear parameter does not, and
+  harder to control: the edge tint's effect depends on \(r\), its steps are far from perceptually even, and no
+  colour seen on a photograph of the metal tells an artist its value. In RGB the exact equations are one more
+  approximation, and a less principled one.</p>
+
+  <figure class="wide" id="fig-4-2">
+    <div class="plate">
+      <svg id="f82-plot" viewBox="0 0 760 430" role="img" aria-label="Interactive plot of a conductor's reflectance against the angle of incidence, for a complex index set by two sliders or presets. A grey curve is the exact unpolarised reflectance and a dotted grey curve its p-polarised part. A dashed white curve is Schlick's approximation and a pink curve the F82-tint model, both fitted to the conductor. A lower panel shows each model's error against the exact curve.">
+        <g class="ax" stroke-width="1.2"><path d="M70 40V270H560"/><path d="M233.3 270v6M396.7 270v6M560 270v6M64 155h6M64 40h6"/></g>
+        <path d="M70 155H560M70 40H560" class="grid" stroke-width="1" stroke-dasharray="3 5"/>
+        <g font-size="14" class="t-m">
+          <text x="70" y="292" text-anchor="middle">0°</text><text x="233.3" y="292" text-anchor="middle">30°</text><text x="396.7" y="292" text-anchor="middle">60°</text><text x="560" y="292" text-anchor="middle">90°</text>
+          <text x="60" y="275" text-anchor="end">0</text><text x="60" y="160" text-anchor="end">0.5</text><text x="60" y="45" text-anchor="end">1</text>
+        </g>
+        <path d="M70 300V400" class="ax" stroke-width="1.2"/>
+        <path d="M70 371.4H560" class="ax" stroke-width="1"/>
+        <path d="M70 300H560M70 328.6H560M70 400H560" class="grid" stroke-width="1" stroke-dasharray="3 5"/>
+        <g font-size="13" class="t-m">
+          <text x="60" y="304" text-anchor="end">+0.25</text><text x="60" y="333" text-anchor="end">+0.15</text><text x="60" y="375" text-anchor="end">0</text><text x="60" y="404" text-anchor="end">−0.1</text>
+        </g>
+        <text x="78" y="315" class="lab" font-size="13">error against the exact curve</text>
+        <text x="315" y="426" class="t-m" font-size="15" text-anchor="middle">angle of incidence</text>
+        <g id="f82-dyn"></g>
+        <g font-size="14" class="t-m">
+          <path d="M588 60h30" class="s-p" stroke-width="3"/><text x="626" y="65">F82-tint, fitted</text>
+          <path d="M588 84h30" class="s-w" stroke-width="1.6" stroke-dasharray="5 4"/><text x="626" y="89">Schlick</text>
+          <path d="M588 108h30" class="s-m" stroke-width="2"/><text x="626" y="113">exact conductor</text>
+          <path d="M588 132h30" class="s-m" stroke-width="1.3" stroke-dasharray="1 3"/><text x="626" y="137">its <tspan class="m">p</tspan> part</text>
+          <path d="M603 170l-5 -9h10z" class="f-m"/><text x="626" y="168">lowest <tspan class="m">p</tspan></text>
+          <path d="M603 184v-11" class="s-w" stroke-width="1.6"/><text x="626" y="186">arctan |<tspan class="m">η̃</tspan>|</text>
+          <path d="M603 212v-14" class="s-m" stroke-width="1" stroke-dasharray="2 4"/><text x="626" y="209">cos <tspan class="m">θ</tspan> = 1/7</text>
+        </g>
+      </svg>
+      <div class="controls">
+        <label><span><i>n</i></span> <output id="f82-n-out">1.20</output><input id="f82-n" type="range" min="0.05" max="5" step="0.01" value="1.2" aria-label="Real part n of the complex index"></label>
+        <label><span><i>κ</i></span> <output id="f82-k-out">7.00</output><input id="f82-k" type="range" min="0" max="10" step="0.01" value="7" aria-label="Imaginary part kappa of the complex index"></label>
+        <div role="group" aria-label="Measured indices at 550 nm" id="f82-presets" class="group full">
+          <button type="button" data-n="1.2" data-k="7" aria-pressed="true">1.2 + 7<i>i</i></button>
+          <button type="button" data-n="1.015" data-k="6.627" aria-pressed="false">Aluminium</button>
+          <button type="button" data-n="0.06" data-k="3.597" aria-pressed="false">Silver</button>
+          <button type="button" data-n="3.181" data-k="3.329" aria-pressed="false">Chromium</button>
+          <button type="button" data-n="2.95" data-k="2.932" aria-pressed="false">Iron</button>
+          <button type="button" data-n="0.424" data-k="2.472" aria-pressed="false">Gold</button>
+          <button type="button" data-n="1.007" data-k="2.582" aria-pressed="false">Copper</button>
+        </div>
+      </div>
+      <p class="readout" id="f82-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 4.2</span> A conductor's reflectance dips below \(F_0\) near its
+    pseudo-Brewster angle before rising to 1, and the dip is deepest relative to Schlick's polynomial for metals
+    like chromium and iron. The F82-tint model of section 4.4, fitted at 0° and at \(\cos\theta = 1/7\), follows the
+    exact curve through it. The presets are measured indices at 550 nm (<a class="cite" href="#r-johnson72">Johnson
+    and Christy 1972</a>, <a class="cite" href="#r-johnson74">1974</a>; <a class="cite" href="#r-rakic95">Rakić
+    1995</a>); the axes stay fixed as the sliders move.</figcaption>
+  </figure>
+
+  <h2 id="f82"><span class="sn">4.4</span>The F82-tint model</h2>
+  <p>Hoffman's answer was to keep Schlick's polynomial, right at both ends and affine in \(F_0\), and to correct it
+  where real metals depart from it. <a class="cite" href="#r-lazanyi05">Lazányi and Szirmay-Kalos (2005)</a> had
+  proposed a term for that, with a free exponent \(\beta\). Writing \(\mu = \cos\theta\),</p>
+  $$\qp{F}(\mu) = \qp{F_0} + (1-\qp{F_0})(1-\mu)^5 - b\,\mu\,(1-\mu)^\beta. \tag{4.8}$$
+  <p>The added term vanishes at \(\mu = 1\) and at \(\mu = 0\), so \(F(1) = F_0\) and \(F(0) = 1\) survive. Its
+  derivative, \(-b\,(1-\mu)^{\beta-1}\big(1-(\beta+1)\mu\big)\), vanishes at \(\mu = 1/(\beta+1)\). Hoffman fixed
+  \(\beta = 6\), which puts the peak at \(\bar\mu = 1/7\), an angle of 81.8°, close to the peak of Schlick's error
+  for the metals he investigated, and replaced \(b\) by a quantity with a meaning, the reflectance \(F_{82}\) at
+  \(\bar\mu\):</p>
+  $$b = \frac{F_S(\bar\mu) - F_{82}}{\bar\mu\,(1-\bar\mu)^6},\qquad F_S(\mu) = F_0+(1-F_0)(1-\mu)^5. \tag{4.9}$$
+  <p><a class="cite" href="#r-kutz21">Kutz, Hašan and Edmondson (2021)</a>, for the Adobe Standard Material, gave
+  the target as a tint \(t\) of Schlick's own value, \(F_{82} = t\,F_S(\bar\mu)\), so that</p>
+  $$b = \frac{F_S(\bar\mu)\,(1-t)}{\bar\mu\,(1-\bar\mu)^6}. \tag{4.10}$$
+  <p>With \(t = 1\) the model is Schlick's, so white is a safe default; with \(t \lt 1\) it dips. Per colour
+  channel, \(F_0\) is the metal's base colour and \(t\) its specular colour: two colours an artist can see on a
+  sphere, the face and the edge, and no complex numbers. OpenPBR Surface adopted the model for its metals
+  (<a class="cite" href="#r-openpbr">OpenPBR 2026</a>; <a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and
+  Hill 2025</a>). Fitted to the conductor of section
+  4.3, with \(F_0\) and \(t\) read from the exact curve at \(\mu = 1\) and \(\mu = 1/7\) (\(t = 0.889\)), it
+  follows that curve through the dip: its largest error is 0.012 where Schlick's is 0.109. For chromium at 550 nm
+  the two are 0.024 and 0.198.</p>
+  <p>A tint between 0 and 1 keeps the edge at or below Schlick's, which is generally true of real metals, and
+  OpenPBR counts this a benefit: an implausibly bright edge cannot be authored. A dark metal can push (4.8) below zero. For
+  \(F_0 = 0\) and \(t = 0\), \(b = 49/6\), and \(F\) is negative for every \(\mu\) between \(1/7\) and \(6/7\), so
+  OpenPBR clamps the metal's Fresnel to \([0, 1]\) (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and
+  Hill 2025</a>). <a class="cite" href="#r-hoffman23">Hoffman (2023)</a> adds
+  the two generalisations of Schlick common in practice (<a class="cite" href="#r-hoffman20">Hoffman 2020</a>), a
+  reflectance \(r_{90}\) at grazing incidence and a free exponent \(q\):
+  \(F = r_0 + (r_{90}-r_0)(1-\mu)^q - b\,\mu(1-\mu)^6\), with \(b\) set from the tint as in (4.10), using this
+  curve's value at \(\bar\mu\). MaterialX's generalised Schlick node is exactly this model, with colours for 0° and
+  90°, a tint at 82° and the exponent (<a class="cite" href="#r-materialx">MaterialX 1.39</a>).</p>
+  <p>Real metals bear the model out (figure 4.3). Integrated over the visible spectrum from measured optical
+  constants, chromium's tint is about 0.75 and iron's 0.77, while gold's and copper's are within 0.06 of 1; the
+  authors of OpenPBR find the edge tint visually significant for chromium and lead and barely perceptible for
+  gold and copper (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>).</p>
+
+  <figure class="wide" id="fig-4-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 404" role="img" aria-label="Five metals, gold, copper, aluminium, chromium and iron, each drawn as three horizontal strips of colour against the angle of incidence, with the scale stretched above 60 degrees. In each group the top strip is computed from measured optical constants, the middle from the fitted F82-tint model and the bottom from Schlick's approximation. The top two are almost identical for every metal; Schlick's strip is visibly brighter near 80 degrees for chromium, iron and aluminium.">
+<defs>
+<linearGradient id="st-gold-m"><stop offset="0.0000" stop-color="#ffdea3"/><stop offset="0.0417" stop-color="#ffdea3"/><stop offset="0.0833" stop-color="#ffdea3"/><stop offset="0.1250" stop-color="#ffdea3"/><stop offset="0.1667" stop-color="#ffdea4"/><stop offset="0.2083" stop-color="#ffdea5"/><stop offset="0.2500" stop-color="#ffdfaa"/><stop offset="0.2875" stop-color="#ffdfab"/><stop offset="0.3250" stop-color="#ffe0ac"/><stop offset="0.3625" stop-color="#ffe0ad"/><stop offset="0.4000" stop-color="#ffe1af"/><stop offset="0.4375" stop-color="#ffe1b1"/><stop offset="0.4750" stop-color="#ffe2b2"/><stop offset="0.5125" stop-color="#ffe3b5"/><stop offset="0.5500" stop-color="#ffe4b7"/><stop offset="0.5875" stop-color="#ffe5ba"/><stop offset="0.6250" stop-color="#ffe6bd"/><stop offset="0.6625" stop-color="#fee7c1"/><stop offset="0.7000" stop-color="#fee9c5"/><stop offset="0.7375" stop-color="#feebca"/><stop offset="0.7750" stop-color="#feedcf"/><stop offset="0.8125" stop-color="#feefd5"/><stop offset="0.8500" stop-color="#fef2dc"/><stop offset="0.8875" stop-color="#fef5e3"/><stop offset="0.9250" stop-color="#fef8ec"/><stop offset="0.9625" stop-color="#fffbf5"/><stop offset="0.9750" stop-color="#fffdf8"/><stop offset="0.9900" stop-color="#fffefc"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-gold-f"><stop offset="0.0000" stop-color="#ffdea3"/><stop offset="0.0417" stop-color="#ffdea3"/><stop offset="0.0833" stop-color="#ffdea3"/><stop offset="0.1250" stop-color="#ffdea3"/><stop offset="0.1667" stop-color="#ffdea3"/><stop offset="0.2083" stop-color="#ffdea3"/><stop offset="0.2500" stop-color="#ffdfa6"/><stop offset="0.2875" stop-color="#fedfa7"/><stop offset="0.3250" stop-color="#fee0a8"/><stop offset="0.3625" stop-color="#fee0aa"/><stop offset="0.4000" stop-color="#fee1ab"/><stop offset="0.4375" stop-color="#fee1ad"/><stop offset="0.4750" stop-color="#fee2af"/><stop offset="0.5125" stop-color="#fde3b1"/><stop offset="0.5500" stop-color="#fde4b4"/><stop offset="0.5875" stop-color="#fde5b7"/><stop offset="0.6250" stop-color="#fde6bb"/><stop offset="0.6625" stop-color="#fce7bf"/><stop offset="0.7000" stop-color="#fce9c4"/><stop offset="0.7375" stop-color="#fcebc9"/><stop offset="0.7750" stop-color="#fcedcf"/><stop offset="0.8125" stop-color="#fcefd5"/><stop offset="0.8500" stop-color="#fcf2dc"/><stop offset="0.8875" stop-color="#fcf5e4"/><stop offset="0.9250" stop-color="#fdf8ec"/><stop offset="0.9625" stop-color="#fefbf5"/><stop offset="0.9750" stop-color="#fefdf9"/><stop offset="0.9900" stop-color="#fffefc"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-gold-s"><stop offset="0.0000" stop-color="#ffdea3"/><stop offset="0.0417" stop-color="#ffdea3"/><stop offset="0.0833" stop-color="#ffdea3"/><stop offset="0.1250" stop-color="#ffdea3"/><stop offset="0.1667" stop-color="#ffdea3"/><stop offset="0.2083" stop-color="#ffdea3"/><stop offset="0.2500" stop-color="#ffdfa7"/><stop offset="0.2875" stop-color="#ffdfa8"/><stop offset="0.3250" stop-color="#ffdfa9"/><stop offset="0.3625" stop-color="#ffe0aa"/><stop offset="0.4000" stop-color="#ffe0ac"/><stop offset="0.4375" stop-color="#ffe1ae"/><stop offset="0.4750" stop-color="#ffe2b0"/><stop offset="0.5125" stop-color="#ffe2b2"/><stop offset="0.5500" stop-color="#ffe3b5"/><stop offset="0.5875" stop-color="#ffe4b9"/><stop offset="0.6250" stop-color="#ffe6bd"/><stop offset="0.6625" stop-color="#ffe7c1"/><stop offset="0.7000" stop-color="#ffe9c6"/><stop offset="0.7375" stop-color="#ffebcb"/><stop offset="0.7750" stop-color="#ffedd1"/><stop offset="0.8125" stop-color="#ffefd7"/><stop offset="0.8500" stop-color="#fff2de"/><stop offset="0.8875" stop-color="#fff5e5"/><stop offset="0.9250" stop-color="#fff8ed"/><stop offset="0.9625" stop-color="#fffbf6"/><stop offset="0.9750" stop-color="#fffcf9"/><stop offset="0.9900" stop-color="#fffefd"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-copper-m"><stop offset="0.0000" stop-color="#f7cfbf"/><stop offset="0.0417" stop-color="#f7cfbf"/><stop offset="0.0833" stop-color="#f7cfbf"/><stop offset="0.1250" stop-color="#f7cfbf"/><stop offset="0.1667" stop-color="#f7cfbf"/><stop offset="0.2083" stop-color="#f7cfc0"/><stop offset="0.2500" stop-color="#f6cfc1"/><stop offset="0.2875" stop-color="#f6cfc1"/><stop offset="0.3250" stop-color="#f6cfc2"/><stop offset="0.3625" stop-color="#f6d0c2"/><stop offset="0.4000" stop-color="#f6d0c3"/><stop offset="0.4375" stop-color="#f6d0c4"/><stop offset="0.4750" stop-color="#f6d1c5"/><stop offset="0.5125" stop-color="#f6d2c6"/><stop offset="0.5500" stop-color="#f6d3c7"/><stop offset="0.5875" stop-color="#f6d4c9"/><stop offset="0.6250" stop-color="#f6d6cb"/><stop offset="0.6625" stop-color="#f7d7ce"/><stop offset="0.7000" stop-color="#f7dad1"/><stop offset="0.7375" stop-color="#f8dcd4"/><stop offset="0.7750" stop-color="#f8dfd8"/><stop offset="0.8125" stop-color="#f9e3dc"/><stop offset="0.8500" stop-color="#fae7e2"/><stop offset="0.8875" stop-color="#fbece8"/><stop offset="0.9250" stop-color="#fdf2ef"/><stop offset="0.9625" stop-color="#fef8f6"/><stop offset="0.9750" stop-color="#fefaf9"/><stop offset="0.9900" stop-color="#fffdfd"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-copper-f"><stop offset="0.0000" stop-color="#f7cfbf"/><stop offset="0.0417" stop-color="#f7cfbf"/><stop offset="0.0833" stop-color="#f7cfbf"/><stop offset="0.1250" stop-color="#f7cfbf"/><stop offset="0.1667" stop-color="#f7cfbf"/><stop offset="0.2083" stop-color="#f7cfc0"/><stop offset="0.2500" stop-color="#f7d0c1"/><stop offset="0.2875" stop-color="#f7d0c1"/><stop offset="0.3250" stop-color="#f7d0c2"/><stop offset="0.3625" stop-color="#f7d1c2"/><stop offset="0.4000" stop-color="#f7d1c3"/><stop offset="0.4375" stop-color="#f7d1c4"/><stop offset="0.4750" stop-color="#f7d2c5"/><stop offset="0.5125" stop-color="#f7d3c6"/><stop offset="0.5500" stop-color="#f7d4c7"/><stop offset="0.5875" stop-color="#f7d5c9"/><stop offset="0.6250" stop-color="#f7d6cb"/><stop offset="0.6625" stop-color="#f8d8ce"/><stop offset="0.7000" stop-color="#f8dad0"/><stop offset="0.7375" stop-color="#f8ddd4"/><stop offset="0.7750" stop-color="#f9e0d8"/><stop offset="0.8125" stop-color="#f9e3dc"/><stop offset="0.8500" stop-color="#fae7e2"/><stop offset="0.8875" stop-color="#fbece8"/><stop offset="0.9250" stop-color="#fcf1ef"/><stop offset="0.9625" stop-color="#fdf8f6"/><stop offset="0.9750" stop-color="#fefaf9"/><stop offset="0.9900" stop-color="#fffdfd"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-copper-s"><stop offset="0.0000" stop-color="#f7cfbf"/><stop offset="0.0417" stop-color="#f7cfbf"/><stop offset="0.0833" stop-color="#f7cfbf"/><stop offset="0.1250" stop-color="#f7cfbf"/><stop offset="0.1667" stop-color="#f7cfbf"/><stop offset="0.2083" stop-color="#f7cfc0"/><stop offset="0.2500" stop-color="#f7d1c2"/><stop offset="0.2875" stop-color="#f7d1c2"/><stop offset="0.3250" stop-color="#f8d1c3"/><stop offset="0.3625" stop-color="#f8d2c4"/><stop offset="0.4000" stop-color="#f8d3c5"/><stop offset="0.4375" stop-color="#f8d4c6"/><stop offset="0.4750" stop-color="#f8d5c7"/><stop offset="0.5125" stop-color="#f8d6c9"/><stop offset="0.5500" stop-color="#f8d7cb"/><stop offset="0.5875" stop-color="#f9d9cd"/><stop offset="0.6250" stop-color="#f9dbd0"/><stop offset="0.6625" stop-color="#f9ddd3"/><stop offset="0.7000" stop-color="#fadfd6"/><stop offset="0.7375" stop-color="#fae2d9"/><stop offset="0.7750" stop-color="#fbe5dd"/><stop offset="0.8125" stop-color="#fbe8e2"/><stop offset="0.8500" stop-color="#fcece7"/><stop offset="0.8875" stop-color="#fcf0ec"/><stop offset="0.9250" stop-color="#fdf5f2"/><stop offset="0.9625" stop-color="#fefaf8"/><stop offset="0.9750" stop-color="#fefbfa"/><stop offset="0.9900" stop-color="#fffefd"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-aluminium-m"><stop offset="0.0000" stop-color="#f4f5f6"/><stop offset="0.0417" stop-color="#f4f5f6"/><stop offset="0.0833" stop-color="#f4f5f6"/><stop offset="0.1250" stop-color="#f4f5f6"/><stop offset="0.1667" stop-color="#f4f5f6"/><stop offset="0.2083" stop-color="#f3f5f5"/><stop offset="0.2500" stop-color="#f2f4f5"/><stop offset="0.2875" stop-color="#f2f3f4"/><stop offset="0.3250" stop-color="#f2f3f4"/><stop offset="0.3625" stop-color="#f1f3f4"/><stop offset="0.4000" stop-color="#f1f3f4"/><stop offset="0.4375" stop-color="#f1f2f4"/><stop offset="0.4750" stop-color="#f0f2f3"/><stop offset="0.5125" stop-color="#f0f1f3"/><stop offset="0.5500" stop-color="#eff1f3"/><stop offset="0.5875" stop-color="#eef1f3"/><stop offset="0.6250" stop-color="#eef0f2"/><stop offset="0.6625" stop-color="#edf0f2"/><stop offset="0.7000" stop-color="#eceff2"/><stop offset="0.7375" stop-color="#eceff2"/><stop offset="0.7750" stop-color="#ebeff2"/><stop offset="0.8125" stop-color="#ebeff3"/><stop offset="0.8500" stop-color="#ebf0f4"/><stop offset="0.8875" stop-color="#edf2f6"/><stop offset="0.9250" stop-color="#f1f5f8"/><stop offset="0.9625" stop-color="#f7f9fb"/><stop offset="0.9750" stop-color="#f9fbfd"/><stop offset="0.9900" stop-color="#fdfdfe"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-aluminium-f"><stop offset="0.0000" stop-color="#f4f5f6"/><stop offset="0.0417" stop-color="#f4f5f6"/><stop offset="0.0833" stop-color="#f4f5f6"/><stop offset="0.1250" stop-color="#f4f5f6"/><stop offset="0.1667" stop-color="#f4f5f6"/><stop offset="0.2083" stop-color="#f4f5f6"/><stop offset="0.2500" stop-color="#f3f4f5"/><stop offset="0.2875" stop-color="#f2f4f5"/><stop offset="0.3250" stop-color="#f2f3f5"/><stop offset="0.3625" stop-color="#f1f3f5"/><stop offset="0.4000" stop-color="#f1f3f4"/><stop offset="0.4375" stop-color="#f0f2f4"/><stop offset="0.4750" stop-color="#eff2f4"/><stop offset="0.5125" stop-color="#eef1f3"/><stop offset="0.5500" stop-color="#edf0f3"/><stop offset="0.5875" stop-color="#edf0f3"/><stop offset="0.6250" stop-color="#eceff2"/><stop offset="0.6625" stop-color="#ebeff2"/><stop offset="0.7000" stop-color="#ebeef2"/><stop offset="0.7375" stop-color="#eaeef2"/><stop offset="0.7750" stop-color="#ebeff2"/><stop offset="0.8125" stop-color="#ebeff3"/><stop offset="0.8500" stop-color="#edf1f4"/><stop offset="0.8875" stop-color="#eff3f6"/><stop offset="0.9250" stop-color="#f3f6f8"/><stop offset="0.9625" stop-color="#f8fafb"/><stop offset="0.9750" stop-color="#fafbfc"/><stop offset="0.9900" stop-color="#fdfdfe"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-aluminium-s"><stop offset="0.0000" stop-color="#f4f5f6"/><stop offset="0.0417" stop-color="#f4f5f6"/><stop offset="0.0833" stop-color="#f4f5f6"/><stop offset="0.1250" stop-color="#f4f5f6"/><stop offset="0.1667" stop-color="#f4f5f6"/><stop offset="0.2083" stop-color="#f4f5f6"/><stop offset="0.2500" stop-color="#f5f6f6"/><stop offset="0.2875" stop-color="#f5f6f6"/><stop offset="0.3250" stop-color="#f5f6f7"/><stop offset="0.3625" stop-color="#f5f6f7"/><stop offset="0.4000" stop-color="#f5f6f7"/><stop offset="0.4375" stop-color="#f5f6f7"/><stop offset="0.4750" stop-color="#f5f6f7"/><stop offset="0.5125" stop-color="#f6f7f7"/><stop offset="0.5500" stop-color="#f6f7f8"/><stop offset="0.5875" stop-color="#f6f7f8"/><stop offset="0.6250" stop-color="#f7f8f8"/><stop offset="0.6625" stop-color="#f7f8f8"/><stop offset="0.7000" stop-color="#f8f8f9"/><stop offset="0.7375" stop-color="#f8f9f9"/><stop offset="0.7750" stop-color="#f9fafa"/><stop offset="0.8125" stop-color="#fafafb"/><stop offset="0.8500" stop-color="#fbfbfb"/><stop offset="0.8875" stop-color="#fbfcfc"/><stop offset="0.9250" stop-color="#fdfdfd"/><stop offset="0.9625" stop-color="#fefefe"/><stop offset="0.9750" stop-color="#fefefe"/><stop offset="0.9900" stop-color="#ffffff"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-chromium-m"><stop offset="0.0000" stop-color="#c4c5c4"/><stop offset="0.0417" stop-color="#c4c5c4"/><stop offset="0.0833" stop-color="#c4c5c4"/><stop offset="0.1250" stop-color="#c3c4c4"/><stop offset="0.1667" stop-color="#c3c4c4"/><stop offset="0.2083" stop-color="#c2c3c3"/><stop offset="0.2500" stop-color="#c0c1c2"/><stop offset="0.2875" stop-color="#c0c1c2"/><stop offset="0.3250" stop-color="#c0c1c2"/><stop offset="0.3625" stop-color="#bfc0c2"/><stop offset="0.4000" stop-color="#bfc0c2"/><stop offset="0.4375" stop-color="#bec0c2"/><stop offset="0.4750" stop-color="#bebfc2"/><stop offset="0.5125" stop-color="#bebfc2"/><stop offset="0.5500" stop-color="#bebfc2"/><stop offset="0.5875" stop-color="#bebfc3"/><stop offset="0.6250" stop-color="#bebfc4"/><stop offset="0.6625" stop-color="#bec0c5"/><stop offset="0.7000" stop-color="#bfc1c7"/><stop offset="0.7375" stop-color="#c1c2c9"/><stop offset="0.7750" stop-color="#c4c5cc"/><stop offset="0.8125" stop-color="#c7c9d0"/><stop offset="0.8500" stop-color="#cdced6"/><stop offset="0.8875" stop-color="#d4d6dd"/><stop offset="0.9250" stop-color="#dfe0e6"/><stop offset="0.9625" stop-color="#edeef2"/><stop offset="0.9750" stop-color="#f2f3f6"/><stop offset="0.9900" stop-color="#fafafb"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-chromium-f"><stop offset="0.0000" stop-color="#c4c5c4"/><stop offset="0.0417" stop-color="#c4c5c4"/><stop offset="0.0833" stop-color="#c4c5c4"/><stop offset="0.1250" stop-color="#c4c5c4"/><stop offset="0.1667" stop-color="#c4c5c4"/><stop offset="0.2083" stop-color="#c3c4c4"/><stop offset="0.2500" stop-color="#c2c3c3"/><stop offset="0.2875" stop-color="#c1c2c3"/><stop offset="0.3250" stop-color="#c0c2c3"/><stop offset="0.3625" stop-color="#c0c1c3"/><stop offset="0.4000" stop-color="#bfc0c3"/><stop offset="0.4375" stop-color="#bec0c2"/><stop offset="0.4750" stop-color="#bdbfc2"/><stop offset="0.5125" stop-color="#bdbec2"/><stop offset="0.5500" stop-color="#bcbec2"/><stop offset="0.5875" stop-color="#bcbdc2"/><stop offset="0.6250" stop-color="#bcbdc3"/><stop offset="0.6625" stop-color="#bcbec4"/><stop offset="0.7000" stop-color="#bdbfc6"/><stop offset="0.7375" stop-color="#c0c1c9"/><stop offset="0.7750" stop-color="#c3c5cc"/><stop offset="0.8125" stop-color="#c8c9d1"/><stop offset="0.8500" stop-color="#cfd0d7"/><stop offset="0.8875" stop-color="#d7d8de"/><stop offset="0.9250" stop-color="#e2e3e7"/><stop offset="0.9625" stop-color="#eff0f2"/><stop offset="0.9750" stop-color="#f4f5f6"/><stop offset="0.9900" stop-color="#fbfbfb"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-chromium-s"><stop offset="0.0000" stop-color="#c4c5c4"/><stop offset="0.0417" stop-color="#c4c5c4"/><stop offset="0.0833" stop-color="#c4c5c4"/><stop offset="0.1250" stop-color="#c4c5c4"/><stop offset="0.1667" stop-color="#c4c5c4"/><stop offset="0.2083" stop-color="#c4c5c5"/><stop offset="0.2500" stop-color="#c6c7c7"/><stop offset="0.2875" stop-color="#c6c7c7"/><stop offset="0.3250" stop-color="#c7c8c8"/><stop offset="0.3625" stop-color="#c8c9c9"/><stop offset="0.4000" stop-color="#c9cac9"/><stop offset="0.4375" stop-color="#cacbcb"/><stop offset="0.4750" stop-color="#cbcccc"/><stop offset="0.5125" stop-color="#cdcecd"/><stop offset="0.5500" stop-color="#cecfcf"/><stop offset="0.5875" stop-color="#d1d1d1"/><stop offset="0.6250" stop-color="#d3d4d3"/><stop offset="0.6625" stop-color="#d5d6d6"/><stop offset="0.7000" stop-color="#d8d9d9"/><stop offset="0.7375" stop-color="#dcdcdc"/><stop offset="0.7750" stop-color="#e0e0e0"/><stop offset="0.8125" stop-color="#e4e4e4"/><stop offset="0.8500" stop-color="#e8e9e8"/><stop offset="0.8875" stop-color="#edeeed"/><stop offset="0.9250" stop-color="#f3f3f3"/><stop offset="0.9625" stop-color="#f9f9f9"/><stop offset="0.9750" stop-color="#fbfbfb"/><stop offset="0.9900" stop-color="#fdfdfd"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-iron-m"><stop offset="0.0000" stop-color="#c0bebb"/><stop offset="0.0417" stop-color="#c0bebb"/><stop offset="0.0833" stop-color="#c0bebb"/><stop offset="0.1250" stop-color="#c0beba"/><stop offset="0.1667" stop-color="#c0bdba"/><stop offset="0.2083" stop-color="#bfbcba"/><stop offset="0.2500" stop-color="#bebbb9"/><stop offset="0.2875" stop-color="#bdbbb9"/><stop offset="0.3250" stop-color="#bdbbb9"/><stop offset="0.3625" stop-color="#bdbbb9"/><stop offset="0.4000" stop-color="#bdbbb9"/><stop offset="0.4375" stop-color="#bdbab9"/><stop offset="0.4750" stop-color="#bcbab9"/><stop offset="0.5125" stop-color="#bcbaba"/><stop offset="0.5500" stop-color="#bdbbba"/><stop offset="0.5875" stop-color="#bdbbbb"/><stop offset="0.6250" stop-color="#bdbcbc"/><stop offset="0.6625" stop-color="#bebdbe"/><stop offset="0.7000" stop-color="#c0bfc0"/><stop offset="0.7375" stop-color="#c2c1c3"/><stop offset="0.7750" stop-color="#c5c4c7"/><stop offset="0.8125" stop-color="#c9c9cb"/><stop offset="0.8500" stop-color="#cfcfd2"/><stop offset="0.8875" stop-color="#d7d7da"/><stop offset="0.9250" stop-color="#e1e1e4"/><stop offset="0.9625" stop-color="#eeeef0"/><stop offset="0.9750" stop-color="#f3f3f5"/><stop offset="0.9900" stop-color="#fafafb"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-iron-f"><stop offset="0.0000" stop-color="#c0bebb"/><stop offset="0.0417" stop-color="#c0bebb"/><stop offset="0.0833" stop-color="#c0bebb"/><stop offset="0.1250" stop-color="#c0bebb"/><stop offset="0.1667" stop-color="#c0bebb"/><stop offset="0.2083" stop-color="#c0beba"/><stop offset="0.2500" stop-color="#bfbcba"/><stop offset="0.2875" stop-color="#bebcba"/><stop offset="0.3250" stop-color="#bebcba"/><stop offset="0.3625" stop-color="#bebbb9"/><stop offset="0.4000" stop-color="#bdbbb9"/><stop offset="0.4375" stop-color="#bdbab9"/><stop offset="0.4750" stop-color="#bcbab9"/><stop offset="0.5125" stop-color="#bcbab9"/><stop offset="0.5500" stop-color="#bbb9ba"/><stop offset="0.5875" stop-color="#bbbaba"/><stop offset="0.6250" stop-color="#bcbabb"/><stop offset="0.6625" stop-color="#bdbbbd"/><stop offset="0.7000" stop-color="#bebdbf"/><stop offset="0.7375" stop-color="#c1c0c2"/><stop offset="0.7750" stop-color="#c5c4c6"/><stop offset="0.8125" stop-color="#cac9cc"/><stop offset="0.8500" stop-color="#d0d0d3"/><stop offset="0.8875" stop-color="#d9d9db"/><stop offset="0.9250" stop-color="#e3e3e5"/><stop offset="0.9625" stop-color="#f0f0f1"/><stop offset="0.9750" stop-color="#f5f5f5"/><stop offset="0.9900" stop-color="#fbfbfb"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+<linearGradient id="st-iron-s"><stop offset="0.0000" stop-color="#c0bebb"/><stop offset="0.0417" stop-color="#c0bebb"/><stop offset="0.0833" stop-color="#c0bebb"/><stop offset="0.1250" stop-color="#c0bebb"/><stop offset="0.1667" stop-color="#c0bebb"/><stop offset="0.2083" stop-color="#c1bebb"/><stop offset="0.2500" stop-color="#c3c0bd"/><stop offset="0.2875" stop-color="#c3c1be"/><stop offset="0.3250" stop-color="#c4c2bf"/><stop offset="0.3625" stop-color="#c5c2c0"/><stop offset="0.4000" stop-color="#c6c4c1"/><stop offset="0.4375" stop-color="#c7c5c2"/><stop offset="0.4750" stop-color="#c8c6c4"/><stop offset="0.5125" stop-color="#cac8c5"/><stop offset="0.5500" stop-color="#cccac7"/><stop offset="0.5875" stop-color="#ceccca"/><stop offset="0.6250" stop-color="#d1cfcd"/><stop offset="0.6625" stop-color="#d3d2d0"/><stop offset="0.7000" stop-color="#d7d5d3"/><stop offset="0.7375" stop-color="#dad9d7"/><stop offset="0.7750" stop-color="#dedddb"/><stop offset="0.8125" stop-color="#e2e1e0"/><stop offset="0.8500" stop-color="#e7e6e5"/><stop offset="0.8875" stop-color="#ececeb"/><stop offset="0.9250" stop-color="#f2f2f1"/><stop offset="0.9625" stop-color="#f8f8f8"/><stop offset="0.9750" stop-color="#fbfafa"/><stop offset="0.9900" stop-color="#fdfdfd"/><stop offset="1.0000" stop-color="#ffffff"/></linearGradient>
+</defs>
+        <text x="440" y="23" class="lab" font-size="14" text-anchor="middle">in each group: the measured spectra, F82-tint fitted at 0° and 81.8°, and Schlick from the same <tspan class="m">F</tspan><tspan font-size="10" dy="3">0</tspan></text>
+        <g id="strip-blocks">
+          <g transform="translate(0 40)"><text x="20" y="27" font-size="15">gold</text><rect x="150" y="0" width="580" height="13" fill="url(#st-gold-m)"/><rect x="150" y="16" width="580" height="13" fill="url(#st-gold-f)"/><rect x="150" y="32" width="580" height="13" fill="url(#st-gold-s)"/></g>
+          <g transform="translate(0 102)"><text x="20" y="27" font-size="15">copper</text><rect x="150" y="0" width="580" height="13" fill="url(#st-copper-m)"/><rect x="150" y="16" width="580" height="13" fill="url(#st-copper-f)"/><rect x="150" y="32" width="580" height="13" fill="url(#st-copper-s)"/></g>
+          <g transform="translate(0 164)"><text x="20" y="27" font-size="15">aluminium</text><rect x="150" y="0" width="580" height="13" fill="url(#st-aluminium-m)"/><rect x="150" y="16" width="580" height="13" fill="url(#st-aluminium-f)"/><rect x="150" y="32" width="580" height="13" fill="url(#st-aluminium-s)"/></g>
+          <g transform="translate(0 226)"><text x="20" y="27" font-size="15">chromium</text><rect x="150" y="0" width="580" height="13" fill="url(#st-chromium-m)"/><rect x="150" y="16" width="580" height="13" fill="url(#st-chromium-f)"/><rect x="150" y="32" width="580" height="13" fill="url(#st-chromium-s)"/></g>
+          <g transform="translate(0 288)"><text x="20" y="27" font-size="15">iron</text><rect x="150" y="0" width="580" height="13" fill="url(#st-iron-m)"/><rect x="150" y="16" width="580" height="13" fill="url(#st-iron-f)"/><rect x="150" y="32" width="580" height="13" fill="url(#st-iron-s)"/></g>
+        </g>
+        <g font-size="12" class="t-m">
+          <text x="140" y="50" text-anchor="end">measured</text><text x="140" y="66" text-anchor="end">F82-tint</text><text x="140" y="82" text-anchor="end">Schlick</text>
+        </g>
+        <path d="M611 36V340" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".7"/>
+        <g class="ax" stroke-width="1.2"><path d="M150 346H730"/><path d="M150 346v6M222.5 346v6M295 346v6M440 346v6M585 346v6M730 346v6"/></g>
+        <path d="M291 349l4 -6M297 349l4 -6" class="ax" stroke-width="1.2"/>
+        <g font-size="14" class="t-m" text-anchor="middle">
+          <text x="150" y="368">0°</text><text x="222.5" y="368">30°</text><text x="295" y="368">60°</text><text x="440" y="368">70°</text><text x="585" y="368">80°</text><text x="730" y="368">90°</text>
+          <text x="611" y="384" class="lab" font-size="12">81.8°</text>
+        </g>
+        <text x="440" y="398" class="t-m" font-size="15" text-anchor="middle">angle of incidence, stretched above 60°</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 4.3</span> The colour a polished metal reflects at each angle. F82-tint
+    stays within 0.025 of the measured reflectance in every channel, while Schlick's polynomial overshoots
+    chromium by up to 0.20 and iron by 0.18 near 82°, and aluminium by 0.13 in red; for gold and copper the two
+    models are hard to tell apart. Measured optical constants of <a class="cite" href="#r-johnson72">Johnson and
+    Christy (1972</a>, <a class="cite" href="#r-johnson74">1974)</a> and <a class="cite" href="#r-rakic95">Rakić
+    (1995)</a>, from <a class="cite" href="#r-polyanskiy24">refractiveindex.info</a>, through the exact Fresnel
+    equations at every 5 nm and integrated with the CIE 1931 colour-matching functions under D65 into linear sRGB;
+    for copper and iron this reproduces the fits published with OpenPBR (<a class="cite"
+    href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>, appendix D) to within 0.001.</figcaption>
+  </figure>
+
+  <h2 id="lost"><span class="sn">4.5</span>The energy single scattering loses</h2>
+  <p>The microfacet BRDF of <a href="03-microfacets.html">chapter 3</a> counts light that reflects once. The
+  shadowing-masking term removes the light that meets a second facet, as if it vanished; in reality it bounces on,
+  and on a metal most of it escapes. Two albedos measure the loss. With \(F = 1\), a white metal, the directional
+  albedo of the single-scattering lobe \(\qp{f_1}\) is \(\qt{E}\); with the material's Fresnel it is \(\qt{E_F}\):</p>
+  $$\qt{E}(\mu_o) = \int_{H^2}\qp{f_1}(\wi,\wo)\cos\theta_i\,\dd\wi,\qquad
+    \qt{E_F}(\mu_o) = \int_{H^2}\qp{f}(\wi,\wo)\cos\theta_i\,\dd\wi, \tag{4.11}$$
+  <p>with \(\mu_o = \cos\theta_o\). \(E\) depends only on the geometry of the microsurface, its facets and their
+  masking, so it takes geometry's colour; \(E_F\) is the surface's response. Put a white metal in the white
+  furnace of <a href="02-rendering-equation.html#bounces">chapter 2</a>, a uniform sky of radiance 1: it should
+  vanish, and its radiance is \(E(\mu_o)\), which for a single-scattering lobe is less than 1.</p>
+  <p>How much less has a neat closed form at \(\alpha = 1\) seen head on. With \(F = 1\) the BRDF of
+  <a href="03-microfacets.html#brdf">chapter 3</a> gives \(\qp{f_1}\cos\theta_i = \qr{D}\,\qo{G_2}/(4\mu_o)\). At
+  \(\alpha = 1\), \(\qr{D} = 1/\pi\) everywhere; seen head on, \(\Lambda(\wo) = 0\) and
+  \(\Lambda(\wi) = (1/\mu_i-1)/2\), so the height-correlated term is \(\qo{G_2} = 2\mu_i/(1+\mu_i)\). It depends
+  on \(\mu_i\) alone, so \(\dd\wi\) integrates to \(2\pi\,\dd\mu_i\), and</p>
+  $$\qt{E}(1) = \frac{1}{4\pi}\int_{H^2}\qo{G_2}\,\dd\wi = \int_0^1\frac{\mu}{1+\mu}\,\dd\mu = 1-\ln 2 \approx 0.31.$$
+  <p>A very rough white metal seen head on returns less than a third of the light it receives.</p>
+  <p>The albedo has a second reading, which ties it to <a href="03-microfacets.html">chapter 3</a>'s sampler. Drawing \(\wi\) by reflecting
+  \(\wo\) about a visible normal gives each sample the weight \(\qp{f}\cos\theta_i/\qv{p} = \qp{F}\,
+  \qo{G_2}/\qo{G_1}(\wo)\) (<a href="03-microfacets.html#vndf">chapter 3</a>), so with \(F = 1\) the albedo is
+  the mean weight,</p>
+  $$\qt{E}(\mu_o) = \mathbb{E}_{\qr{\mathbf m}\sim\qv{D_{\omega_o}}}\!\left[\frac{\qo{G_2}(\wi,\wo)}{\qo{G_1}(\wo)}\right]
+    = \mathbb{E}\!\left[\frac{1+\qo{\Lambda}(\wo)}{1+\qo{\Lambda}(\wo)+\qo{\Lambda}(\wi)}\right], \tag{4.12}$$
+  <p>counting 0 where the reflected direction falls below the surface. This is how tables of \(E\) are computed,
+  and it explains their shape. Toward grazing, \(\Lambda(\wo)\) grows without bound, the ratio tends to 1, and
+  every facet visible from the horizon reflects the view upward, so \(E \to 1\) as \(\mu_o \to 0\) at every
+  roughness. The loss therefore peaks inside the hemisphere: at \(\mu_o = 0.11\) for \(\alpha = 0.1\), 0.30 for
+  \(\alpha = 0.25\), 0.55 for \(\alpha = 0.4\), 0.78 for \(\alpha = 0.5\), and head on for \(\alpha \ge 0.6\)
+  (figure 4.4). A smooth sphere in the furnace is darkest in a ring near its rim, a rough one in the middle.</p>
+
+  <h3 id="tables">What is tabulated</h3>
+  <p>\(E\) depends on two numbers, \(\mu_o\) and \(\alpha\), and on nothing in the scene, so it is integrated once
+  and stored, and every method below reads it. Its cosine-weighted average over directions,</p>
+  $$\qt{E_{\text{avg}}} = 2\int_0^1 \qt{E}(\mu)\,\mu\,\dd\mu,$$
+  <p>depends on \(\alpha\) alone: 0.97 at \(\alpha = 0.1\), 0.70 at 0.5 and 0.41 at 1. Kulla and Conty found a
+  table of 32 by 32 values of \(E\) and 32 of \(E_{\text{avg}}\) sufficient, since both are smooth; Turquin used
+  32 by 32 over \(\cos\theta_o\) and \(\sqrt\alpha\). Figure 4.4 shows the whole function.</p>
+
+  <figure class="wide" id="fig-4-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Left: the directional albedo E of single-scattering GGX with F equal to 1, against the cosine of the view angle, for roughness 0.1, 0.25, 0.5, 0.75 and 1. Every curve rises to 1 at the horizon, on the left. The smooth curves dip lowest near grazing, the rough ones head on, at 0.46 and 0.31 for roughness 0.75 and 1. The gap between the roughest curve and 1 is shaded. Right: a heat map of the light lost, 1 minus E, over the view cosine and roughness, dark along the left edge and the bottom and brightest at the top right, where it reaches 0.69.">
+        <defs>
+          <linearGradient id="hm-bar"><stop offset="0" stop-color="#1c2230"/><stop offset="0.35" stop-color="#1f5651"/><stop offset="0.8" stop-color="#5fd1c3"/><stop offset="1" stop-color="#d2f4ef"/></linearGradient>
+        </defs>
+        <g class="ax" stroke-width="1.2"><path d="M60 40V280H390"/><path d="M225 280v6M390 280v6M54 160h6M54 40h6"/></g>
+        <path d="M60 160H390M60 40H390" class="grid" stroke-width="1" stroke-dasharray="3 5"/>
+        <g font-size="14" class="t-m">
+          <text x="60" y="300" text-anchor="middle">0</text><text x="225" y="300" text-anchor="middle">0.5</text><text x="390" y="300" text-anchor="middle">1</text>
+          <text x="50" y="285" text-anchor="end">0</text><text x="50" y="165" text-anchor="end">0.5</text><text x="50" y="45" text-anchor="end">1</text>
+        </g>
+        <text x="66" y="30" class="t-t" font-size="16"><tspan class="m">E</tspan>(<tspan class="m">μ</tspan><tspan font-size="11" dy="3">o</tspan><tspan dy="-3">)</tspan></text>
+        <text x="300" y="30" class="t-m" font-size="14" text-anchor="middle"><tspan class="m">μ</tspan><tspan font-size="10" dy="3">o</tspan><tspan dy="-3"> along the bottom</tspan></text>
+        <path d="M60.0 40.0L60.2 40.9L60.3 41.7L60.7 43.0L61.3 45.3L62.3 48.3L63.3 51.1L65.0 55.2L66.6 58.9L69.9 65.5L74.8 74.0L79.8 81.4L86.4 90.0L93.0 97.5L101.2 105.9L109.5 113.3L117.8 120.0L126.0 126.0L134.2 131.5L142.5 136.6L150.8 141.2L159.0 145.6L167.2 149.6L175.5 153.4L183.8 156.9L192.0 160.3L200.2 163.4L208.5 166.4L216.8 169.2L225.0 171.8L233.2 174.4L241.5 176.8L249.8 179.1L258.0 181.2L266.2 183.3L274.5 185.3L282.8 187.2L291.0 189.1L299.2 190.8L307.5 192.5L315.8 194.1L324.0 195.7L332.3 197.2L340.5 198.7L348.8 200.0L357.0 201.4L365.2 202.7L373.5 204.0L381.8 205.2L390.0 206.4L390 40L60 40Z" class="f-t" fill-opacity=".13"/>
+        <g class="s-t nf" stroke-width="2.4" stroke-linejoin="round">
+          <path opacity=".35" d="M60.0 40.0L60.2 40.3L60.3 40.6L60.7 41.2L61.3 42.4L62.3 44.0L63.3 45.6L65.0 48.1L66.6 50.5L69.9 54.7L74.8 59.8L79.8 63.5L86.4 66.6L93.0 68.0L101.2 68.0L109.5 66.8L117.8 65.0L126.0 62.9L134.2 60.8L142.5 58.8L150.8 57.0L159.0 55.3L167.2 53.8L175.5 52.5L183.8 51.4L192.0 50.3L200.2 49.5L208.5 48.7L216.8 48.0L225.0 47.4L233.2 46.9L241.5 46.4L249.8 46.0L258.0 45.6L266.2 45.3L274.5 45.0L282.8 44.7L291.0 44.5L299.2 44.2L307.5 44.0L315.8 43.9L324.0 43.7L332.3 43.6L340.5 43.4L348.8 43.3L357.0 43.2L365.2 43.1L373.5 43.0L381.8 42.9L390.0 42.8"/>
+          <path opacity=".5" d="M60.0 40.0L60.2 40.3L60.3 40.6L60.7 41.1L61.3 42.0L62.3 43.2L63.3 44.3L65.0 46.1L66.6 47.7L69.9 50.8L74.8 54.8L79.8 58.4L86.4 62.5L93.0 66.0L101.2 69.6L109.5 72.5L117.8 74.8L126.0 76.4L134.2 77.6L142.5 78.4L150.8 78.8L159.0 78.9L167.2 78.8L175.5 78.5L183.8 78.0L192.0 77.4L200.2 76.7L208.5 75.9L216.8 75.1L225.0 74.3L233.2 73.4L241.5 72.5L249.8 71.6L258.0 70.8L266.2 69.9L274.5 69.1L282.8 68.3L291.0 67.5L299.2 66.8L307.5 66.0L315.8 65.3L324.0 64.7L332.3 64.0L340.5 63.4L348.8 62.8L357.0 62.2L365.2 61.7L373.5 61.2L381.8 60.7L390.0 60.2"/>
+          <path opacity=".65" d="M60.0 40.0L60.2 40.5L60.3 40.9L60.7 41.6L61.3 42.9L62.3 44.6L63.3 46.1L65.0 48.5L66.6 50.6L69.9 54.4L74.8 59.5L79.8 63.9L86.4 69.0L93.0 73.6L101.2 78.6L109.5 83.0L117.8 86.9L126.0 90.4L134.2 93.5L142.5 96.4L150.8 98.9L159.0 101.1L167.2 103.2L175.5 105.0L183.8 106.6L192.0 108.1L200.2 109.4L208.5 110.5L216.8 111.5L225.0 112.4L233.2 113.2L241.5 113.9L249.8 114.4L258.0 114.9L266.2 115.3L274.5 115.6L282.8 115.9L291.0 116.1L299.2 116.2L307.5 116.3L315.8 116.3L324.0 116.3L332.3 116.2L340.5 116.1L348.8 116.0L357.0 115.8L365.2 115.7L373.5 115.4L381.8 115.2L390.0 114.9"/>
+          <path opacity=".82" d="M60.0 40.0L60.2 40.7L60.3 41.3L60.7 42.3L61.3 44.1L62.3 46.5L63.3 48.6L65.0 51.8L66.6 54.7L69.9 59.9L74.8 66.6L79.8 72.5L86.4 79.4L93.0 85.4L101.2 92.1L109.5 98.1L117.8 103.4L126.0 108.3L134.2 112.7L142.5 116.7L150.8 120.5L159.0 123.9L167.2 127.1L175.5 130.1L183.8 132.9L192.0 135.5L200.2 138.0L208.5 140.3L216.8 142.5L225.0 144.5L233.2 146.4L241.5 148.2L249.8 149.9L258.0 151.6L266.2 153.1L274.5 154.6L282.8 155.9L291.0 157.2L299.2 158.5L307.5 159.7L315.8 160.8L324.0 161.8L332.3 162.9L340.5 163.8L348.8 164.7L357.0 165.6L365.2 166.4L373.5 167.2L381.8 168.0L390.0 168.7"/>
+          <path opacity="1" d="M60.0 40.0L60.2 40.9L60.3 41.7L60.7 43.0L61.3 45.3L62.3 48.3L63.3 51.1L65.0 55.2L66.6 58.9L69.9 65.5L74.8 74.0L79.8 81.4L86.4 90.0L93.0 97.5L101.2 105.9L109.5 113.3L117.8 120.0L126.0 126.0L134.2 131.5L142.5 136.6L150.8 141.2L159.0 145.6L167.2 149.6L175.5 153.4L183.8 156.9L192.0 160.3L200.2 163.4L208.5 166.4L216.8 169.2L225.0 171.8L233.2 174.4L241.5 176.8L249.8 179.1L258.0 181.2L266.2 183.3L274.5 185.3L282.8 187.2L291.0 189.1L299.2 190.8L307.5 192.5L315.8 194.1L324.0 195.7L332.3 197.2L340.5 198.7L348.8 200.0L357.0 201.4L365.2 202.7L373.5 204.0L381.8 205.2L390.0 206.4"/>
+        </g>
+        <g class="f-t">
+          <circle cx="97.0" cy="68.2" r="3.6" opacity=".35"/>
+          <circle cx="158.0" cy="78.9" r="3.6" opacity=".5"/>
+          <circle cx="316.4" cy="116.3" r="3.6" opacity=".65"/>
+          <circle cx="390.0" cy="168.7" r="3.6" opacity=".82"/>
+          <circle cx="390.0" cy="206.3" r="3.6" opacity="1"/>
+        </g>
+        <g font-size="13" class="t-m">
+          <text x="396" y="47"><tspan class="m">α</tspan> = 0.1</text>
+          <text x="396" y="65"><tspan class="m">α</tspan> = 0.25</text>
+          <text x="396" y="119"><tspan class="m">α</tspan> = 0.5</text>
+          <text x="396" y="173"><tspan class="m">α</tspan> = 0.75</text>
+          <text x="396" y="211"><tspan class="m">α</tspan> = 1</text>
+        </g>
+        <text x="225" y="258" class="t-t" font-size="13" text-anchor="middle">shaded: 1 − <tspan class="m">E</tspan> at <tspan class="m">α</tspan> = 1; dots: each curve's lowest point</text>
+        <text x="610" y="38" class="t-m" font-size="14" text-anchor="middle">the whole table: 1 − <tspan class="m">E</tspan>(<tspan class="m">μ</tspan><tspan font-size="10" dy="3">o</tspan><tspan dy="-3">, </tspan><tspan class="m">α</tspan>)</text>
+        <image href="images/ch04-albedo-map.png" x="490" y="50" width="240" height="160" preserveAspectRatio="none"/>
+        <g class="ax" stroke-width="1.2"><path d="M490 50V210H730"/><path d="M610 210v5M730 210v5M485 130h5M485 50h5"/></g>
+        <g font-size="13" class="t-m">
+          <text x="490" y="228" text-anchor="middle">0</text><text x="610" y="228" text-anchor="middle">0.5</text><text x="730" y="228" text-anchor="middle">1</text>
+          <text x="481" y="214" text-anchor="end">0</text><text x="481" y="134" text-anchor="end">0.5</text><text x="481" y="54" text-anchor="end">1</text>
+          <text x="481" y="94" text-anchor="end"><tspan class="m">α</tspan></text>
+          <text x="610" y="244" text-anchor="middle"><tspan class="m">μ</tspan><tspan font-size="10" dy="3">o</tspan></text>
+        </g>
+        <rect x="490" y="256" width="240" height="10" fill="url(#hm-bar)"/>
+        <g font-size="12" class="t-m">
+          <text x="490" y="282" text-anchor="middle">0</text><text x="610" y="282" text-anchor="middle">0.35</text><text x="730" y="282" text-anchor="middle">0.7</text>
+          <text x="610" y="297" text-anchor="middle" class="lab">the light single scattering loses</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 4.4</span> Single-scattering GGX loses more light the rougher it is. Every
+    curve rises to 1 at the horizon, and its lowest point moves from near grazing for a smooth surface to head on
+    for a rough one. Left: \(E(\mu_o)\) with \(F = 1\) and height-correlated masking for five roughnesses. Right: the
+    whole function, as the light lost. Both were integrated numerically for this book over the visible normals,
+    (4.12).</figcaption>
+  </figure>
+
+  <p>Where does the lost light go? <a class="cite" href="#r-heitz16">Heitz et al. (2016)</a> answered exactly, for
+  the model. Smith's microsurface behaves like a volume, so a ray can be followed from facet to facet: the height
+  of its next hit is drawn from the masking statistics, the facet it hits from the visible normals, and the walk
+  goes on until the ray escapes. The result is reciprocal, conserves energy by construction, and is the reference
+  every approximation in this chapter is judged against; this book's figures and table 4.1 use it. But it is
+  stochastic: each evaluation of the BSDF is a random number, which adds noise to a path tracer and which a
+  real-time frame cannot afford. Later work reformulated the walk without positions on the microsurface
+  (<a class="cite" href="#r-wang22">Wang et al. 2022</a>; <a class="cite" href="#r-bitterli22">Bitterli and d'Eon
+  2022</a>) or derived it from the invariance principle (<a class="cite" href="#r-cui23">Cui et al. 2023</a>), and
+  estimates it with much less noise; <a class="cite" href="#r-deon22">d'Eon (2022)</a> sets out the transport
+  theory behind it. An
+  exact closed form is known only in special cases: in a recent preprint <a class="cite" href="#r-dupuy26">Dupuy
+  (2026)</a> sums every order for one particular, parameter-free microsurface and finds
+  \((\cos\theta_i+\cos\theta_o)/\big(\pi(1+\wi\cdot\wo)\big)\), Lambertian at normal incidence. For GGX at a
+  given roughness none is known, which is why the two practical methods that follow read tables.</p>
+
+  <h2 id="kulla-conty"><span class="sn">4.6</span>Kulla and Conty's multiple-scattering lobe</h2>
+  <p><a class="cite" href="#r-kulla17">Kulla and Conty (2017)</a>, adapting <a class="cite"
+  href="#r-kelemen01">Kelemen and Szirmay-Kalos (2001)</a>, added a second lobe that returns exactly what the first
+  loses. Its shape is chosen to be simple and reciprocal:</p>
+  $$\qp{f_{\text{ms}}}(\wi,\wo) = \frac{\big(1-\qt{E}(\mu_o)\big)\big(1-\qt{E}(\mu_i)\big)}{\pi\,(1-\qt{E_{\text{avg}}})}. \tag{4.13}$$
+  <p>It is symmetric in its two directions, so it is reciprocal, and it returns the right amount. Its albedo seen
+  from \(\wo\) is</p>
+  $$\int_{H^2}\qp{f_{\text{ms}}}\cos\theta_i\,\dd\wi
+    = \frac{1-E(\mu_o)}{\pi(1-E_{\text{avg}})}\;2\pi\!\int_0^1\!\big(1-E(\mu_i)\big)\mu_i\,\dd\mu_i
+    = \frac{1-E(\mu_o)}{1-E_{\text{avg}}}\,\big(1-E_{\text{avg}}\big) = 1-\qt{E}(\mu_o).$$
+  <p>The compensated BRDF adds the new lobe to the single scatter \(\qp{f_{\text{ss}}}\), scaled by a Fresnel factor
+  \(\qp{F_{\text{ms}}}\) derived below:</p>
+  <div class="result">
+  $$\qp{f} = \qp{f_{\text{ss}}} + \qp{F_{\text{ms}}}\,\qp{f_{\text{ms}}}. \tag{4.14}$$
+  </div>
+  <p>By (4.11) and the line above, its albedo is</p>
+  $$\int_{H^2}\qp{f}\cos\theta_i\,\dd\wi = \qt{E_F}(\mu_o) + \qp{F_{\text{ms}}}\big(1-\qt{E}(\mu_o)\big).$$
+  <p>For a white metal \(F = 1\), \(F_{\text{ms}} = 1\) and \(E_F = E\), so the albedo is exactly 1 at every angle
+  and roughness: the white furnace passes.</p>
+
+  <h3>Colour, as a geometric series</h3>
+  <p>With a coloured Fresnel the multiply scattered light is coloured more strongly than the single scatter,
+  because it has met the metal several times. Kulla and Conty estimate it with averages, after
+  <a class="cite" href="#r-jakob14">Jakob et al. (2014)</a>. Suppose every bounce inside the microsurface
+  reflects the cosine-weighted average of the Fresnel,</p>
+  $$\qp{F_{\text{avg}}} = 2\int_0^1 \qp{F}(\mu)\,\mu\,\dd\mu,$$
+  <p>and every reflected ray escapes with probability \(E_{\text{avg}}\), or else meets another facet. Light that
+  escapes after the \(k\)-th bounce then carries \(F_{\text{avg}}^k(1-E_{\text{avg}})^{k-1}E_{\text{avg}}\)
+  (figure 4.5). The first term, \(F_{\text{avg}}E_{\text{avg}}\), is the average single scatter in this model,
+  an estimate of what \(f_{\text{ss}}\) already returns, so the lobe must supply only the rest, which sums as a
+  geometric series. Writing \(F = F_{\text{avg}}\) and \(E = E_{\text{avg}}\),</p>
+  $$\sum_{k\ge2}F^k(1-E)^{k-1}E = \frac{F^2E\,(1-E)}{1-F(1-E)}.$$
+  <p>The lobe (4.13) carries \(1-E_{\text{avg}}\) on average, so it is scaled by the sum divided by that:</p>
+  $$\qp{F_{\text{ms}}} = \frac{\qp{F_{\text{avg}}}^2\,\qt{E_{\text{avg}}}}{1-\qp{F_{\text{avg}}}\,(1-\qt{E_{\text{avg}}})}. \tag{4.15}$$
+  <p>This is the corrected form, from the appendix that Kulla and Conty added to their slides after the talk on
+  feedback from Stephen Hill. The form on the talk's slides sums the series from the first bounce and does not
+  divide by \(1-E_{\text{avg}}\), which leaves \(F_{\text{avg}}\) to the first power; it keeps rough metals too
+  bright and too pale against the random walk, and could give a dielectric's specular a dusty look. Table 4.1
+  measures the difference.</p>
+
+  <figure class="wide" id="fig-4-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Left: a rough surface in profile. Four parallel rays of light come down from the upper right; one reflects once and escapes, one reflects twice, one three times and one, inside a deep pit, four times before escaping. Each further segment is fainter. Right: a bar chart of the light that escapes after each bounce, for an average Fresnel of 0.9 and an escape probability of 0.6: 0.54 after the first, then 0.19, 0.07, 0.03 and 0.01, each a fixed fraction of the last. The bars after the first sum to 0.30.">
+        <defs>
+          <marker id="m45g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+        </defs>
+        <path d="M20.0 215.0L42.9 143.4L65.7 226.7L88.6 199.1L111.4 202.3L134.3 209.0L157.1 158.4L180.0 208.5L202.9 190.8L225.7 308.0L248.6 221.3L271.4 205.1L294.3 207.1L317.1 196.3L340.0 215.0L340 320L20 320Z" class="f-w" fill-opacity=".06"/>
+        <path d="M20.0 215.0L42.9 143.4L65.7 226.7L88.6 199.1L111.4 202.3L134.3 209.0L157.1 158.4L180.0 208.5L202.9 190.8L225.7 308.0L248.6 221.3L271.4 205.1L294.3 207.1L317.1 196.3L340.0 215.0" class="surf" stroke-width="1.8" stroke-linejoin="round"/>
+        <g class="s-y nf" stroke-linejoin="round">
+          <path d="M240.0 20.0L118.5 204.4" stroke-width="2"/>
+          <path d="M290.0 20.0L174.2 195.8" stroke-width="2"/><path d="M174.2 195.8L193.1 198.3" stroke-width="1.9" opacity=".75"/>
+          <path d="M173.0 20.0L57.2 195.8" stroke-width="2"/><path d="M57.2 195.8L81.5 207.6" stroke-width="1.9" opacity=".75"/><path d="M81.5 207.6L48.2 162.8" stroke-width="1.8" opacity=".55"/>
+          <path d="M325.0 20.0L205.1 202.1" stroke-width="2"/><path d="M205.1 202.1L246.2 230.4" stroke-width="1.9" opacity=".75"/><path d="M246.2 230.4L211.2 233.5" stroke-width="1.8" opacity=".55"/><path d="M211.2 233.5L248.4 222.1" stroke-width="1.6" opacity=".4"/>
+        </g>
+        <g class="s-g" stroke-width="2" marker-end="url(#m45g)">
+          <path d="M118.5 204.4L117.9 166"/>
+          <path d="M193.1 198.3L197.8 159"/>
+          <path d="M48.2 162.8L52.4 122"/>
+          <path d="M248.4 222.1L222 194.3" opacity=".75"/>
+        </g>
+        <g font-size="15">
+          <text x="111" y="160" text-anchor="end" class="t-g">1</text><text x="204" y="156" class="t-g">2</text><text x="60" y="120" class="t-g">3</text><text x="214" y="188" text-anchor="end" class="t-g">4</text>
+        </g>
+        <text x="180" y="318" class="lab" font-size="14" text-anchor="middle">light leaves after 1, 2, 3 or 4 reflections</text>
+        <path d="M400 280H735" class="ax" stroke-width="1.2"/>
+        <g class="f-p">
+          <rect x="413" y="91" width="34" height="189"/>
+          <rect x="473" y="212" width="34" height="68" fill-opacity=".62"/>
+          <rect x="533" y="255.5" width="34" height="24.5" fill-opacity=".62"/>
+          <rect x="593" y="271.2" width="34" height="8.8" fill-opacity=".62"/>
+          <rect x="653" y="276.8" width="34" height="3.2" fill-opacity=".62"/>
+        </g>
+        <g font-size="14" class="t-m" text-anchor="middle">
+          <text x="430" y="300">1</text><text x="490" y="300">2</text><text x="550" y="300">3</text><text x="610" y="300">4</text><text x="670" y="300">5</text>
+          <text x="430" y="83">0.54</text><text x="490" y="204">0.19</text><text x="550" y="247">0.07</text><text x="610" y="263">0.03</text><text x="670" y="269">0.01</text>
+        </g>
+        <text x="567" y="322" class="t-m" font-size="14" text-anchor="middle">the reflection after which light escapes</text>
+        <text x="430" y="110" font-size="12" text-anchor="middle" style="fill:#1c2230">single</text>
+        <path d="M470 186V176H690V186" class="s-p nf" stroke-width="1.4"/>
+        <text x="580" y="168" class="t-p" font-size="15" text-anchor="middle">the multiple-scattering lobe: 0.30 in all</text>
+        <text x="735" y="34" font-size="14" text-anchor="end"><tspan class="m t-p">F</tspan><tspan class="t-p" font-size="10" dy="3">avg</tspan><tspan class="t-p" dy="-3"> = 0.9</tspan><tspan class="t-m">,  </tspan><tspan class="m t-t">E</tspan><tspan class="t-t" font-size="10" dy="3">avg</tspan><tspan class="t-t" dy="-3"> = 0.6</tspan></text>
+        <text x="735" y="54" class="lab" font-size="13" text-anchor="end">a bright metal at <tspan class="m">α</tspan> ≈ 0.65</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 4.5</span> Light that meets the surface again is reflected again, and on
+    average each further reflection returns a fixed fraction, \(F_{\text{avg}}(1-E_{\text{avg}})\), of what the one
+    before returned, so the multiply scattered light sums in closed form. The profile is a cross-section and the
+    rays are traced exactly on it; the bars are the model's averages for \(F_{\text{avg}} = 0.9\) and
+    \(E_{\text{avg}} = 0.6\), which is \(\alpha \approx 0.65\).</figcaption>
+  </figure>
+
+  <p>Why does rough gold grow more saturated? The ratio \(F_{\text{ms}}/F_{\text{avg}} =
+  F_{\text{avg}}E_{\text{avg}}/\big(1-F_{\text{avg}}(1-E_{\text{avg}})\big)\) increases with \(F_{\text{avg}}\),
+  since \(F_{\text{ms}}\) carries \(F_{\text{avg}}\) squared over a denominator that shrinks as \(F_{\text{avg}}\)
+  grows. A channel that
+  reflects well gets back proportionally more than one that reflects poorly, so the multiply scattered light is
+  more saturated than the single scatter, which is what real rough gold does and what single scattering alone
+  gets wrong. On gold at \(\alpha = 1\) seen head on, the single scatter's ratio of blue to red is \(F_0\)'s, 0.36;
+  the random walk's is 0.18 (figure 4.6).</p>
+
+  <h3>F82 inside the compensation</h3>
+  <p>Both quantities the compensation needs from an F82-tint metal have closed forms in its three parameters,
+  because (4.8) is affine in \(F_0\) and \(b\). The average Fresnel follows from two Beta integrals,
+  \(2\int_0^1\mu(1-\mu)^5\dd\mu = 2\,\mathrm B(2,6) = 1/21\) and
+  \(2\int_0^1\mu^2(1-\mu)^6\dd\mu = 2\,\mathrm B(3,7) = 1/126\):</p>
+  $$\qp{F_{\text{avg}}} = \qp{F_0} + \frac{1-\qp{F_0}}{21} - \frac{b}{126}, \tag{4.16}$$
+  <p>which OpenPBR gives too, noting that the clamp of a dark metal moves the true average by at most 0.01. The
+  single-scattering albedo splits like (4.6), with one more moment:</p>
+  $$\qt{E_F}(\mu_o) = \qp{F_0}\,\qt{E}(\mu_o) + (1-\qp{F_0})\,S_5(\mu_o) - b\,S_6(\mu_o), \tag{4.17}$$
+  <p>where \(S_5\) and \(S_6\) are the albedos of the lobe with \(F = (1-c)^5\) and with \(F = c\,(1-c)^6\),
+  \(c = \wi\cdot\qr{\mathbf h}\). So the albedo of every F82 metal, short of the clamp, follows exactly from three functions of roughness
+  and angle, \(E\), \(S_5\) and \(S_6\). Karis's split-sum table is the two-moment case, Schlick's; F82 adds the
+  third. A complex index enters the Fresnel non-linearly, and no fixed set of moments gives its albedo.</p>
+
+  <h3>Sampling</h3>
+  <p>A path tracer must also draw directions from (4.14). The usual way picks a lobe in proportion to its albedo,
+  \(E_F(\mu_o)\) for the single scatter and \(F_{\text{ms}}\big(1-E(\mu_o)\big)\) for the new lobe, and samples
+  it: the single scatter through its visible normals, \(f_{\text{ms}}\) from a cosine distribution or, closer to
+  its shape, by inverting its factor \(1-E(\mu_i)\). Kulla and Conty note that sampling the multiple-scattering term matters most at low to
+  medium roughness, where it is concentrated at grazing angles, which is one reason they keep the table rather
+  than an analytic fit.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> The energy is exact for \(F = 1\). With a Fresnel it rests
+    on the assumption that every inner bounce sees the averages \(F_{\text{avg}}\) and \(E_{\text{avg}}\), and on
+    rough coloured metals it comes out a few percent dark (table 4.1). And the lobe's shape, separable and close to
+    diffuse, is a choice: in Heitz et al.'s simulations the higher orders of a rough surface look like scaled-down
+    copies of the single scatter, not like a diffuse lobe.</p>
+  </div>
+
+  <h2 id="turquin"><span class="sn">4.7</span>Turquin's scaling</h2>
+  <p><a class="cite" href="#r-turquin19">Turquin (2019)</a> started from an observation in Heitz et al.'s
+  results: the light that scatters more than once leaves in lobes that look like scaled-down copies of the first,
+  not like a diffuse lobe. So he kept the single-scattering lobe's shape and scaled it. With \(F = 1\), the lobe
+  \(f_{\text{ss}}/E(\mu_o)\) is lossless by construction, its albedo \(E/E = 1\). With colour, the added energy
+  \((1-E)/E\) is weighted by a Fresnel factor on top of the lobe's own Fresnel. Turquin weighed several: the
+  geometric-series factor with its leading \(F_{\text{avg}}\) replaced by the lobe's own Fresnel;
+  \(F_{\text{avg}}^{\alpha\sqrt\alpha}\), fitted to the mean depth of the random walk, which he measured rising from
+  1 to almost 2 as \(\alpha\) goes from 0 to 1; \(F_{\text{avg}}\); and \(F_0\). He found them visually very close,
+  and settled on the simplest:</p>
+  $$\qp{f} = \qp{f_{\text{ss}}}\left(1 + \qp{F_0}\,\frac{1-\qt{E}(\mu_o)}{\qt{E}(\mu_o)}\right). \tag{4.18}$$
+  <p>The albedo becomes \(E_F\,\big(1 + F_0(1-E)/E\big)\), where \(E_F\) is the lobe's albedo with its Fresnel.
+  For a Fresnel close to \(F_0\) that is \(F_0E + F_0^2(1-E)\): exactly 1 when \(F_0 = 1\), and otherwise the
+  missing light weighted by the Fresnel twice, as if it had bounced exactly twice, the \(F^2\) shape Turquin was
+  after. It costs one table read, and because the gain depends on the outgoing direction alone it applies to the
+  lobe as a whole: the lobe keeps its shape, its sampling routine and its density exactly. It is approximate in
+  its colour, which gives all the multiply scattered light one extra factor of \(F_0\), as if every such path
+  bounced exactly twice, and in its reciprocity, since it scales by the outgoing direction's albedo only. Turquin
+  judged the missing reciprocity unlikely to produce significant artefacts, while noting that it could rule the
+  method out for bidirectional light transport.</p>
+  <p>Which colour is right? The random walk answers. Table 4.1 compares the albedo each method gives a rough metal
+  with Schlick's Fresnel against the walk's. Seen head on at \(\alpha = 1\), Turquin's scaling is 5 to 14% bright
+  and Kulla and Conty's corrected lobe 3 to 6% dark; the form on the talk's slide is up to 54% bright, which is
+  why the correction matters. At \(\alpha = 0.5\) both published methods are within 1%.</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 4.1. The directional albedo of a rough metal with Schlick's Fresnel: single scattering, the
+      three compensations, and the random walk of Heitz et al. (2016) with 400 000 walks a value (standard error
+      under 0.001), with each method's error against the walk. Computed for this book. A white metal,
+      \(F_0 = 1\), gives exactly 1 in every column but the first.</caption>
+      <thead><tr><th>Case</th><th class="num">Single scatter</th><th class="num">Slide form</th><th class="num">Kulla–Conty (4.15)</th><th class="num">Turquin (4.18)</th><th class="num">Random walk</th></tr></thead>
+      <tbody>
+        <tr><td>\(\alpha = 1\), head on, \(F_0 = 0.3\)</td><td class="num">0.092</td><td class="num">0.210 (+54%)</td><td class="num">0.131 (−4%)</td><td class="num">0.155 (+13%)</td><td class="num">0.137</td></tr>
+        <tr><td>\(\alpha = 1\), head on, \(F_0 = 0.6\)</td><td class="num">0.184</td><td class="num">0.461 (+22%)</td><td class="num">0.356 (−6%)</td><td class="num">0.434 (+14%)</td><td class="num">0.379</td></tr>
+        <tr><td>\(\alpha = 1\), head on, \(F_0 = 0.9\)</td><td class="num">0.276</td><td class="num">0.828 (+3%)</td><td class="num">0.775 (−3%)</td><td class="num">0.838 (+5%)</td><td class="num">0.801</td></tr>
+        <tr><td>\(\alpha = 1\), at 60°, \(F_0 = 0.6\)</td><td class="num">0.272</td><td class="num">0.491 (+10%)</td><td class="num">0.407 (−8%)</td><td class="num">0.470 (+6%)</td><td class="num">0.445</td></tr>
+        <tr><td>\(\alpha = 0.7\), head on, \(F_0 = 0.6\)</td><td class="num">0.302</td><td class="num">0.540 (+17%)</td><td class="num">0.450 (−3%)</td><td class="num">0.481 (+4%)</td><td class="num">0.462</td></tr>
+        <tr><td>\(\alpha = 0.5\), head on, \(F_0 = 0.6\)</td><td class="num">0.413</td><td class="num">0.579 (+11%)</td><td class="num">0.516 (−1%)</td><td class="num">0.525 (+1%)</td><td class="num">0.521</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>On a coloured metal the errors become errors of saturation. On gold at \(\alpha = 1\) seen head on, the walk's
+  ratio of blue to red is 0.18; Kulla and Conty's is 0.17, a little too saturated and a little dark, and Turquin's
+  0.20, a little too bright and too pale, which matches Turquin's own finding that the walk looks slightly more
+  saturated than his method at high roughness. Figure 4.6 shows gold in the
+  furnace by every method, and figure 4.7 lets you take the ledger of any of them.</p>
+
+  <figure class="wide" id="fig-4-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 452" role="img" aria-label="Sixteen gold spheres in a uniform white furnace, in four rows by method and four columns of increasing roughness: 0.1, 0.4, 0.7 and 1. Single scattering: the spheres grow darker and duller with roughness. Kulla and Conty, Turquin, and the random walk: the spheres keep their brightness and turn a deeper, more saturated gold as they roughen; the three rows look nearly alike, Turquin's a little brighter and paler at the highest roughness, Kulla and Conty's a little darker.">
+<defs>
+<radialGradient id="fg-ss1"><stop offset="0.0000" stop-color="#cdb282"/><stop offset="0.4911" stop-color="#cdb282"/><stop offset="0.6602" stop-color="#cdb282"/><stop offset="0.7684" stop-color="#ccb282"/><stop offset="0.8431" stop-color="#ccb283"/><stop offset="0.8958" stop-color="#cab285"/><stop offset="0.9330" stop-color="#c9b288"/><stop offset="0.9587" stop-color="#c7b28c"/><stop offset="0.9760" stop-color="#c4b290"/><stop offset="0.9871" stop-color="#c2b294"/><stop offset="0.9938" stop-color="#c1b397"/><stop offset="0.9975" stop-color="#c2b59b"/><stop offset="0.9992" stop-color="#c5b89e"/><stop offset="0.9998" stop-color="#c9bba2"/><stop offset="1.0000" stop-color="#ccbea4"/><stop offset="1.0000" stop-color="#cdbfa5"/></radialGradient>
+<radialGradient id="fg-kc1"><stop offset="0.0000" stop-color="#ceb382"/><stop offset="0.4911" stop-color="#ceb382"/><stop offset="0.6602" stop-color="#ceb382"/><stop offset="0.7684" stop-color="#ceb383"/><stop offset="0.8431" stop-color="#ceb384"/><stop offset="0.8958" stop-color="#ceb486"/><stop offset="0.9330" stop-color="#cdb58a"/><stop offset="0.9587" stop-color="#cdb68e"/><stop offset="0.9760" stop-color="#cdb792"/><stop offset="0.9871" stop-color="#cdb996"/><stop offset="0.9938" stop-color="#cdba99"/><stop offset="0.9975" stop-color="#cdbb9d"/><stop offset="0.9992" stop-color="#cdbca0"/><stop offset="0.9998" stop-color="#cdbea3"/><stop offset="1.0000" stop-color="#cdbea5"/><stop offset="1.0000" stop-color="#cdbfa5"/></radialGradient>
+<radialGradient id="fg-tq1"><stop offset="0.0000" stop-color="#ceb382"/><stop offset="0.4911" stop-color="#ceb382"/><stop offset="0.6602" stop-color="#ceb382"/><stop offset="0.7684" stop-color="#ceb383"/><stop offset="0.8431" stop-color="#ceb384"/><stop offset="0.8958" stop-color="#ceb486"/><stop offset="0.9330" stop-color="#cdb58a"/><stop offset="0.9587" stop-color="#cdb68e"/><stop offset="0.9760" stop-color="#cdb892"/><stop offset="0.9871" stop-color="#ccb997"/><stop offset="0.9938" stop-color="#ccba9a"/><stop offset="0.9975" stop-color="#ccbb9e"/><stop offset="0.9992" stop-color="#cdbda1"/><stop offset="0.9998" stop-color="#cdbea3"/><stop offset="1.0000" stop-color="#cdbea5"/><stop offset="1.0000" stop-color="#cdbfa5"/></radialGradient>
+<radialGradient id="fg-rw1"><stop offset="0.0000" stop-color="#ceb382"/><stop offset="0.4911" stop-color="#ceb382"/><stop offset="0.6602" stop-color="#ceb383"/><stop offset="0.7684" stop-color="#ceb383"/><stop offset="0.8431" stop-color="#ceb384"/><stop offset="0.8958" stop-color="#ceb487"/><stop offset="0.9330" stop-color="#cdb58b"/><stop offset="0.9587" stop-color="#cdb78f"/><stop offset="0.9760" stop-color="#ccb994"/><stop offset="0.9871" stop-color="#ccba99"/><stop offset="0.9938" stop-color="#ccbc9d"/><stop offset="0.9975" stop-color="#ccbda1"/><stop offset="0.9992" stop-color="#ccbea3"/><stop offset="0.9998" stop-color="#cdbea4"/><stop offset="1.0000" stop-color="#cdbfa5"/><stop offset="1.0000" stop-color="#cdbfa5"/></radialGradient>
+<radialGradient id="fg-ss4"><stop offset="0.0000" stop-color="#b9a175"/><stop offset="0.4911" stop-color="#b8a074"/><stop offset="0.6602" stop-color="#b79f74"/><stop offset="0.7684" stop-color="#b69e74"/><stop offset="0.8431" stop-color="#b69e74"/><stop offset="0.8958" stop-color="#b69f75"/><stop offset="0.9330" stop-color="#b7a077"/><stop offset="0.9587" stop-color="#b9a279"/><stop offset="0.9760" stop-color="#bba57c"/><stop offset="0.9871" stop-color="#bea87f"/><stop offset="0.9938" stop-color="#c1ab83"/><stop offset="0.9975" stop-color="#c4ae86"/><stop offset="0.9992" stop-color="#c8b189"/><stop offset="0.9998" stop-color="#cab48b"/><stop offset="1.0000" stop-color="#cdb68d"/><stop offset="1.0000" stop-color="#ceb78e"/></radialGradient>
+<radialGradient id="fg-kc4"><stop offset="0.0000" stop-color="#ceae7a"/><stop offset="0.4911" stop-color="#ceae7a"/><stop offset="0.6602" stop-color="#cead7a"/><stop offset="0.7684" stop-color="#cead7a"/><stop offset="0.8431" stop-color="#ceae7a"/><stop offset="0.8958" stop-color="#ceae7b"/><stop offset="0.9330" stop-color="#ceae7c"/><stop offset="0.9587" stop-color="#ceaf7e"/><stop offset="0.9760" stop-color="#ceb080"/><stop offset="0.9871" stop-color="#ceb183"/><stop offset="0.9938" stop-color="#ceb285"/><stop offset="0.9975" stop-color="#ceb488"/><stop offset="0.9992" stop-color="#ceb58a"/><stop offset="0.9998" stop-color="#ceb68c"/><stop offset="1.0000" stop-color="#ceb68e"/><stop offset="1.0000" stop-color="#ceb78e"/></radialGradient>
+<radialGradient id="fg-tq4"><stop offset="0.0000" stop-color="#ceae7a"/><stop offset="0.4911" stop-color="#ceae7a"/><stop offset="0.6602" stop-color="#ceae7a"/><stop offset="0.7684" stop-color="#ceae7a"/><stop offset="0.8431" stop-color="#ceae7a"/><stop offset="0.8958" stop-color="#ceae7b"/><stop offset="0.9330" stop-color="#ceaf7d"/><stop offset="0.9587" stop-color="#ceb07f"/><stop offset="0.9760" stop-color="#ceb181"/><stop offset="0.9871" stop-color="#ceb283"/><stop offset="0.9938" stop-color="#ceb386"/><stop offset="0.9975" stop-color="#ceb488"/><stop offset="0.9992" stop-color="#ceb58a"/><stop offset="0.9998" stop-color="#ceb68c"/><stop offset="1.0000" stop-color="#ceb68e"/><stop offset="1.0000" stop-color="#ceb78e"/></radialGradient>
+<radialGradient id="fg-rw4"><stop offset="0.0000" stop-color="#ceae7b"/><stop offset="0.4911" stop-color="#ceae7a"/><stop offset="0.6602" stop-color="#ceae7a"/><stop offset="0.7684" stop-color="#ceae7b"/><stop offset="0.8431" stop-color="#ceaf7b"/><stop offset="0.8958" stop-color="#ceaf7d"/><stop offset="0.9330" stop-color="#ceb07e"/><stop offset="0.9587" stop-color="#ceb181"/><stop offset="0.9760" stop-color="#ceb283"/><stop offset="0.9871" stop-color="#cdb385"/><stop offset="0.9938" stop-color="#cdb487"/><stop offset="0.9975" stop-color="#ceb589"/><stop offset="0.9992" stop-color="#ceb58b"/><stop offset="0.9998" stop-color="#ceb68d"/><stop offset="1.0000" stop-color="#ceb78e"/><stop offset="1.0000" stop-color="#ceb78e"/></radialGradient>
+<radialGradient id="fg-ss7"><stop offset="0.0000" stop-color="#98835f"/><stop offset="0.4911" stop-color="#998560"/><stop offset="0.6602" stop-color="#9c8762"/><stop offset="0.7684" stop-color="#9e8964"/><stop offset="0.8431" stop-color="#a18c66"/><stop offset="0.8958" stop-color="#a58f69"/><stop offset="0.9330" stop-color="#a9936c"/><stop offset="0.9587" stop-color="#ad976f"/><stop offset="0.9760" stop-color="#b29b73"/><stop offset="0.9871" stop-color="#b7a077"/><stop offset="0.9938" stop-color="#bba47b"/><stop offset="0.9975" stop-color="#c0a97e"/><stop offset="0.9992" stop-color="#c5ad82"/><stop offset="0.9998" stop-color="#c9b185"/><stop offset="1.0000" stop-color="#ccb488"/><stop offset="1.0000" stop-color="#ceb589"/></radialGradient>
+<radialGradient id="fg-kc7"><stop offset="0.0000" stop-color="#cea36b"/><stop offset="0.4911" stop-color="#cea46c"/><stop offset="0.6602" stop-color="#cea56d"/><stop offset="0.7684" stop-color="#cea56e"/><stop offset="0.8431" stop-color="#cea66f"/><stop offset="0.8958" stop-color="#cea771"/><stop offset="0.9330" stop-color="#cea873"/><stop offset="0.9587" stop-color="#ceaa76"/><stop offset="0.9760" stop-color="#ceab78"/><stop offset="0.9871" stop-color="#cead7b"/><stop offset="0.9938" stop-color="#ceae7e"/><stop offset="0.9975" stop-color="#ceb081"/><stop offset="0.9992" stop-color="#ceb284"/><stop offset="0.9998" stop-color="#ceb386"/><stop offset="1.0000" stop-color="#ceb588"/><stop offset="1.0000" stop-color="#ceb589"/></radialGradient>
+<radialGradient id="fg-tq7"><stop offset="0.0000" stop-color="#cea86e"/><stop offset="0.4911" stop-color="#cea86e"/><stop offset="0.6602" stop-color="#cea96f"/><stop offset="0.7684" stop-color="#cea970"/><stop offset="0.8431" stop-color="#ceaa72"/><stop offset="0.8958" stop-color="#ceab74"/><stop offset="0.9330" stop-color="#ceac76"/><stop offset="0.9587" stop-color="#cead78"/><stop offset="0.9760" stop-color="#ceae7a"/><stop offset="0.9871" stop-color="#ceaf7d"/><stop offset="0.9938" stop-color="#ceb07f"/><stop offset="0.9975" stop-color="#ceb282"/><stop offset="0.9992" stop-color="#ceb384"/><stop offset="0.9998" stop-color="#ceb487"/><stop offset="1.0000" stop-color="#ceb588"/><stop offset="1.0000" stop-color="#ceb589"/></radialGradient>
+<radialGradient id="fg-rw7"><stop offset="0.0000" stop-color="#cea56c"/><stop offset="0.4911" stop-color="#cea66d"/><stop offset="0.6602" stop-color="#cea76e"/><stop offset="0.7684" stop-color="#cea870"/><stop offset="0.8431" stop-color="#cea972"/><stop offset="0.8958" stop-color="#ceaa74"/><stop offset="0.9330" stop-color="#ceab76"/><stop offset="0.9587" stop-color="#cead79"/><stop offset="0.9760" stop-color="#ceae7b"/><stop offset="0.9871" stop-color="#ceaf7e"/><stop offset="0.9938" stop-color="#ceb180"/><stop offset="0.9975" stop-color="#ceb283"/><stop offset="0.9992" stop-color="#ceb385"/><stop offset="0.9998" stop-color="#ceb487"/><stop offset="1.0000" stop-color="#ceb588"/><stop offset="1.0000" stop-color="#ceb589"/></radialGradient>
+<radialGradient id="fg-ss10"><stop offset="0.0000" stop-color="#79684b"/><stop offset="0.4911" stop-color="#7e6c4e"/><stop offset="0.6602" stop-color="#837151"/><stop offset="0.7684" stop-color="#887655"/><stop offset="0.8431" stop-color="#8e7b59"/><stop offset="0.8958" stop-color="#94805d"/><stop offset="0.9330" stop-color="#9a8661"/><stop offset="0.9587" stop-color="#a08b66"/><stop offset="0.9760" stop-color="#a7916b"/><stop offset="0.9871" stop-color="#ae9770"/><stop offset="0.9938" stop-color="#b59e75"/><stop offset="0.9975" stop-color="#bba47a"/><stop offset="0.9992" stop-color="#c2a97e"/><stop offset="0.9998" stop-color="#c7ae82"/><stop offset="1.0000" stop-color="#ccb386"/><stop offset="1.0000" stop-color="#ceb587"/></radialGradient>
+<radialGradient id="fg-kc10"><stop offset="0.0000" stop-color="#ce975b"/><stop offset="0.4911" stop-color="#ce985d"/><stop offset="0.6602" stop-color="#ce9a5f"/><stop offset="0.7684" stop-color="#ce9b62"/><stop offset="0.8431" stop-color="#ce9d64"/><stop offset="0.8958" stop-color="#ce9f67"/><stop offset="0.9330" stop-color="#cea16a"/><stop offset="0.9587" stop-color="#cea36e"/><stop offset="0.9760" stop-color="#cea571"/><stop offset="0.9871" stop-color="#cea875"/><stop offset="0.9938" stop-color="#ceaa79"/><stop offset="0.9975" stop-color="#cead7c"/><stop offset="0.9992" stop-color="#ceaf80"/><stop offset="0.9998" stop-color="#ceb283"/><stop offset="1.0000" stop-color="#ceb486"/><stop offset="1.0000" stop-color="#ceb587"/></radialGradient>
+<radialGradient id="fg-tq10"><stop offset="0.0000" stop-color="#cea364"/><stop offset="0.4911" stop-color="#cea465"/><stop offset="0.6602" stop-color="#cea467"/><stop offset="0.7684" stop-color="#cea569"/><stop offset="0.8431" stop-color="#cea66b"/><stop offset="0.8958" stop-color="#cea76d"/><stop offset="0.9330" stop-color="#cea970"/><stop offset="0.9587" stop-color="#ceaa72"/><stop offset="0.9760" stop-color="#ceab75"/><stop offset="0.9871" stop-color="#cead78"/><stop offset="0.9938" stop-color="#ceae7b"/><stop offset="0.9975" stop-color="#ceb07e"/><stop offset="0.9992" stop-color="#ceb181"/><stop offset="0.9998" stop-color="#ceb384"/><stop offset="1.0000" stop-color="#ceb486"/><stop offset="1.0000" stop-color="#ceb587"/></radialGradient>
+<radialGradient id="fg-rw10"><stop offset="0.0000" stop-color="#cd9b5d"/><stop offset="0.4911" stop-color="#ce9d60"/><stop offset="0.6602" stop-color="#ce9f62"/><stop offset="0.7684" stop-color="#cea165"/><stop offset="0.8431" stop-color="#cea268"/><stop offset="0.8958" stop-color="#cea56b"/><stop offset="0.9330" stop-color="#cea66e"/><stop offset="0.9587" stop-color="#cea872"/><stop offset="0.9760" stop-color="#ceaa75"/><stop offset="0.9871" stop-color="#ceac78"/><stop offset="0.9938" stop-color="#ceae7c"/><stop offset="0.9975" stop-color="#ceb07f"/><stop offset="0.9992" stop-color="#ceb282"/><stop offset="0.9998" stop-color="#ceb384"/><stop offset="1.0000" stop-color="#ceb486"/><stop offset="1.0000" stop-color="#ceb487"/></radialGradient>
+</defs>
+        <rect x="16" y="14" width="728" height="424" rx="6" fill="#cecece"/>
+        <g font-size="15" font-style="italic">
+          <text x="32" y="67" style="fill:#1c2230">single scattering</text>
+          <text x="32" y="169" style="fill:#1c2230">Kulla and Conty</text>
+          <text x="32" y="271" style="fill:#1c2230">Turquin</text>
+          <text x="32" y="373" style="fill:#1c2230">random walk</text>
+          <text x="32" y="392" style="fill:#1c2230" font-size="13">the reference</text>
+        </g>
+        <circle cx="300" cy="62" r="46" fill="url(#fg-ss1)"/><circle cx="420" cy="62" r="46" fill="url(#fg-ss4)"/><circle cx="540" cy="62" r="46" fill="url(#fg-ss7)"/><circle cx="660" cy="62" r="46" fill="url(#fg-ss10)"/>
+        <circle cx="300" cy="164" r="46" fill="url(#fg-kc1)"/><circle cx="420" cy="164" r="46" fill="url(#fg-kc4)"/><circle cx="540" cy="164" r="46" fill="url(#fg-kc7)"/><circle cx="660" cy="164" r="46" fill="url(#fg-kc10)"/>
+        <circle cx="300" cy="266" r="46" fill="url(#fg-tq1)"/><circle cx="420" cy="266" r="46" fill="url(#fg-tq4)"/><circle cx="540" cy="266" r="46" fill="url(#fg-tq7)"/><circle cx="660" cy="266" r="46" fill="url(#fg-tq10)"/>
+        <circle cx="300" cy="368" r="46" fill="url(#fg-rw1)"/><circle cx="420" cy="368" r="46" fill="url(#fg-rw4)"/><circle cx="540" cy="368" r="46" fill="url(#fg-rw7)"/><circle cx="660" cy="368" r="46" fill="url(#fg-rw10)"/>
+        <g font-size="15" text-anchor="middle">
+          <text x="300" y="432" style="fill:#1c2230"><tspan class="m" style="fill:#1c2230">α</tspan> = 0.1</text>
+          <text x="420" y="432" style="fill:#1c2230"><tspan class="m" style="fill:#1c2230">α</tspan> = 0.4</text>
+          <text x="540" y="432" style="fill:#1c2230"><tspan class="m" style="fill:#1c2230">α</tspan> = 0.7</text>
+          <text x="660" y="432" style="fill:#1c2230"><tspan class="m" style="fill:#1c2230">α</tspan> = 1</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 4.6</span> Rough gold in a white furnace. Single scattering darkens and
+    dulls it; every compensation brings back the brightness and deepens the colour, as the reference random walk
+    does. Each sphere is shaded by its directional albedo at every \(\mu_o\), per channel, from the gold of
+    figure 4.3 (\(F_0\) capped at 1); the furnace's radiance of 1 is shown as the background grey.</figcaption>
+  </figure>
+
+  <figure class="wide" id="fig-4-7">
+    <div class="plate">
+      <svg id="ledger" viewBox="0 0 760 400" role="img" aria-label="Interactive energy ledger. Left: a metal sphere in a white furnace, shaded by the chosen method, with a dashed ring marking the chosen view angle. Right: three bars, one per colour channel, splitting the light at that angle into the single scatter, the energy the method puts back, and what is absorbed, with a white tick at the random walk's answer.">
+        <defs><radialGradient id="lg-grad"></radialGradient></defs>
+        <rect x="16" y="16" width="340" height="368" rx="6" fill="#cecece"/>
+        <text x="30" y="40" font-size="14" font-style="italic" style="fill:#1c2230">white furnace</text>
+        <circle id="lg-sphere" cx="186" cy="200" r="150" fill="url(#lg-grad)"/>
+        <circle id="lg-ring" cx="186" cy="200" r="106" fill="none" stroke="#1c2230" stroke-opacity=".55" stroke-width="1.2" stroke-dasharray="4 4"/>
+        <text x="560" y="40" class="lab" font-size="14" text-anchor="middle">the light seen along the ring, per channel</text>
+        <g class="t-m" font-size="12" text-anchor="end"><text x="420" y="74">1</text><text x="420" y="204">0.5</text><text x="420" y="334">0</text></g>
+        <g id="lg-bars"></g>
+        <g font-size="13" class="t-m">
+          <rect x="396" y="372" width="14" height="12" class="f-p"/><text x="416" y="382">single scatter</text>
+          <rect x="516" y="372" width="14" height="12" class="f-p" fill-opacity=".38"/><text x="536" y="382">put back</text>
+          <rect x="606" y="372" width="14" height="12" class="s-m nf" stroke-width="1"/><text x="626" y="382">absorbed</text>
+          <path d="M690 378h18" class="s-w" stroke-width="2.2"/><text x="712" y="382">walk</text>
+        </g>
+      </svg>
+      <div class="controls">
+        <div role="group" aria-label="Metal" id="lg-metal" class="group full">
+          <button type="button" data-m="white" aria-pressed="false">White</button>
+          <button type="button" data-m="gold" aria-pressed="true">Gold</button>
+          <button type="button" data-m="copper" aria-pressed="false">Copper</button>
+          <button type="button" data-m="aluminium" aria-pressed="false">Aluminium</button>
+          <button type="button" data-m="chromium" aria-pressed="false">Chromium</button>
+          <button type="button" data-m="iron" aria-pressed="false">Iron</button>
+        </div>
+        <div role="group" aria-label="Method" id="lg-method" class="group full">
+          <button type="button" data-m="none" aria-pressed="false">Single scattering</button>
+          <button type="button" data-m="kc" aria-pressed="true">Kulla and Conty</button>
+          <button type="button" data-m="tq" aria-pressed="false">Turquin</button>
+          <button type="button" data-m="rw" aria-pressed="false">Random walk</button>
+        </div>
+        <label>Roughness <output id="lg-a-out">α = 1.00</output><input id="lg-a" type="range" min="0" max="1" step="0.01" value="1" aria-label="GGX roughness alpha"></label>
+        <label>View angle <output id="lg-t-out">0°</output><input id="lg-t" type="range" min="0" max="89" step="1" value="0" aria-label="View angle from the normal, in degrees"></label>
+      </div>
+      <p class="readout" id="lg-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 4.7</span> The energy ledger of a metal in a white furnace. For white,
+    every compensation closes the ledger exactly; for a coloured metal each puts back a different share, and the
+    white tick shows what the random walk puts back. Turn the view toward the horizon and the single scatter alone
+    approaches 1 for white, as (4.12) says it must. The tables behind it, \(E\), \(S_5\), \(S_6\) and
+    \(E_{\text{avg}}\) for (4.15) to (4.17) and the walk for each metal, were computed for this book.</figcaption>
+  </figure>
+
+  <h2 id="glass"><span class="sn">4.8</span>Glass, and brushed metal</h2>
+  <p>A dielectric shares its lost energy between reflection and refraction, and the two sides of its interface are
+  tied together. Start with the average Fresnel of a smooth interface seen from inside, with relative index
+  \(1/\eta\). Beyond the critical angle the reflection is total. Inside it, (4.4) maps each direction to the one it
+  refracts into, and Snell's law, \(1-\mu_t^2 = \eta^2(1-\mu_i^2)\), gives \(\mu_t\,\dd\mu_t =
+  \eta^2\,\mu_i\,\dd\mu_i\). So</p>
+  $$\begin{aligned}
+    1-\qp{F_{\text{avg}}}(1/\eta) &amp;= 2\!\int_{\mu_c}^1\!\big(1-\qp{F}(\mu_i;1/\eta)\big)\mu_i\,\dd\mu_i\\
+    &amp;= \frac{2}{\eta^2}\int_0^1\!\big(1-\qp{F}(\mu_t;\eta)\big)\mu_t\,\dd\mu_t
+     = \frac{1-\qp{F_{\text{avg}}}(\eta)}{\eta^2}.
+  \end{aligned} \tag{4.19}$$
+  <p>From inside, light can leave only through the cone within the critical angle, whose cosine-weighted share of
+  the hemisphere is \(\sin^2\theta_c = 1/\eta^2\), and even there only the part the interface transmits leaves.
+  For glass,
+  \(F_{\text{avg}}(1.5) = 0.092\) and \(F_{\text{avg}}(1/1.5) = 0.596\): more than half of the diffuse light inside
+  glass is reflected back at every meeting with the surface (figure 4.8). The identity is the reciprocity of
+  refraction, with its factor \(\eta^2\), in averaged form, and every compensation for glass must respect it.</p>
+
+  <figure class="wide" id="fig-4-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 348" role="img" aria-label="Left: the average Fresnel reflectance of a smooth interface against its index, from 1 to 3. From outside it rises slowly, to 0.09 at 1.5. From inside it rises steeply, to 0.60 at 1.5. A dotted orange curve shows one over the index squared, the share of the hemisphere inside the critical cone, 0.44 at 1.5. Right: a hemisphere of directions inside glass, with the escape cone of half-angle 41.8 degrees shaded.">
+        <g class="ax" stroke-width="1.2"><path d="M80 50V300H600"/><path d="M210 300v6M340 300v6M470 300v6M600 300v6M74 175h6M74 50h6"/></g>
+        <path d="M80 175H600M80 50H600" class="grid" stroke-width="1" stroke-dasharray="3 5"/>
+        <g font-size="14" class="t-m">
+          <text x="80" y="322" text-anchor="middle">1</text><text x="210" y="322" text-anchor="middle">1.5</text><text x="340" y="322" text-anchor="middle">2</text><text x="470" y="322" text-anchor="middle">2.5</text><text x="600" y="322" text-anchor="middle">3</text>
+          <text x="70" y="305" text-anchor="end">0</text><text x="70" y="180" text-anchor="end">0.5</text><text x="70" y="55" text-anchor="end">1</text>
+        </g>
+        <text x="340" y="343" class="t-m" font-size="15" text-anchor="middle">index <tspan class="m">η</tspan></text>
+        <path d="M210 300V60" class="s-m" stroke-width="1" stroke-dasharray="2 4"/>
+        <path class="s-p nf" stroke-width="3" stroke-linejoin="round" d="M80.0 300.0L93.0 296.5L106.0 293.7L119.0 291.2L132.0 288.9L145.0 286.8L158.0 284.7L171.0 282.7L184.0 280.8L197.0 278.9L210.0 277.1L223.0 275.2L236.0 273.4L249.0 271.7L262.0 269.9L275.0 268.2L288.0 266.5L301.0 264.8L314.0 263.1L327.0 261.5L340.0 259.9L353.0 258.2L366.0 256.6L379.0 255.1L392.0 253.5L405.0 252.0L418.0 250.4L431.0 248.9L444.0 247.5L457.0 246.0L470.0 244.5L483.0 243.1L496.0 241.7L509.0 240.3L522.0 238.9L535.0 237.5L548.0 236.2L561.0 234.9L574.0 233.5L587.0 232.2L600.0 230.9"/>
+        <path class="s-p nf" stroke-width="2.4" stroke-dasharray="8 5" stroke-linejoin="round" d="M80.0 300.0L93.0 273.6L106.0 251.4L119.0 232.4L132.0 215.9L145.0 201.5L158.0 188.9L171.0 177.7L184.0 167.8L197.0 158.9L210.0 150.9L223.0 143.8L236.0 137.3L249.0 131.4L262.0 126.1L275.0 121.2L288.0 116.8L301.0 112.8L314.0 109.0L327.0 105.6L340.0 102.5L353.0 99.6L366.0 96.9L379.0 94.4L392.0 92.0L405.0 89.9L418.0 87.9L431.0 86.0L444.0 84.3L457.0 82.7L470.0 81.1L483.0 79.7L496.0 78.4L509.0 77.1L522.0 75.9L535.0 74.8L548.0 73.8L561.0 72.8L574.0 71.8L587.0 70.9L600.0 70.1"/>
+        <path class="s-o nf" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" d="M80.0 50.0L93.0 73.2L106.0 93.4L119.0 111.0L132.0 126.4L145.0 140.0L158.0 152.1L171.0 162.8L184.0 172.4L197.0 181.1L210.0 188.9L223.0 195.9L236.0 202.3L249.0 208.2L262.0 213.5L275.0 218.4L288.0 222.8L301.0 227.0L314.0 230.7L327.0 234.3L340.0 237.5L353.0 240.5L366.0 243.3L379.0 245.9L392.0 248.3L405.0 250.6L418.0 252.7L431.0 254.7L444.0 256.6L457.0 258.4L470.0 260.0L483.0 261.6L496.0 263.0L509.0 264.4L522.0 265.7L535.0 266.9L548.0 268.1L561.0 269.2L574.0 270.3L587.0 271.3L600.0 272.2"/>
+        <circle cx="210" cy="277.1" r="4" class="f-p"/><circle cx="210" cy="150.9" r="4" class="f-p"/><circle cx="210" cy="188.9" r="4" class="f-o"/>
+        <g font-size="13">
+          <text x="218" y="294" class="t-p">0.092</text><text x="200" y="146" class="t-p" text-anchor="end">0.596</text><text x="200" y="202" class="t-o" text-anchor="end">0.444</text>
+        </g>
+        <g font-size="14" class="t-m">
+          <path d="M392 128h30" class="s-p" stroke-width="2.4" stroke-dasharray="8 5"/><text x="430" y="133"><tspan class="m">F</tspan><tspan font-size="10" dy="3">avg</tspan><tspan dy="-3">(1/</tspan><tspan class="m">η</tspan>), from inside</text>
+          <path d="M392 156h30" class="s-o" stroke-width="2" stroke-dasharray="2 4"/><text x="430" y="161">1/<tspan class="m">η</tspan>², the escape cone's share</text>
+          <path d="M392 184h30" class="s-p" stroke-width="3"/><text x="430" y="189"><tspan class="m">F</tspan><tspan font-size="10" dy="3">avg</tspan><tspan dy="-3">(</tspan><tspan class="m">η</tspan>), from outside</text>
+        </g>
+        <path d="M624 120H752" class="surf" stroke-width="1.6"/>
+        <path d="M630 120A58 58 0 0 0 746 120" class="f-b" fill-opacity=".08"/>
+        <path d="M630 120A58 58 0 0 0 746 120" class="grid" stroke-width="1.2"/>
+        <path d="M688 120L649.3 163.2A58 58 0 0 0 726.7 163.2Z" class="f-o" fill-opacity=".28"/>
+        <path d="M688 120L649.3 163.2M688 120L726.7 163.2" class="s-o" stroke-width="1.4"/>
+        <path d="M688 120V186" class="s-m" stroke-width="1" stroke-dasharray="2 3"/>
+        <text x="688" y="108" class="lab" font-size="13" text-anchor="middle">air above</text>
+        <text x="688" y="204" class="lab" font-size="13" text-anchor="middle">inside glass</text>
+        <text x="688" y="224" class="t-o" font-size="13" text-anchor="middle"><tspan class="m">θ</tspan><tspan font-size="10" dy="3">c</tspan><tspan dy="-3"> = 41.8°</tspan></text>
+        <text x="688" y="244" class="lab" font-size="12" text-anchor="middle">only the cone can leave</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 4.8</span> A smooth interface reflects little of the diffuse light that
+    reaches it from outside and much of what reaches it from inside, because from inside only the critical cone can
+    leave. The two are tied by (4.19): \(1-F_{\text{avg}}(1/\eta)\) is \(1/\eta^2\) of \(1-F_{\text{avg}}(\eta)\).
+    Computed from the exact Fresnel equations.</figcaption>
+  </figure>
+
+  <p>Kulla and Conty tabulate the albedo of a glass lobe, reflection and refraction together over the whole sphere
+  of directions, for \(\eta\) in \([1,3]\) and its inverses in \([1/3,1]\), in tables of 16 values a side over
+  roughness, cosine and index. The missing energy goes to a reflection lobe and a refraction lobe of the coupled
+  form (4.13), the refraction lobe built from the albedo on the opposite side of the interface. The share between
+  them is taken close to \(F_{\text{avg}}(\eta)\) and fixed by one scalar so that the refraction lobes satisfy the
+  reciprocity condition of refraction, which carries the factor \(\eta^2\). Turquin's dielectric divides the whole
+  BSDF, reflection and refraction, by its albedo, assuming that multiple scattering keeps the single scatter's
+  ratio of reflection to refraction; his two tables, one per side, are 32 values a side, with \(F_0\) in place of
+  \(\eta\). The same normalisation applied to one lobe gives a lobe that is lossless by construction: a refraction
+  lobe divided by its own single-scattering albedo, and given what the reflection leaves, passes all of it.</p>
+  <p>An anisotropic lobe's albedo also depends on the azimuth of the view against the tangent, which would add
+  dimensions to every table. Kulla and Conty ignore anisotropy and read their tables at the base roughness: their
+  parameterisation raises the roughness in one direction while lowering it in the other, and they report about
+  95% conservation in the worst case. OpenPBR's mapping (<a href="03-microfacets.html#ndf">chapter 3</a>) keeps
+  \(\alpha_t^2+\alpha_b^2 = 2\alpha^2\), the average roughness, so that a renderer that ignores anisotropy still
+  draws a similar highlight, and the release notes of
+  Blender's Cycles 4.0 say that for highly anisotropic materials its compensation may not be perfect, a limitation
+  of the known approximations (<a class="cite" href="#r-blender40">Blender 2023</a>).</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> A metal's Fresnel is OpenPBR's F82-tint, with the base colour as
+    \(F_0\) and the specular colour as the tint; a dielectric's is the exact Fresnel of its index. Both specular
+    lobes are single scattering plus Kulla and
+    Conty's lobe with the colour term (4.15); the metal's single-scattering albedo is exact through (4.17). Glass
+    spreads what its reflection leaves over the refraction lobe divided by that lobe's own albedo, Turquin's
+    normalisation applied to the refraction lobe alone, so white glass passes everything. White materials vanish
+    in a white furnace in both renderers.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">4.9</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> For Fresnel, real-time engines kept Schlick's curve
+  (<a class="cite" href="#r-karis13">Karis 2013</a>; <a class="cite" href="#r-lagarde14">Lagarde and de Rousiers
+  2014</a>), affine in \(F_0\) so that a split-sum table carries the material's colour outside the integral.
+  Unreal's Substrate describes reflectivity by \(F_0\), with an \(F_{90}\) colour for advanced conductors, and names
+  Adobe's F82 as a possible successor (<a class="cite" href="#r-hillaire23">Hillaire and de Rousiers 2023</a>).
+  Autodesk Standard Surface drives the exact conductor equations through Gulbrandsen's artistic index
+  (<a class="cite" href="#r-georgiev19">Georgiev et al. 2019</a>). The Adobe Standard Material and OpenPBR use the
+  Lazányi term in Hoffman's parameterisation, as a tint (<a class="cite" href="#r-kutz21">Kutz, Hašan and Edmondson
+  2021</a>; <a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>), and MaterialX offers both
+  the complex index and the generalised Schlick curve (<a class="cite" href="#r-materialx">MaterialX 1.39</a>).</p>
+  <p>For lost energy, <a class="cite" href="#r-kelemen01">Kelemen and Szirmay-Kalos (2001)</a> built the
+  albedo-coupled lobe, and <a class="cite" href="#r-kulla17">Kulla and Conty (2017)</a> made it Imageworks'
+  multiple-scattering lobe, coloured by the geometric series of <a class="cite" href="#r-jakob14">Jakob et al.
+  (2014)</a> as Hill corrected it. <a class="cite" href="#r-turquin19">Turquin (2019)</a> scaled the single
+  scatter instead, keeping its shape and sampling density at the price of reciprocity; his method was implemented
+  in Clarisse, RenderMan and Mitsuba. Unity's HDRP (<a class="cite" href="#r-lagarde18">Lagarde
+  and Golubev 2018</a>), Filament (<a class="cite" href="#r-filament">Guy and Agopian</a>), which keeps \(E\) in
+  its split-sum table and scales the lobe by \(1+F_0(1/E-1)\), Unreal's Substrate, Blender's Cycles since 4.0 and
+  MaterialX's reference all compensate his way, and <a class="cite" href="#r-fdez19">Fdez-Agüera (2019)</a> folded
+  the correction into split-sum image-based lighting at almost no cost. The reference is the random walk on the
+  microsurface (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>), now estimated with much less noise
+  (<a class="cite" href="#r-wang22">Wang et al. 2022</a>; <a class="cite" href="#r-bitterli22">Bitterli and d'Eon
+  2022</a>; <a class="cite" href="#r-cui23">Cui et al. 2023</a>), and exact closed forms are known only for special
+  microsurfaces (<a class="cite" href="#r-dupuy26">Dupuy 2026</a>), which is why tables are still the practice.
+  OpenPBR asks that a material meant to absorb nothing pass the
+  white furnace.</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 4.2. Fresnel models. The last column marks what OHAO takes.</caption>
+      <thead><tr><th>Model</th><th>Right at 0° and 90°</th><th>A metal's dip</th><th>Albedo from fixed tables</th><th>Inputs</th><th>OHAO</th></tr></thead>
+      <tbody>
+        <tr><td>Schlick (4.5)</td><td>yes</td><td>no: 0.20 off on chromium</td><td>yes, two moments (4.6)</td><td>\(F_0\)</td><td></td></tr>
+        <tr><td>Exact dielectric (4.2)</td><td>exact</td><td>none: no metal</td><td>one dimension for \(\eta\)</td><td>\(\eta\)</td><td>dielectrics</td></tr>
+        <tr><td>Exact conductor, RGB \(n\), \(\kappa\)</td><td>yes</td><td>yes, but RGB \(n\), \(\kappa\) are no physical quantity</td><td>no: non-linear in \(n\), \(\kappa\)</td><td>\(n\) and \(\kappa\), or \(F_0\) and an edge tint that is no reflectance</td><td></td></tr>
+        <tr><td>F82-tint (4.10)</td><td>yes</td><td>yes: within 0.025 of measured metals</td><td>yes, three moments (4.17)</td><td>the colour at 0° and a tint at 82°</td><td>metals</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 4.3. Ways to put back the lost energy. Reciprocity and sampling after Turquin (2019, table 1);
+      colour from table 4.1.</caption>
+      <thead><tr><th>Method</th><th>White furnace</th><th>Rough coloured metal</th><th>Reciprocal</th><th>Sampling</th><th>Deterministic</th><th>OHAO</th></tr></thead>
+      <tbody>
+        <tr><td>None</td><td>fails: 0.31 at \(\alpha = 1\), head on</td><td>dark, dull</td><td>yes</td><td>the single scatter's</td><td>yes</td><td></td></tr>
+        <tr><td>Random walk</td><td>exact</td><td>the reference</td><td>yes</td><td>its own, stochastic</td><td>no</td><td></td></tr>
+        <tr><td>Kulla–Conty (4.13)</td><td>exact</td><td>a few percent dark</td><td>yes</td><td>a second lobe to sample</td><td>yes</td><td>both specular lobes</td></tr>
+        <tr><td>Turquin (4.18)</td><td>exact</td><td>5 to 14% bright</td><td>no</td><td>the single scatter's</td><td>yes</td><td>its normalisation, on the refraction lobe</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>What OHAO takes.</em> The exact dielectric Fresnel; F82-tint metals; Kulla and Conty's lobe with its
+  Fresnel colour (4.15) on both specular lobes; Turquin's normalisation, applied to the refraction lobe alone; and
+  an exact single-scattering albedo for metals, (4.17).</p>
+  <p><em>What it leaves out.</em> Spectral and complex-index Fresnel, Schlick's polynomial for dielectrics, and the
+  stochastic random walk.</p>
+  <p><em>Why.</em> The path tracer is the referee (<a href="02-rendering-equation.html#referee">chapter 2</a>), and
+  it is judged first against closed forms, the white furnace first of them. A model that loses energy fails that
+  test by design. The strongest objections to the rest are three.</p>
+  <p>“F82-tint is not physics.” Neither is the alternative an RGB renderer can run: the Fresnel equations with one
+  \(n\) and one \(\kappa\) per channel are an approximation with no principled inputs, and as commonly used a less
+  accurate one than Schlick's (<a class="cite" href="#r-hoffman19">Hoffman 2019</a>). F82-tint keeps what physics fixes, \(F_0\) and \(F = 1\) at grazing,
+  and follows the dip that measured metals show, within 0.025 for the five metals of figure 4.3 where Schlick
+  misses by up to 0.20. It is what OpenPBR prescribes, so a metal means the same in every tool that reads it, and
+  it gives artists two colours rather than two spectra.</p>
+  <p>“The exact dielectric costs more than Schlick.” It costs a square root, a division and a test for total
+  reflection. In exchange it is right near Brewster's angle, where Schlick is 23% low for glass, at grazing angles,
+  where glass and water show it most, and inside a solid, where (4.5) knows nothing of the critical angle. And it
+  depends on one scalar, so the published compensations for glass tabulate it with one more dimension.</p>
+  <p>“A closed-form lobe is approximate.” It is, in colour and in shape (table 4.1, and the aside in section 4.6).
+  But it is exact where the referee looks first, in the white furnace; and it is deterministic, so it serves a
+  rasteriser as well as a path tracer, where the stochastic reference would add noise to every path. Of the two
+  closed forms, Kulla
+  and Conty's lobe is reciprocal and errs a few percent dark on rough coloured metals; Turquin's scaling keeps the
+  single scatter's shape and density but is not reciprocal, and errs bright.</p>
+  <p>One property ties the choices together. Schlick's polynomial is affine in \(F_0\), and F82-tint in \(F_0\) and
+  \(b\), so their albedo splits exactly into moments computed once, (4.6) and (4.17); that is what makes the metal's
+  single-scattering albedo exact rather than fitted. A complex index enters non-linearly and allows no such split.
+  The exact dielectric is not affine, but it depends on one scalar.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-bitterli22">Benedikt Bitterli and Eugene d'Eon. 2022. A position-free path integral for homogeneous slabs and multiple scattering on Smith microfacets. <i>Computer Graphics Forum</i> 41(4), 93–104, Eurographics Symposium on Rendering 2022. <a href="https://doi.org/10.1111/cgf.14589">doi:10.1111/cgf.14589</a>.</li>
+      <li id="r-blender40">Blender Foundation. 2023. Blender 4.0 release notes: Cycles, multiple scattering GGX. <a href="https://developer.blender.org/docs/release_notes/4.0/cycles/">developer.blender.org</a>.</li>
+      <li id="r-born99">Max Born and Emil Wolf. 1999. <i>Principles of Optics</i>, 7th edition. Cambridge University Press.</li>
+      <li id="r-cui23">Yuang Cui, Gaole Pan, Jian Yang, Lei Zhang, Ling-Qi Yan and Beibei Wang. 2023. Multiple-bounce Smith microfacet BRDFs using the invariance principle. <i>SIGGRAPH Asia 2023 Conference Papers</i>, article 39.</li>
+      <li id="r-deon22">Eugene d'Eon. 2022. <i>A Hitchhiker's Guide to Multiple Scattering.</i> Free e-book, version 0.3.2. <a href="https://eugenedeon.com/hitchhikers">eugenedeon.com</a>.</li>
+      <li id="r-dupuy26">Jonathan Dupuy. 2026. An elementary expression for multiple scattering in homogeneous microflake media. Preprint. <a href="https://arxiv.org/abs/2609.20394">arXiv:2609.20394</a>.</li>
+      <li id="r-fdez19">Carmelo J. Fdez-Agüera. 2019. A multiple-scattering microfacet model for real-time image-based lighting. <i>Journal of Computer Graphics Techniques</i> 8(1), 45–55. <a href="https://jcgt.org/published/0008/01/03/">jcgt.org</a>.</li>
+      <li id="r-georgiev19">Iliyan Georgiev, Jamie Portsmouth, Zap Andersson, Adrien Herubel, Alan King, Shinji Ogaki and Frédéric Servant. 2019. Autodesk Standard Surface. Autodesk white paper. <a href="https://autodesk.github.io/standard-surface/">autodesk.github.io/standard-surface</a>.</li>
+      <li id="r-gulbrandsen14">Ole Gulbrandsen. 2014. Artist friendly metallic Fresnel. <i>Journal of Computer Graphics Techniques</i> 3(4), 64–72. <a href="https://jcgt.org/published/0003/04/03/">jcgt.org</a>.</li>
+      <li id="r-filament">Romain Guy and Mathias Agopian. Physically based rendering in Filament. Google, online documentation, section on energy loss in specular reflectance. <a href="https://google.github.io/filament/Filament.md.html">google.github.io/filament</a>.</li>
+      <li id="r-heitz16">Eric Heitz, Johannes Hanika, Eugene d'Eon and Carsten Dachsbacher. 2016. Multiple-scattering microfacet BSDFs with the Smith model. <i>ACM Transactions on Graphics</i> 35(4), SIGGRAPH 2016. <a href="https://doi.org/10.1145/2897824.2925943">doi:10.1145/2897824.2925943</a>.</li>
+      <li id="r-hillaire23">Sébastien Hillaire and Charles de Rousiers. 2023. Authoring materials that matters: Substrate in Unreal Engine 5. <i>SIGGRAPH 2023 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2023/index.html">Course page</a>.</li>
+      <li id="r-hoffman19">Naty Hoffman. 2019. Fresnel equations considered harmful. <i>Eurographics Workshop on Material Appearance Modeling 2019</i>, 7–11. <a href="https://doi.org/10.2312/mam.20191305">doi:10.2312/mam.20191305</a>.</li>
+      <li id="r-hoffman20">Naty Hoffman. 2020. Some thoughts on the Fresnel term. <i>SIGGRAPH 2020 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2020-shading-course/">Course page</a>.</li>
+      <li id="r-hoffman23">Naty Hoffman. 2023. Generalization of Adobe's Fresnel model. White paper, revision 1.1. <a href="https://renderwonk.com/publications/wp-generalization-adobe/gen-adobe.pdf">PDF</a>.</li>
+      <li id="r-jakob14">Wenzel Jakob, Eugene d'Eon, Otto Jakob and Steve Marschner. 2014. A comprehensive framework for rendering layered materials. <i>ACM Transactions on Graphics</i> 33(4), SIGGRAPH 2014; the geometric series is in section 5.6 of its <a href="https://www.cs.cornell.edu/projects/layered-sg14/">expanded technical report</a>.</li>
+      <li id="r-johnson72">P. B. Johnson and R. W. Christy. 1972. Optical constants of the noble metals. <i>Physical Review B</i> 6, 4370–4379. <a href="https://doi.org/10.1103/PhysRevB.6.4370">doi:10.1103/PhysRevB.6.4370</a>.</li>
+      <li id="r-johnson74">P. B. Johnson and R. W. Christy. 1974. Optical constants of transition metals: Ti, V, Cr, Mn, Fe, Co, Ni, and Pd. <i>Physical Review B</i> 9, 5056–5070. <a href="https://doi.org/10.1103/PhysRevB.9.5056">doi:10.1103/PhysRevB.9.5056</a>.</li>
+      <li id="r-karis13">Brian Karis. 2013. Real shading in Unreal Engine 4. <i>SIGGRAPH 2013 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2013-shading-course/">Course page</a>.</li>
+      <li id="r-kelemen01">Csaba Kelemen and László Szirmay-Kalos. 2001. A microfacet based coupled specular-matte BRDF model with importance sampling. <i>Eurographics 2001 Short Presentations.</i></li>
+      <li id="r-kulla17">Christopher Kulla and Alejandro Conty. 2017. Revisiting physically based shading at Imageworks. <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice</i>, with the appendix added after the talk. <a href="https://blog.selfshadow.com/publications/s2017-shading-course/">Course page</a>.</li>
+      <li id="r-kutz21">Peter Kutz, Miloš Hašan and Paul Edmondson. 2021. Novel aspects of the Adobe Standard Material. Adobe white paper.</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to physically based rendering 3.0. <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">Course page</a>.</li>
+      <li id="r-lagarde18">Sébastien Lagarde and Evgenii Golubev. 2018. The road toward unified rendering with Unity's high definition render pipeline. <i>SIGGRAPH 2018 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2018/index.htm">Course page</a>.</li>
+      <li id="r-lazanyi05">István Lazányi and László Szirmay-Kalos. 2005. Fresnel term approximations for metals. <i>WSCG 2005 Short Papers</i>, 77–80. <a href="http://wscg.zcu.cz/WSCG2005/Papers_2005/Short/H29-full.pdf">PDF</a>.</li>
+      <li id="r-materialx">Academy Software Foundation. MaterialX physically based shading nodes, version 1.39. <a href="https://github.com/AcademySoftwareFoundation/MaterialX/blob/main/documents/Specification/MaterialX.PBRSpec.md">Specification</a>.</li>
+      <li id="r-mitsuba3">Mitsuba 3 documentation. Polarization. <a href="https://mitsuba.readthedocs.io/en/stable/src/key_topics/polarization.html">mitsuba.readthedocs.io</a>.</li>
+      <li id="r-mojzik16">Michal Mojzík, Tomáš Skřivan, Alexander Wilkie and Jaroslav Křivánek. 2016. Bi-directional polarised light transport. <i>Eurographics Symposium on Rendering 2016</i>, 97–108. <a href="https://doi.org/10.2312/sre.20161215">doi:10.2312/sre.20161215</a>.</li>
+      <li id="r-openpbr">Academy Software Foundation. 2026. OpenPBR Surface specification, version 1.1.2, 2026-10-28. <a href="https://academysoftwarefoundation.github.io/OpenPBR/">Specification</a>.</li>
+      <li id="r-polyanskiy24">Mikhail N. Polyanskiy. 2024. Refractiveindex.info database of optical constants. <i>Scientific Data</i> 11, 94. <a href="https://refractiveindex.info">refractiveindex.info</a>.</li>
+      <li id="r-portsmouth25">Jamie Portsmouth, Peter Kutz and Stephen Hill. 2025. OpenPBR: novel features and implementation details. <i>SIGGRAPH 2025 course: Physically Based Shading in Theory and Practice.</i> <a href="https://arxiv.org/abs/2512.23696">arXiv:2512.23696</a>.</li>
+      <li id="r-rakic95">Aleksandar D. Rakić. 1995. Algorithm for the determination of intrinsic optical constants of metal films: application to aluminum. <i>Applied Optics</i> 34, 4755–4767. <a href="https://doi.org/10.1364/AO.34.004755">doi:10.1364/AO.34.004755</a>.</li>
+      <li id="r-schlick94">Christophe Schlick. 1994. An inexpensive BRDF model for physically-based rendering. <i>Computer Graphics Forum</i> 13(3), 233–246, Eurographics 1994. <a href="https://doi.org/10.1111/1467-8659.1330233">doi:10.1111/1467-8659.1330233</a>.</li>
+      <li id="r-turquin19">Emmanuel Turquin. 2019. Practical multiple scattering compensation for microfacet models. Industrial Light &amp; Magic technical report. <a href="https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf">PDF</a>.</li>
+      <li id="r-wang22">Beibei Wang, Wenhua Jin, Jiahui Fan, Jian Yang, Nicolas Holzschuch and Ling-Qi Yan. 2022. Position-free multiple-bounce computations for Smith microfacet BSDFs. <i>ACM Transactions on Graphics</i> 41(4), SIGGRAPH 2022. <a href="https://doi.org/10.1145/3528223.3530112">doi:10.1145/3528223.3530112</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a href="03-microfacets.html"><span>Chapter 3</span>Microfacets</a>
+    <a class="next" href="05-rough-diffuse.html"><span>Chapter 5</span>Rough diffuse</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

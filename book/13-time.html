@@ -1,0 +1,1316 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Time | Drawing Light</title>
+<meta name="description" content="Reusing past frames: the exponential moving average and its optimal blend weight, reprojection and the blur it compounds, temporal anti-aliasing, clipping and upsampling, variance-guided filtering, the temporal gradient, and learned reconstruction.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch13.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 13</p>
+    <h1>Time</h1>
+    <p class="lede">A real-time frame cannot afford enough samples, so it borrows them from the frames before it.
+    Reusing the past is the most powerful idea in real-time rendering and its most dangerous one: the past is out
+    of date the moment anything moves. This chapter is about the arithmetic of that trade, and the tests that tell a
+    pixel when to let go.</p>
+  </header>
+
+  <h2 id="ema"><span class="sn">13.1</span>Borrowing from the past</h2>
+  <p>Suppose a pixel's value, a colour or a shadow's visibility, is estimated each frame by a noisy sample
+  \(\qv{c_i}\) with variance \(\sigma^2\). The cheapest way to average frames without storing them is the
+  exponential moving average, a running blend of each new sample into a history \(\qb{\hat c}\):</p>
+  $$\qb{\hat c_i} = \alpha\,\qv{c_i} + (1-\alpha)\,\qb{\hat c_{i-1}}. \tag{13.1}$$
+  <p>Unrolled, the frame \(k\) back carries the weight \(\alpha(1-\alpha)^k\); the weights sum to one, and the
+  history is a weighted mean over all the past. If the samples are independent, its variance is a geometric
+  series:</p>
+  $$\operatorname{Var}[\qb{\hat c}] = \sigma^2\alpha^2\sum_{k\ge 0}(1-\alpha)^{2k} = \frac{\alpha}{2-\alpha}\,\sigma^2. \tag{13.2}$$
+  <p>The history is worth \((2-\alpha)/\alpha\) independent samples: 19 at \(\alpha = 0.1\), 9 at
+  \(\alpha = 0.2\), exactly what a plain average of the last \(N\) frames is worth when \(\alpha = 2/(N+1)\). The
+  price is lag. When the true value changes, the history keeps the fraction \((1-\alpha)^k\) of the old value
+  after \(k\) frames, so half of a change has arrived only after</p>
+  $$k_{1/2} = \frac{\ln 2}{-\ln(1-\alpha)} \approx \frac{0.69}{\alpha}\ \text{frames}, \tag{13.3}$$
+  <p>6.6 frames at \(\alpha = 0.1\). Both numbers scale with \(1/\alpha\). Halving the noise's standard deviation
+  needs four times the effective samples, and so four times the lag (figure 13.1).</p>
+
+  <figure class="wide" id="fig-13-1">
+    <div class="plate">
+      <svg id="ema-plot" viewBox="0 0 760 350" role="img" aria-label="One pixel over 120 frames. Its true value steps up at frame 40 and down at frame 85, and each frame's sample is noisy. A moving average smooths the noise but lags behind each step, more so the smaller its blend weight."></svg>
+      <div class="controls">
+        <label>Blend weight <input type="range" id="ema-alpha" min="0.02" max="0.5" step="0.01" value="0.1"><output id="ema-alpha-out" for="ema-alpha"></output></label>
+        <button type="button" id="ema-reseed">New noise</button>
+      </div>
+      <p class="readout" id="ema-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 13.1</span> A smaller blend weight leaves less noise in a pixel that holds
+    still, by (13.2), and trails each change for longer, by (13.3); the readout measures both on the noise drawn.
+    No single \(\alpha\) is good at both. (The average starts as a plain mean of the frames so far, the form of
+    (13.7) below, so that it has settled before the first step.)</figcaption>
+  </figure>
+
+  <h3>The best blend weight</h3>
+  <p>How much lag is worth how much noise depends on how fast the truth moves. The simplest model of a value that
+  moves is a random walk seen through noise: each frame the true value \(x\) takes a random step of variance \(q\),
+  and the sample adds noise of variance \(\sigma^2\),</p>
+  $$x_i = x_{i-1} + \eta_i,\qquad \qv{c_i} = x_i + \nu_i,\qquad \operatorname{Var}\eta_i = q,\quad \operatorname{Var}\nu_i = \sigma^2. \tag{13.4}$$
+  <p>The error \(e_i = x_i - \qb{\hat c_i}\) of (13.1) then obeys \(e_i = (1-\alpha)(e_{i-1} + \eta_i) - \alpha\,\nu_i\),
+  and squaring and averaging gives its steady mean square:</p>
+  $$\overline{e^2}(\alpha) = \frac{(1-\alpha)^2\,q + \alpha^2\sigma^2}{\alpha\,(2-\alpha)}. \tag{13.5}$$
+  <p>The first term is lag, and falls as \(\alpha\) grows; the second is noise, and rises with it. Their minimum is
+  the steady state of the Kalman filter for (13.4) (<a class="cite" href="#r-kalman60">Kalman 1960</a>), and that an
+  exponential average is the optimal estimator for exactly this model was shown by <a class="cite" href="#r-muth60">Muth (1960)</a>. With \(P\)
+  the variance of the prediction just before a sample arrives, the best weight is</p>
+  $$\alpha^\ast = \frac{P}{P+\sigma^2},\qquad P^2 = qP + q\sigma^2,\qquad \alpha^\ast \approx \sqrt{q/\sigma^2}\quad (q\ll\sigma^2). \tag{13.6}$$
+  <p>The best blend weight is the square root of how far the truth moves in a frame over how noisy one sample is,
+  both as variances. At the optimum the error is \(\alpha^\ast\sigma^2\), and lag and noise contribute about half
+  each (figure 13.2). Every adaptive \(\alpha\) in the rest of this chapter is, in effect, an estimate of \(q\) made
+  per pixel and per frame.</p>
+
+  <figure class="wide" id="fig-13-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="The mean square error of a moving average tracking a value that drifts, against the blend weight on a logarithmic axis, for three rates of drift. Each curve falls, reaches a minimum and rises toward 1 at a blend weight of 1. The minima sit at 0.031, 0.095 and 0.27, close to the square root of the drift over the noise, and all three lie on the straight line where the error equals the blend weight.">
+      <path d="M92 282.5H600" class="grid" stroke-width="1"/>
+      <text x="84" y="287.5" font-size="14" class="t-m" text-anchor="end">0.03</text>
+      <path d="M92 230.6H600" class="grid" stroke-width="1"/>
+      <text x="84" y="235.6" font-size="14" class="t-m" text-anchor="end">0.1</text>
+      <path d="M92 183.3H600" class="grid" stroke-width="1"/>
+      <text x="84" y="188.3" font-size="14" class="t-m" text-anchor="end">0.3</text>
+      <path d="M92 131.4H600" class="grid" stroke-width="1"/>
+      <text x="84" y="136.4" font-size="14" class="t-m" text-anchor="end">1</text>
+      <path d="M92 84H600" class="grid" stroke-width="1"/>
+      <text x="84" y="89" font-size="14" class="t-m" text-anchor="end">3</text>
+      <path d="M92 300v6" class="ax" stroke-width="1"/>
+      <text x="92" y="324" font-size="14" class="t-m" text-anchor="middle">0.01</text>
+      <path d="M213.2 300v6" class="ax" stroke-width="1"/>
+      <text x="213.2" y="324" font-size="14" class="t-m" text-anchor="middle">0.03</text>
+      <path d="M346 300v6" class="ax" stroke-width="1"/>
+      <text x="346" y="324" font-size="14" class="t-m" text-anchor="middle">0.1</text>
+      <path d="M467.2 300v6" class="ax" stroke-width="1"/>
+      <text x="467.2" y="324" font-size="14" class="t-m" text-anchor="middle">0.3</text>
+      <path d="M600 300v6" class="ax" stroke-width="1"/>
+      <text x="600" y="324" font-size="14" class="t-m" text-anchor="middle">1</text>
+      <path d="M92 54V300H606" class="ax" stroke-width="1.2"/>
+      <text x="600" y="346" font-size="15" class="t-m" text-anchor="end">blend weight <tspan class="m">α</tspan></text>
+      <text x="88" y="24" font-size="15" class="t-m">mean square error, in units of one sample's variance <tspan class="m">σ</tspan><tspan font-size="11" dy="-6">2</tspan></text>
+      <path d="M168.5 300L600 131.4" class="s-m" stroke-width="1.2" stroke-dasharray="5 5"/>
+      <path d="M92 257L94.3 257.7L96.6 258.5L99 259.2L101.3 259.9L103.6 260.6L105.9 261.3L108.2 262.1L110.6 262.8L112.9 263.4L115.2 264.1L117.5 264.8L119.8 265.5L122.2 266.1L124.5 266.7L126.8 267.4L129.1 268L131.4 268.6L133.8 269.2L136.1 269.8L138.4 270.4L140.7 270.9L143 271.5L145.4 272L147.7 272.6L150 273.1L152.3 273.6L154.6 274.1L156.9 274.6L159.3 275L161.6 275.5L163.9 275.9L166.2 276.3L168.5 276.7L170.9 277.1L173.2 277.4L175.5 277.8L177.8 278.1L180.1 278.4L182.5 278.7L184.8 279L187.1 279.3L189.4 279.5L191.7 279.7L194.1 279.9L196.4 280.1L198.7 280.3L201 280.4L203.3 280.6L205.7 280.7L208 280.8L210.3 280.8L212.6 280.9L214.9 280.9L217.3 280.9L219.6 280.9L221.9 280.9L224.2 280.8L226.5 280.8L228.9 280.7L231.2 280.6L233.5 280.4L235.8 280.3L238.1 280.1L240.5 279.9L242.8 279.7L245.1 279.5L247.4 279.3L249.7 279L252.1 278.7L254.4 278.4L256.7 278.1L259 277.8L261.3 277.4L263.7 277L266 276.6L268.3 276.2L270.6 275.8L272.9 275.4L275.3 274.9L277.6 274.4L279.9 274L282.2 273.5L284.5 272.9L286.8 272.4L289.2 271.9L291.5 271.3L293.8 270.7L296.1 270.1L298.4 269.6L300.8 268.9L303.1 268.3L305.4 267.7L307.7 267L310 266.4L312.4 265.7L314.7 265L317 264.3L319.3 263.6L321.6 262.9L324 262.2L326.3 261.5L328.6 260.7L330.9 260L333.2 259.2L335.6 258.5L337.9 257.7L340.2 256.9L342.5 256.1L344.8 255.3L347.2 254.5L349.5 253.7L351.8 252.9L354.1 252.1L356.4 251.3L358.8 250.4L361.1 249.6L363.4 248.7L365.7 247.9L368 247L370.4 246.1L372.7 245.3L375 244.4L377.3 243.5L379.6 242.6L382 241.7L384.3 240.8L386.6 239.9L388.9 239L391.2 238.1L393.6 237.2L395.9 236.3L398.2 235.3L400.5 234.4L402.8 233.5L405.2 232.5L407.5 231.6L409.8 230.6L412.1 229.7L414.4 228.7L416.7 227.8L419.1 226.8L421.4 225.8L423.7 224.9L426 223.9L428.3 222.9L430.7 221.9L433 221L435.3 220L437.6 219L439.9 218L442.3 217L444.6 216L446.9 214.9L449.2 213.9L451.5 212.9L453.9 211.9L456.2 210.9L458.5 209.8L460.8 208.8L463.1 207.7L465.5 206.7L467.8 205.6L470.1 204.6L472.4 203.5L474.7 202.5L477.1 201.4L479.4 200.3L481.7 199.2L484 198.1L486.3 197.1L488.7 196L491 194.9L493.3 193.7L495.6 192.6L497.9 191.5L500.3 190.4L502.6 189.3L504.9 188.1L507.2 187L509.5 185.8L511.9 184.7L514.2 183.5L516.5 182.3L518.8 181.1L521.1 179.9L523.5 178.7L525.8 177.5L528.1 176.3L530.4 175.1L532.7 173.8L535.1 172.6L537.4 171.3L539.7 170.1L542 168.8L544.3 167.5L546.6 166.2L549 164.9L551.3 163.6L553.6 162.2L555.9 160.9L558.2 159.5L560.6 158.1L562.9 156.7L565.2 155.3L567.5 153.8L569.8 152.4L572.2 150.9L574.5 149.4L576.8 147.9L579.1 146.4L581.4 144.8L583.8 143.2L586.1 141.6L588.4 140L590.7 138.3L593 136.7L595.4 134.9L597.7 133.2L600 131.4" class="s-b nf" stroke-width="2.6" opacity="1.0"/>
+      <path d="M217.3 280.9V300" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".7"/>
+      <circle cx="217.3" cy="280.9" r="5" class="f-w"/>
+      <text x="225.3" y="270.9" font-size="14">0.031</text>
+      <text x="100" y="249" font-size="14" class="t-b" opacity="1.0"><tspan class="m">q</tspan>/<tspan class="m">σ</tspan><tspan font-size="11" dy="-6">2</tspan><tspan dy="6"> = 10</tspan><tspan font-size="11" dy="-6">−3</tspan></text>
+      <path d="M92 161.5L94.3 162.4L96.6 163.3L99 164.2L101.3 165.1L103.6 166L105.9 166.9L108.2 167.8L110.6 168.7L112.9 169.6L115.2 170.5L117.5 171.3L119.8 172.2L122.2 173.1L124.5 174L126.8 174.9L129.1 175.8L131.4 176.7L133.8 177.6L136.1 178.5L138.4 179.4L140.7 180.2L143 181.1L145.4 182L147.7 182.9L150 183.8L152.3 184.6L154.6 185.5L156.9 186.4L159.3 187.3L161.6 188.1L163.9 189L166.2 189.8L168.5 190.7L170.9 191.6L173.2 192.4L175.5 193.3L177.8 194.1L180.1 195L182.5 195.8L184.8 196.7L187.1 197.5L189.4 198.3L191.7 199.2L194.1 200L196.4 200.8L198.7 201.6L201 202.5L203.3 203.3L205.7 204.1L208 204.9L210.3 205.7L212.6 206.5L214.9 207.2L217.3 208L219.6 208.8L221.9 209.6L224.2 210.3L226.5 211.1L228.9 211.8L231.2 212.5L233.5 213.3L235.8 214L238.1 214.7L240.5 215.4L242.8 216.1L245.1 216.8L247.4 217.5L249.7 218.2L252.1 218.8L254.4 219.5L256.7 220.1L259 220.7L261.3 221.3L263.7 221.9L266 222.5L268.3 223.1L270.6 223.7L272.9 224.2L275.3 224.8L277.6 225.3L279.9 225.8L282.2 226.3L284.5 226.8L286.8 227.2L289.2 227.7L291.5 228.1L293.8 228.5L296.1 228.9L298.4 229.3L300.8 229.7L303.1 230L305.4 230.3L307.7 230.6L310 230.9L312.4 231.2L314.7 231.4L317 231.7L319.3 231.9L321.6 232.1L324 232.2L326.3 232.4L328.6 232.5L330.9 232.6L333.2 232.7L335.6 232.7L337.9 232.8L340.2 232.8L342.5 232.8L344.8 232.7L347.2 232.7L349.5 232.6L351.8 232.5L354.1 232.4L356.4 232.3L358.8 232.1L361.1 231.9L363.4 231.7L365.7 231.5L368 231.2L370.4 230.9L372.7 230.7L375 230.3L377.3 230L379.6 229.6L382 229.3L384.3 228.9L386.6 228.5L388.9 228L391.2 227.6L393.6 227.1L395.9 226.6L398.2 226.1L400.5 225.5L402.8 225L405.2 224.4L407.5 223.9L409.8 223.3L412.1 222.6L414.4 222L416.7 221.4L419.1 220.7L421.4 220L423.7 219.3L426 218.6L428.3 217.9L430.7 217.1L433 216.4L435.3 215.6L437.6 214.8L439.9 214.1L442.3 213.2L444.6 212.4L446.9 211.6L449.2 210.8L451.5 209.9L453.9 209L456.2 208.2L458.5 207.3L460.8 206.4L463.1 205.5L465.5 204.5L467.8 203.6L470.1 202.7L472.4 201.7L474.7 200.8L477.1 199.8L479.4 198.8L481.7 197.8L484 196.8L486.3 195.8L488.7 194.8L491 193.8L493.3 192.7L495.6 191.7L497.9 190.6L500.3 189.6L502.6 188.5L504.9 187.4L507.2 186.3L509.5 185.2L511.9 184.1L514.2 182.9L516.5 181.8L518.8 180.7L521.1 179.5L523.5 178.3L525.8 177.2L528.1 176L530.4 174.8L532.7 173.6L535.1 172.3L537.4 171.1L539.7 169.9L542 168.6L544.3 167.3L546.6 166L549 164.7L551.3 163.4L553.6 162.1L555.9 160.8L558.2 159.4L560.6 158L562.9 156.6L565.2 155.2L567.5 153.8L569.8 152.4L572.2 150.9L574.5 149.4L576.8 147.9L579.1 146.4L581.4 144.8L583.8 143.2L586.1 141.6L588.4 140L590.7 138.3L593 136.6L595.4 134.9L597.7 133.2L600 131.4" class="s-b nf" stroke-width="2.6" opacity="0.78"/>
+      <path d="M340.5 232.8V300" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".7"/>
+      <circle cx="340.5" cy="232.8" r="5" class="f-w"/>
+      <text x="348.5" y="222.8" font-size="14">0.095</text>
+      <text x="100" y="153.5" font-size="14" class="t-b" opacity="0.78"><tspan class="m">q</tspan>/<tspan class="m">σ</tspan><tspan font-size="11" dy="-6">2</tspan><tspan dy="6"> = 10</tspan><tspan font-size="11" dy="-6">−2</tspan></text>
+      <path d="M92 62.6L94.3 63.5L96.6 64.4L99 65.4L101.3 66.3L103.6 67.2L105.9 68.1L108.2 69L110.6 70L112.9 70.9L115.2 71.8L117.5 72.7L119.8 73.6L122.2 74.6L124.5 75.5L126.8 76.4L129.1 77.3L131.4 78.3L133.8 79.2L136.1 80.1L138.4 81L140.7 81.9L143 82.9L145.4 83.8L147.7 84.7L150 85.6L152.3 86.6L154.6 87.5L156.9 88.4L159.3 89.3L161.6 90.3L163.9 91.2L166.2 92.1L168.5 93L170.9 94L173.2 94.9L175.5 95.8L177.8 96.8L180.1 97.7L182.5 98.6L184.8 99.5L187.1 100.5L189.4 101.4L191.7 102.3L194.1 103.2L196.4 104.2L198.7 105.1L201 106L203.3 107L205.7 107.9L208 108.8L210.3 109.8L212.6 110.7L214.9 111.6L217.3 112.6L219.6 113.5L221.9 114.4L224.2 115.3L226.5 116.3L228.9 117.2L231.2 118.1L233.5 119.1L235.8 120L238.1 120.9L240.5 121.9L242.8 122.8L245.1 123.7L247.4 124.7L249.7 125.6L252.1 126.5L254.4 127.5L256.7 128.4L259 129.3L261.3 130.2L263.7 131.2L266 132.1L268.3 133L270.6 134L272.9 134.9L275.3 135.8L277.6 136.7L279.9 137.7L282.2 138.6L284.5 139.5L286.8 140.4L289.2 141.3L291.5 142.3L293.8 143.2L296.1 144.1L298.4 145L300.8 145.9L303.1 146.8L305.4 147.7L307.7 148.6L310 149.5L312.4 150.4L314.7 151.3L317 152.2L319.3 153.1L321.6 154L324 154.9L326.3 155.8L328.6 156.7L330.9 157.5L333.2 158.4L335.6 159.3L337.9 160.1L340.2 161L342.5 161.8L344.8 162.7L347.2 163.5L349.5 164.4L351.8 165.2L354.1 166L356.4 166.8L358.8 167.6L361.1 168.4L363.4 169.2L365.7 170L368 170.8L370.4 171.5L372.7 172.3L375 173L377.3 173.7L379.6 174.4L382 175.1L384.3 175.8L386.6 176.5L388.9 177.2L391.2 177.8L393.6 178.5L395.9 179.1L398.2 179.7L400.5 180.3L402.8 180.9L405.2 181.4L407.5 181.9L409.8 182.5L412.1 182.9L414.4 183.4L416.7 183.9L419.1 184.3L421.4 184.7L423.7 185.1L426 185.5L428.3 185.8L430.7 186.1L433 186.4L435.3 186.7L437.6 186.9L439.9 187.1L442.3 187.3L444.6 187.5L446.9 187.6L449.2 187.7L451.5 187.7L453.9 187.8L456.2 187.8L458.5 187.8L460.8 187.7L463.1 187.6L465.5 187.5L467.8 187.4L470.1 187.2L472.4 187L474.7 186.7L477.1 186.5L479.4 186.2L481.7 185.8L484 185.5L486.3 185.1L488.7 184.6L491 184.2L493.3 183.7L495.6 183.2L497.9 182.6L500.3 182L502.6 181.4L504.9 180.8L507.2 180.1L509.5 179.4L511.9 178.7L514.2 177.9L516.5 177.2L518.8 176.4L521.1 175.5L523.5 174.7L525.8 173.8L528.1 172.8L530.4 171.9L532.7 170.9L535.1 169.9L537.4 168.9L539.7 167.9L542 166.8L544.3 165.7L546.6 164.6L549 163.4L551.3 162.3L553.6 161.1L555.9 159.8L558.2 158.6L560.6 157.3L562.9 156L565.2 154.7L567.5 153.4L569.8 152L572.2 150.6L574.5 149.1L576.8 147.7L579.1 146.2L581.4 144.7L583.8 143.1L586.1 141.6L588.4 140L590.7 138.3L593 136.6L595.4 134.9L597.7 133.2L600 131.4" class="s-b nf" stroke-width="2.6" opacity="0.56"/>
+      <path d="M455.6 187.8V300" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".7"/>
+      <circle cx="455.6" cy="187.8" r="5" class="f-w"/>
+      <text x="463.6" y="177.8" font-size="14">0.27</text>
+      <text x="100" y="54.6" font-size="14" class="t-b" opacity="0.56"><tspan class="m">q</tspan>/<tspan class="m">σ</tspan><tspan font-size="11" dy="-6">2</tspan><tspan dy="6"> = 10</tspan><tspan font-size="11" dy="-6">−1</tspan></text>
+      <text x="628" y="70" font-size="14" class="t-m">each curve:</text>
+      <text x="628" y="90" font-size="14" class="t-m">one rate of drift</text>
+      <circle cx="634" cy="122" r="5" class="f-w"/>
+      <text x="646" y="127" font-size="14" class="t-m">its minimum,</text>
+      <text x="646" y="146" font-size="14" class="t-m">the Kalman gain</text>
+      <path d="M628 178h24" class="s-m" stroke-width="1.2" stroke-dasharray="5 5"/>
+      <text x="658" y="183" font-size="14" class="t-m">where all</text>
+      <text x="658" y="202" font-size="14" class="t-m">minima lie</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 13.2</span> The error (13.5) of a moving average that tracks a drifting
+    value, for three rates of drift \(q\) against one sample's noise \(\sigma^2\). Each minimum sits at the Kalman gain
+    \(\alpha^\ast\) of (13.6), close to \(\sqrt{q/\sigma^2}\), and its height there is \(\alpha^\ast\) itself, so all
+    three lie on the dashed line.</figcaption>
+  </figure>
+
+  <p>Two cases fall outside that steady state, and both matter in practice. A value that never moves, \(q = 0\), has
+  none: the best
+  estimate is the plain mean of the \(n\) frames seen so far, \(\alpha = 1/n\), whose variance \(\sigma^2/n\) keeps
+  falling. Histories start fresh all the time, at a disocclusion or after a rejection, so practice joins the two,
+  a true mean while the history is young and an exponential one after it,</p>
+  $$\alpha_n = \max\!\big(1/n,\ \alpha_{\min}\big), \tag{13.7}$$
+  <p>with \(n\) the frames the history holds, the form <a href="11-indirect-light.html#filtering">chapter 11</a>'s
+  denoiser uses. And a truth that jumps rather than drifts fits no single \(\alpha\) at all: the right weight is
+  small before the jump and one at it. Telling a pixel when its past has become wrong is the subject of the rest of
+  this chapter.</p>
+
+  <h2 id="reprojection"><span class="sn">13.2</span>Following a surface</h2>
+  <p>Equation (13.1) assumes the pixel shows the same thing every frame. When the camera or an object moves, the
+  history must be fetched from where the pixel's surface was in the previous frame. That place is found by
+  <em id="def-reprojection">reprojection</em> (<a class="cite" href="#r-nehab07">Nehab et al. 2007</a>): the rasteriser writes, for every
+  pixel, a motion vector \(\mathbf v(\x)\), the screen-space step between the surface point's position last frame
+  and this frame, computed from each object's previous and current transforms and the previous and current camera.
+  The history is read at</p>
+  $$\overleftarrow{\x} = \x - \mathbf v(\x), \qquad \qb{\hat c_i}(\x) = \alpha\,\qv{c_i}(\x) + (1-\alpha)\,\qb{\hat c_{i-1}}\big(\overleftarrow{\x}\big). \tag{13.8}$$
+
+  <h3>The blur that compounds</h3>
+  <p>The point \(\overleftarrow{\x}\) rarely lands on a pixel centre, so the history is resampled, and resampled
+  again every frame. <a class="cite" href="#r-yang09">Yang et al. (2009)</a> analysed the blur this compounds; it is
+  worth deriving, because it decides the kernel. Take a surface that moves \(u\) of a pixel a frame,
+  \(0 &lt; u &lt; 1\). A bilinear read between its two neighbours multiplies a pattern of frequency \(f\), in cycles
+  a pixel, by \(E(f)\), and in the steady state the whole history, every frame's contribution read once more for
+  each frame it has aged, by \(\hat H(f)\):</p>
+  $$E(f) = \big[(1-u) + u\,e^{-2\pi i f}\big]\,e^{2\pi i f u}, \qquad \hat H(f) = \frac{\alpha}{1-(1-\alpha)\,E(f)}. \tag{13.9}$$
+  <p>The last factor of \(E\) takes out the shift the motion itself accounts for, leaving only the read's error.
+  \(E(0) = 1\), and \(|E|\) falls toward higher frequencies; the history magnifies a small loss \(1 - E\) by about
+  \((1-\alpha)/\alpha\), nine times at \(\alpha = 0.1\). In space the same fact is a variance. One bilinear read
+  spreads a point over two pixels with variance \(u(1-u)\); a contribution \(k\) frames old has been read \(k\)
+  times, variances add, and the frames in a history have mean age \((1-\alpha)/\alpha\), so the history adds the
+  blur</p>
+  $$\sigma^2_{\text{blur}} = u\,(1-u)\,\frac{1-\alpha}{\alpha}\ \ \text{pixels}^2, \tag{13.10}$$
+  <p>2.25 square pixels at \(u = \tfrac12\) and \(\alpha = 0.1\): anything that moves at half a pixel a frame is
+  seen through a blur with a standard deviation of 1.5 pixels. A Catmull–Rom read, four taps along each axis, reproduces quadratics exactly,
+  so its second moment is zero at every offset. It adds no blur of this kind, and its loss at low frequencies is of
+  fourth order rather than second. At a quarter of a cycle a pixel the history keeps 0.28 of the contrast with
+  bilinear reads and 0.49 with Catmull–Rom; at a tenth of a cycle, 0.69 against 0.97 (figure 13.3).</p>
+
+  <figure class="wide" id="fig-13-3">
+    <div class="plate">
+      <svg id="blur-fig" viewBox="0 0 760 360" role="img" aria-label="Left: the response of the history to patterns of each frequency, for bilinear and Catmull–Rom reads, at the chosen motion and blend weight; the bilinear curve falls much sooner. Right: a moving edge after many frames, seen in its own frame: the edge as this frame renders it, the history read with bilinear taps, much softer, and the history read with Catmull–Rom taps, almost as sharp as the input."></svg>
+      <div class="controls">
+        <label>Motion a frame <input type="range" id="blur-u" min="0" max="1" step="0.05" value="0.5"><output id="blur-u-out" for="blur-u"></output></label>
+        <label>Blend weight <input type="range" id="blur-alpha" min="0.02" max="0.5" step="0.01" value="0.1"><output id="blur-alpha-out" for="blur-alpha"></output></label>
+      </div>
+      <p class="readout" id="blur-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 13.3</span> A history read back with bilinear taps blurs whatever moves by
+    a fraction of a pixel a frame, by (13.10), and loses its fine detail; read with Catmull–Rom taps it keeps both. The
+    readout measures the blur on the simulated edge. At a whole pixel a frame every read lands on a pixel, and the
+    blur vanishes.</figcaption>
+  </figure>
+
+  <h3>When the history belongs to something else</h3>
+  <p>The surface may not have been visible last frame at all: it was <em>disoccluded</em> by the motion. A history
+  whose depth, plane or normal disagrees with the current surface belongs to something else and must be rejected,
+  leaving the pixel with only this frame's sample.</p>
+  <p>A subtler failure has nothing to do with geometry. A motion vector follows the surface the rasteriser drew,
+  and much of what a surface shows does not move with it: a reflection moves with the reflected object and with the
+  viewer, a refraction with what lies behind the glass, a shadow with its occluder and its light. Reprojected along
+  the surface's motion, such shading ghosts however exact the geometry is, and a shadow sweeping across a still wall
+  is the extreme case, a moving signal under a zero motion vector. There are two answers. One gives the shading a
+  motion of its own: NVIDIA's real-time denoisers use a reflection ray's hit distance to compute motion vectors for
+  reflections (<a class="cite" href="#r-nrd">NVIDIA NRD</a>), <a class="cite" href="#r-zeng21">Zeng et al. (2021)</a>
+  derive motion vectors that follow the cause of a change for shadows and glossy reflections, and offline,
+  <a class="cite" href="#r-zimmer15">Zimmer et al. (2015)</a> decompose the image in path space and give each
+  component a motion of its own. The other
+  answer does not ask why the history went wrong, only whether it did. That is the subject of the sections that
+  follow.</p>
+
+  <h2 id="taa"><span class="sn">13.3</span>Temporal anti-aliasing</h2>
+  <p>A pixel shaded once at its centre aliases: edges stair-step, and thin geometry and fine texture shimmer as the
+  camera moves. Supersampling fixes it with many samples a pixel, at many times the cost. Temporal anti-aliasing
+  (<a class="cite" href="#r-yang09">Yang et al. 2009</a>; <a class="cite" href="#r-karis14">Karis 2014</a>) takes
+  those samples one per frame. The projection is shifted every frame by a sub-pixel <em id="def-jitter">jitter</em>
+  \(\qv{\mathbf j_i}\), so each frame samples the pixel at a different place, and the history of (13.8) accumulates
+  them into the supersampled average.</p>
+  <p>The jitter should cover the pixel evenly in any run of consecutive frames, which is what a low-discrepancy
+  sequence does (<a href="02-rendering-equation.html#qmc">chapter 2</a>). The usual choice is the Halton sequence in
+  bases 2 and 3, whose \(i\)-th point is the pair of radical inverses of \(i\) in those bases, shifted to
+  \([-\tfrac12, \tfrac12]^2\). Its order is stratified as well as its set. The cell of a \(2^a\times 3^b\) grid that
+  point \(i\) falls in is fixed by \(i\) modulo \(2^a\) across and \(i\) modulo \(3^b\) down, and any \(2^a 3^b\)
+  consecutive integers run through every pair of those residues, so any \(2^a 3^b\) consecutive frames put one
+  sample in each cell: any six fill a 2 × 3 grid, any twelve a 4 × 3 (figure 13.4). Karis shows the first eight
+  points; a longer cycle visits more of the pixel before it repeats.</p>
+
+  <figure class="wide" id="fig-13-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 340" role="img" aria-label="One pixel with the first sixteen Halton(2,3) jitter offsets numbered in the order the frames use them, and a dashed grid that cuts the pixel into two columns and three rows. Frames 3 to 8, drawn bright, put exactly one offset in each of the six cells; so does any other run of six consecutive frames.">
+      <rect x="70" y="30" width="270" height="270" class="s-w nf" stroke-width="1.6" opacity=".85"/>
+      <path d="M205 30V300M70 120H340M70 210H340" class="s-w" stroke-width="1.1" stroke-dasharray="5 5" opacity=".55"/>
+      <circle cx="205" cy="165" r="3" class="f-m"/>
+      <circle cx="78.4" cy="140" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="78.4" y="144" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">16</text>
+      <circle cx="323.1" cy="230" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="323.1" y="234" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">15</text>
+      <circle cx="188.1" cy="80" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="188.1" y="84" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">14</text>
+      <circle cx="255.6" cy="170" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="255.6" y="174" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">13</text>
+      <circle cx="120.6" cy="260" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="120.6" y="264" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">12</text>
+      <circle cx="289.4" cy="110" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="289.4" y="114" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">11</text>
+      <circle cx="154.4" cy="200" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="154.4" y="204" font-size="9.5" text-anchor="middle" style="fill:#1c2230" font-weight="bold">10</text>
+      <circle cx="221.9" cy="290" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="221.9" y="294" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">9</text>
+      <circle cx="86.9" cy="60" r="9" class="f-v" fill-opacity="1"/>
+      <text x="86.9" y="64" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">8</text>
+      <circle cx="306.2" cy="150" r="9" class="f-v" fill-opacity="1"/>
+      <text x="306.2" y="154" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">7</text>
+      <circle cx="171.2" cy="240" r="9" class="f-v" fill-opacity="1"/>
+      <text x="171.2" y="244" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">6</text>
+      <circle cx="238.8" cy="90" r="9" class="f-v" fill-opacity="1"/>
+      <text x="238.8" y="94" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">5</text>
+      <circle cx="103.8" cy="180" r="9" class="f-v" fill-opacity="1"/>
+      <text x="103.8" y="184" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">4</text>
+      <circle cx="272.5" cy="270" r="9" class="f-v" fill-opacity="1"/>
+      <text x="272.5" y="274" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">3</text>
+      <circle cx="137.5" cy="120" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="137.5" y="124" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">2</text>
+      <circle cx="205" cy="210" r="7" class="f-v" fill-opacity=".38"/>
+      <text x="205" y="214" font-size="11" text-anchor="middle" style="fill:#1c2230" font-weight="bold">1</text>
+      <text x="205" y="326" font-size="15" class="t-m" text-anchor="middle">one pixel, cut into a 2 × 3 grid of cells</text>
+      <text x="420" y="62" font-size="16" class="t-m">frame</text>
+      <text x="490" y="62" font-size="16" class="t-m">jitter (pixels)</text>
+      <text x="440" y="88" font-size="16" text-anchor="end" class="t-m">1</text>
+      <text x="490" y="88" font-size="16" opacity=".6">(+0.000, −0.167)</text>
+      <text x="440" y="114" font-size="16" text-anchor="end" class="t-m">2</text>
+      <text x="490" y="114" font-size="16" opacity=".6">(−0.250, +0.167)</text>
+      <text x="440" y="140" font-size="16" text-anchor="end" class="t-v">3</text>
+      <text x="490" y="140" font-size="16">(+0.250, −0.389)</text>
+      <text x="440" y="166" font-size="16" text-anchor="end" class="t-v">4</text>
+      <text x="490" y="166" font-size="16">(−0.375, −0.056)</text>
+      <text x="440" y="192" font-size="16" text-anchor="end" class="t-v">5</text>
+      <text x="490" y="192" font-size="16">(+0.125, +0.278)</text>
+      <text x="440" y="218" font-size="16" text-anchor="end" class="t-v">6</text>
+      <text x="490" y="218" font-size="16">(−0.125, −0.278)</text>
+      <text x="440" y="244" font-size="16" text-anchor="end" class="t-v">7</text>
+      <text x="490" y="244" font-size="16">(+0.375, +0.056)</text>
+      <text x="440" y="270" font-size="16" text-anchor="end" class="t-v">8</text>
+      <text x="490" y="270" font-size="16">(−0.438, +0.389)</text>
+      <text x="420" y="302" font-size="15" class="t-m">… and so on</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 13.4</span> Any six consecutive frames of Halton(2,3), here frames 3 to 8,
+    put one jitter in each cell of the dashed 2 × 3 grid: the order of the sequence is stratified, not only the
+    set.</figcaption>
+  </figure>
+
+  <h3>Two kinds of noise</h3>
+  <p>Equation (13.2) assumes independent samples, and a jittered rasteriser's error is not random. It is the same
+  pattern every cycle: the difference between what this frame's sample saw and the pixel's average. An exponential
+  average weighs a cycle's samples unequally, so it never settles on the even average of a full cycle, and a still
+  image keeps a small, periodic flicker. Each frame moves the history by \(\alpha(\qv{c_i} - \qb{\hat c})\); on a
+  pixel an edge cuts in half, where every sample is 0 or 1, the history swings between 0.47 and 0.53 at
+  \(\alpha = 0.1\) when the jitter alternates sides of the edge, and by more than a tenth when it does not. The
+  flicker is small, but the defence against ghosts that comes next can make it worse.</p>
+
+  <h3>Keeping the history honest</h3>
+  <p>Reprojection cannot see every change, and a disocclusion test misses changes in shading. The history then
+  ghosts, trailing old colour behind the change. The standard defence, neighbourhood clamping
+  (<a class="cite" href="#r-lottes11">Lottes 2011</a>; <a class="cite" href="#r-malan12">Malan 2012</a>), made the
+  norm by <a class="cite" href="#r-karis14">Karis (2014)</a>, assumes that the current frame's 3 × 3 neighbourhood
+  shows the range of values the pixel could plausibly have, and forces the history into that range. Karis limits it
+  to the box between the neighbourhood's minimum and maximum, in the YCoCg colour space, whose box is aligned with
+  luma: across a neighbourhood luma varies much and chroma little, so the box fits the colours more tightly than an
+  RGB box would. <a class="cite" href="#r-salvi16">Salvi (2016)</a> replaces the min–max box, which one outlier
+  stretches, with a box built from the neighbourhood's first two moments, channel by channel,</p>
+  $$\bar c = \frac19\sum_{k=1}^{9}\qv{c_k},\qquad s^2 = \frac19\sum_{k=1}^{9}\qv{c_k}^2 - \bar c^{\,2},\qquad
+  \text{box} = [\,\bar c - \gamma s,\; \bar c + \gamma s\,], \tag{13.11}$$
+  <p>with \(\gamma = 1\), and no larger than the min–max box. Both clip rather than clamp each channel on its own:
+  the history moves along the segment toward a colour \(c_\star\) inside the box,</p>
+  $$\qb{\hat c'} = c_\star + t\,\big(\qb{\hat c} - c_\star\big),\qquad t = \text{the largest } t\le 1 \text{ that puts } \qb{\hat c'} \text{ inside the box}, \tag{13.12}$$
+  <p>so colours do not collect in the box's corners as they do under a clamp, corners that can hold colours no pixel
+  of the neighbourhood has (figure 13.5). Karis takes \(c_\star\) to be the neighbourhood's average \(\bar c\); Salvi
+  the pixel's own sample in the current frame, which lies inside the colours' hull by construction;
+  <a class="cite" href="#r-pedersen16">Pedersen (2016)</a>, for speed, the box's centre. Tighter than any box is that
+  hull itself, which Karis and Salvi both name the ideal and too expensive; a <em>k</em>-DOP, a box with extra pairs of
+  bounding planes, comes closer to it at small cost (<a class="cite" href="#r-ikkala24">Ikkala et al. 2024</a>). A
+  tighter box rejects ghosts faster and lets more of the current frame's aliasing and noise through: the trade of
+  figure 13.1 again.</p>
+
+  <figure class="wide" id="fig-13-5">
+    <div class="plate">
+      <svg id="clip-fig" viewBox="0 0 760 420" role="img" aria-label="A plane of two colour channels. Nine violet dots are this frame's 3 by 3 neighbourhood, two colours meeting at an edge, their convex hull shaded, with a box around them whose upper-left and lower-right corners hold none of the colours. A blue ring is the history, outside the box. Lines run from it to four constrained colours: the per-channel clamp, on the box's corner, and the clips toward the average, toward this frame's sample and toward the box's centre, each where its line crosses the box. The history can be dragged; a ring of histories shows the clamp sending whole quadrants of them to the four corners."></svg>
+      <div class="controls">
+        <button type="button" id="clip-edge" aria-pressed="true">An edge</button>
+        <button type="button" id="clip-noise" aria-pressed="false">Noise</button>
+        <button type="button" id="clip-outlier" aria-pressed="false">One outlier</button>
+        <button type="button" id="clip-boxmm" aria-pressed="false">Min–max box</button>
+        <button type="button" id="clip-boxvar" aria-pressed="true">Variance box</button>
+        <button type="button" id="clip-ring" aria-pressed="false">A ring of histories</button>
+        <label>Box width \(\gamma\) <input type="range" id="clip-gamma" min="0.5" max="2.5" step="0.05" value="1"><output id="clip-gamma-out" for="clip-gamma"></output></label>
+      </div>
+      <p class="readout" id="clip-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 13.5</span> Constraining a history to the neighbourhood's box. A clamp, one
+    channel at a time, sends every history beyond a corner to that corner, one colour for a whole quadrant of
+    histories, and where two colours meet at an edge the corner is a colour none of the nine pixels has, nor any blend
+    of them. A clip moves the history along a line toward a colour inside the box, so what is left is a blend of the
+    history and that colour. A variance box is centred on the average, so Karis's target and Pedersen's coincide,
+    unless the min–max box trims it, as one outlier does. Drag the history, or focus it and use the arrow
+    keys.</figcaption>
+  </figure>
+
+  <p>Four further details separate a production resolve from the textbook one, each from the same talks.</p>
+  <ul>
+    <li><em>Velocity dilation.</em> A moving object's anti-aliased fringe lies on pixels whose own motion vector is
+    the background's, so the fringe is left behind and the silhouette loses its anti-aliasing. The resolve takes a
+    neighbour's motion vector instead: the front-most of five samples in an X for Karis, the nearest in depth in the
+    3 × 3 for Pedersen, or the longest in the 3 × 3 for Salvi.</li>
+    <li><em>Weighting by luminance.</em> Averaged in linear light, one very bright sample dominates the pixel and
+    blinks as the jitter moves across it. Karis weights each sample by \(1/(1+L)\), with \(L\) its luminance
+    (<a class="cite" href="#r-karis13">Karis 2013</a>): the average a tone curve \(x/(1+x)\) would give, without
+    desaturating bright colours as tone mapping does.</li>
+    <li><em>Reactive pixels.</em> Translucency has no single motion vector and no single history. Unreal Engine 4
+    marks such pixels for minimal feedback (Karis's "responsive AA"); AMD's FSR 2 takes a reactive mask and a
+    transparency-and-composition mask for the same purpose (<a class="cite" href="#r-fsr2">AMD 2022</a>).</li>
+    <li><em>Anti-flicker.</em> When a thin feature falls between this frame's samples, the box no longer contains
+    it, its history is clipped away, and the pixel saw-tooths from frame to frame: clipping turns spatial aliasing
+    into temporal flicker (Salvi). Karis lowers the blend weight where the history lies near the box's edge, where
+    clips have just happened.</li>
+  </ul>
+
+  <h3>The jitter and the motion vector</h3>
+  <p>One detail decides whether TAA is sharp or soft. If the rasteriser jitters both frames, a motion vector computed
+  from the two jittered projections carries the difference of their jitters,</p>
+  $$\mathbf v_{\text{raster}} = \mathbf v + \big(\qv{\mathbf j_i} - \qv{\mathbf j_{i-1}}\big). \tag{13.13}$$
+  <p>Used as it is, it makes a perfectly still camera read its history a jitter difference away, every frame: a
+  blur of the kind (13.10) measures, with the jitter difference in place of the motion, on an image that should be
+  still. The resolve must subtract the difference before it reprojects, or subtract the current jitter alone when
+  the previous position was computed unjittered. Which convention the vectors follow is part of an upscaler's
+  interface: FSR 2, for one, expects motion vectors without jitter unless told otherwise. Karis's slide says it in
+  four words: remember to remove jitter.</p>
+
+  <figure class="wide" id="fig-13-6">
+    <div class="plate">
+      <img src="images/boombox.jpg" alt="The Boom Box model in a lit room, its emissive panel glowing, rendered in OHAO's real-time frame with temporal anti-aliasing and bloom." width="1280" height="720" loading="lazy">
+    </div>
+    <figcaption><span class="fn">Figure 13.6</span> The Boom Box in a room lit by its emissive panel and two lamps,
+    in OHAO's real-time frame. Its bloom is computed from the frame after temporal anti-aliasing has resolved it,
+    so a lamp smaller than a pixel does not blink as the jitter moves across it. <a class="cite" href="#r-karis14">Karis
+    (2014)</a> calls the resolve a firewall: any filter that spreads an aliased signal, bloom or depth of field, runs
+    after it, or the neighbourhood clip sees its flicker as change.
+    <span class="credit">Boom Box: CC0, Microsoft, via the Khronos glTF sample assets.</span></figcaption>
+  </figure>
+
+  <h2 id="upsampling"><span class="sn">13.4</span>Rendering fewer pixels</h2>
+  <p>If every pixel is already an average over frames, nothing requires the frames to be rendered at the output's
+  resolution. A <em id="def-temporal-upsampler">temporal upsampler</em> renders the scene at a fraction \(s\) of the output's width and height
+  and resolves into a history at the full output resolution. Each frame's samples sit at the rendered pixels'
+  centres, moved by that frame's jitter, so over a cycle of frames they visit every part of every output
+  pixel.</p>
+  <p>The resolve gathers, for each output pixel \(p\), this frame's samples near it, weights them by a
+  reconstruction kernel, and blends them into the history by the weight they carry. Shipped upsamplers gather
+  widely: AMD's FSR 2 weights the rendered samples around the output pixel with a two-lobe Lanczos kernel, and reads
+  its history with the same kernel (<a class="cite" href="#r-fsr2">AMD 2022</a>). The simplest resolve keeps only
+  the nearest sample, at distance \(d\) from \(p\)'s centre:</p>
+  $$\begin{aligned}
+  \qb{\hat c_i}(p) &amp;= \big(1 - \alpha\,g(d)\big)\,\qb{\hat c_{i-1}}\big(\overleftarrow{p}\big) + \alpha\,g(d)\,\qv{c_i},\\
+  g(d) &amp;= e^{-d^2/2b^2},\qquad b \approx 0.47\ \text{output pixels}.
+  \end{aligned} \tag{13.14}$$
+  <p>The kernel is Karis's (2014): a Gaussian fitted to a Blackman–Harris window 3.3 pixels wide, its support about
+  two pixels; a least-squares fit to that window gives \(b \approx 0.47\)
+  (<a class="cite" href="#r-yang09">Yang et al. 2009</a> chose a Gaussian of standard deviation 0.4737 to
+  approximate the Mitchell–Netravali kernel without its negative lobes). A sample near the centre counts almost
+  fully; one half a rendered pixel away counts about a quarter at two-thirds scale and a tenth at half scale, and the
+  pixel mostly keeps its history until a later frame's jitter brings a sample close (figure 13.7).</p>
+
+  <figure class="wide" id="fig-13-7">
+    <div class="plate">
+      <svg viewBox="0 0 760 378" role="img" aria-label="Left: a fine grid of output pixels with a coarser grid of rendered pixels, two thirds of the resolution, over it. Each rendered pixel holds one jittered sample this frame. One output pixel is highlighted; the nearest sample lies a distance d from its centre, inside rings at one and two standard deviations of the Gaussian. Right: the sample's weight against d, a Gaussian of standard deviation 0.47 output pixels.">
+      <defs><marker id="u3w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker></defs>
+      <path d="M40 24V336M40 24H352" class="grid" stroke-width="1"/>
+      <path d="M92 24V336M40 76H352" class="grid" stroke-width="1"/>
+      <path d="M144 24V336M40 128H352" class="grid" stroke-width="1"/>
+      <path d="M196 24V336M40 180H352" class="grid" stroke-width="1"/>
+      <path d="M248 24V336M40 232H352" class="grid" stroke-width="1"/>
+      <path d="M300 24V336M40 284H352" class="grid" stroke-width="1"/>
+      <path d="M352 24V336M40 336H352" class="grid" stroke-width="1"/>
+      <path d="M40.0 24V336.0M40 24.0H352.0" class="ax" stroke-width="1.6"/>
+      <path d="M118.0 24V336.0M40 102.0H352.0" class="ax" stroke-width="1.6"/>
+      <path d="M196.0 24V336.0M40 180.0H352.0" class="ax" stroke-width="1.6"/>
+      <path d="M274.0 24V336.0M40 258.0H352.0" class="ax" stroke-width="1.6"/>
+      <path d="M352.0 24V336.0M40 336.0H352.0" class="ax" stroke-width="1.6"/>
+      <rect x="144" y="128" width="52" height="52" class="f-g s-g" fill-opacity=".14" stroke-width="1.8"/>
+      <circle cx="170" cy="154" r="24.4" class="s-v nf" stroke-width="1.2" stroke-dasharray="4 4"/>
+      <circle cx="170" cy="154" r="48.9" class="s-v nf" stroke-width="1" stroke-dasharray="2 5" opacity=".7"/>
+      <circle cx="100.8" cy="46.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="100.8" cy="124.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="100.8" cy="202.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="100.8" cy="280.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="178.8" cy="46.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="178.8" cy="124.6" r="6" class="f-v" fill-opacity="1"/>
+      <circle cx="178.8" cy="202.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="178.8" cy="280.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="256.8" cy="46.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="256.8" cy="124.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="256.8" cy="202.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="256.8" cy="280.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="334.8" cy="46.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="334.8" cy="124.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="334.8" cy="202.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <circle cx="334.8" cy="280.6" r="4.2" class="f-v" fill-opacity="0.8"/>
+      <path d="M170 154L178.8 124.6" class="s-w" stroke-width="1.6"/>
+      <path d="M165 154h10M170 149v10" class="s-g" stroke-width="2"/>
+      <text x="160.4" y="135.3" class="m" font-size="17" text-anchor="end">d</text>
+      <text x="40" y="362" font-size="14" class="t-m">thin lines: output pixels; thick: rendered pixels, 2/3 the resolution</text>
+      <path d="M420 50V290H738" class="ax" stroke-width="1.3"/>
+      <path d="M420 175H730" class="grid" stroke-width="1"/>
+      <text x="412" y="180" font-size="14" class="t-m" text-anchor="end">0.5</text>
+      <path d="M420 60H730" class="grid" stroke-width="1"/>
+      <text x="412" y="65" font-size="14" class="t-m" text-anchor="end">1</text>
+      <text x="412" y="295" font-size="14" class="t-m" text-anchor="end">0</text>
+      <text x="523.3" y="312" font-size="14" class="t-m" text-anchor="middle">0.5</text>
+      <text x="626.7" y="312" font-size="14" class="t-m" text-anchor="middle">1</text>
+      <text x="730" y="312" font-size="14" class="t-m" text-anchor="middle">1.5</text>
+      <text x="730" y="334" font-size="15" class="t-m" text-anchor="end"><tspan class="m">d</tspan>, in output pixels</text>
+      <path d="M420 60L422.1 60.1L424.1 60.2L426.2 60.5L428.3 60.8L430.3 61.3L432.4 61.9L434.5 62.5L436.5 63.3L438.6 64.2L440.7 65.1L442.7 66.2L444.8 67.4L446.9 68.6L448.9 70L451 71.4L453.1 72.9L455.1 74.6L457.2 76.3L459.3 78L461.3 79.9L463.4 81.8L465.5 83.9L467.5 86L469.6 88.1L471.7 90.3L473.7 92.6L475.8 95L477.9 97.4L479.9 99.9L482 102.4L484.1 105L486.1 107.6L488.2 110.2L490.3 113L492.3 115.7L494.4 118.5L496.5 121.3L498.5 124.1L500.6 127L502.7 129.9L504.7 132.8L506.8 135.7L508.9 138.7L510.9 141.6L513 144.6L515.1 147.5L517.1 150.5L519.2 153.5L521.3 156.4L523.3 159.4L525.4 162.3L527.5 165.3L529.5 168.2L531.6 171.1L533.7 174L535.7 176.9L537.8 179.8L539.9 182.6L541.9 185.4L544 188.2L546.1 190.9L548.1 193.6L550.2 196.3L552.3 199L554.3 201.6L556.4 204.2L558.5 206.7L560.5 209.2L562.6 211.7L564.7 214.1L566.7 216.5L568.8 218.9L570.9 221.2L572.9 223.4L575 225.6L577.1 227.8L579.1 229.9L581.2 232L583.3 234L585.3 236L587.4 237.9L589.5 239.8L591.5 241.6L593.6 243.4L595.7 245.2L597.7 246.9L599.8 248.5L601.9 250.1L603.9 251.7L606 253.2L608.1 254.7L610.1 256.1L612.2 257.5L614.3 258.9L616.3 260.2L618.4 261.4L620.5 262.7L622.5 263.8L624.6 265L626.7 266.1L628.7 267.1L630.8 268.2L632.9 269.2L634.9 270.1L637 271L639.1 271.9L641.1 272.8L643.2 273.6L645.3 274.4L647.3 275.1L649.4 275.9L651.5 276.6L653.5 277.2L655.6 277.9L657.7 278.5L659.7 279.1L661.8 279.6L663.9 280.2L665.9 280.7L668 281.2L670.1 281.6L672.1 282.1L674.2 282.5L676.3 282.9L678.3 283.3L680.4 283.7L682.5 284L684.5 284.4L686.6 284.7L688.7 285L690.7 285.3L692.8 285.5L694.9 285.8L696.9 286L699 286.3L701.1 286.5L703.1 286.7L705.2 286.9L707.3 287.1L709.3 287.3L711.4 287.4L713.5 287.6L715.5 287.8L717.6 287.9L719.7 288L721.7 288.2L723.8 288.3L725.9 288.4L727.9 288.5L730 288.6" class="s-v nf" stroke-width="2.6"/>
+      <path d="M517.1 290V150.5" class="s-v" stroke-width="1" stroke-dasharray="4 4"/>
+      <text x="523.1" y="282" class="m t-v" font-size="17">b</text>
+      <circle cx="541.9" cy="185.4" r="5" class="f-w"/>
+      <text x="551.9" y="177.4" font-size="15">this sample</text>
+      <text x="426" y="42" font-size="15" class="t-m">weight of the new sample</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 13.7</span> In the simplest resolve an output pixel takes this frame's
+    nearest sample with a weight that falls as Karis's Gaussian of its distance, \(b \approx 0.47\) output pixels, and
+    otherwise keeps its history.</figcaption>
+  </figure>
+
+  <h3>What a lower resolution costs</h3>
+  <p>Each output pixel now receives a useful sample only on some frames. If the jitter spreads evenly over a rendered
+  pixel, the nearest sample's offset from an output pixel's centre spreads evenly over a square \(1/s\) output pixels
+  on a side, and the weight the pixel takes in an average frame is</p>
+  $$\mathbb E[g] = s^2\!\iint_{|d_x|,\,|d_y|\,\le\, 1/2s} e^{-|\mathbf d|^2/2b^2}\,\dd\mathbf d
+  = 2\pi b^2 s^2\,\operatorname{erf}\!\Big(\frac{1}{2\sqrt2\,b\,s}\Big)^{2} \;\longrightarrow\; 2\pi b^2 s^2, \tag{13.15}$$
+  <p>about 0.70 at full resolution, 0.49 at two-thirds and 0.32 at half. The history behaves as if its blend weight were
+  \(\alpha\,\mathbb E[g]\): less noise, more lag and longer ghosts, and once a rendered pixel is wider than the kernel
+  the factor falls as \(s^2\). For the same reason the jitter's cycle must lengthen. To bring a sample near the
+  centre of every output pixel, the jitter must visit about \(1/s^2\) times as many places in a rendered pixel as it
+  needs at full resolution, so the cycle grows by that factor: FSR 2 uses a Halton(2,3) cycle of \(\lceil 8n^2\rceil\)
+  frames for an upscale ratio \(n = 1/s\), 18 frames at 1.5× and 32 at 2×.</p>
+
+  <h3>The texture mip bias</h3>
+  <p>The GPU chooses a texture's mip level from the screen-space derivatives of its coordinates, that is, from the
+  rendered resolution. Rendered at two-thirds of the width, a texture is fetched from a blurrier mip than the output
+  resolution needs, and no amount of accumulation recovers detail that was filtered away before it was sampled. The
+  fix is to bias every material texture's mip by the ratio of the resolutions,</p>
+  $$\Delta_{\text{mip}} = \log_2\frac{W_{\text{render}}}{W_{\text{output}}}, \tag{13.16}$$
+  <p>\(-0.58\) at two-thirds and \(-1\) at half, the mip the output resolution would have chosen; the jittered frames
+  then resolve the extra detail. The accumulation can resolve more than that: a pixel averaged over a cycle of
+  jittered frames is supersampled, and a frame's derivatives are those of one sample a pixel, not of the
+  accumulated image. So Karis biases every texture even at full resolution, and AMD recommends
+  \(\log_2(W_{\text{render}}/W_{\text{output}}) - 1\) for FSR 2, trusting the accumulation to resolve detail past the
+  output's own mip: \(-1.58\) at two-thirds and \(-1\) at full resolution. The extra bias is a trade. Detail
+  finer than the output's pixels can arrive only through the jitter, and on a fine, regular pattern what the jitter
+  cannot resolve beats into moiré and shimmer, which is why AMD suggests easing the bias on high-frequency textures
+  prone to temporal aliasing. Without temporal accumulation a negative bias only aliases: a single frame cannot hold
+  detail past its own pixels.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The temporal anti-aliasing resolve is also the upsampler, and takes the
+    nearest-sample form of (13.14). The scene renders at a reduced render scale, the history and the display at the
+    output's size; the jitter is Halton(2,3); the motion vectors carry the jitter and the resolve removes it; the
+    history is clipped to the neighbourhood's variance box. Material textures take the mip bias of (13.16) while the
+    resolve runs. On Sponza rendered at two-thirds resolution, the bias raised the peak signal-to-noise ratio against
+    the full-resolution frame from 32.6 to 35.4 dB; against a supersampled reference, the resolve from two-thirds
+    resolution scores about a decibel above a bilinear stretch of the same smaller frame.</p>
+  </div>
+
+  <h2 id="svgf"><span class="sn">13.5</span>Denoising with variance: SVGF</h2>
+  <p>Ray-traced lighting at one sample a pixel is not slightly aliased but very noisy, and temporal accumulation
+  alone would need far too many frames. Spatiotemporal variance-guided filtering (SVGF;
+  <a class="cite" href="#r-schied17">Schied et al. 2017</a>) combines temporal accumulation with a spatial filter
+  that is told, per pixel, how noisy the pixel still is. It works on the <em>illumination</em> rather than the
+  colour: the lit result divided by the albedo of the surface the pixel sees, a step called <em id="def-demodulation">demodulation</em>, so
+  that texture detail is not blurred and is multiplied back in after filtering. It filters direct and indirect light
+  separately, since they are smooth in different places. Dividing by the diffuse albedo leaves a reflection's own
+  texture in the signal; for specular light the same idea divides by the specular directional albedo of
+  <a href="04-fresnel-and-energy.html">chapter 4</a>, pre-integrated over the lobe, as NVIDIA's denoisers recommend
+  (<a class="cite" href="#r-nrd">NVIDIA NRD</a>).</p>
+  <p>Alongside the illumination, each pixel accumulates the first two moments of its luminance \(\ell\) with the same
+  moving average (\(\alpha = 0.2\) in the paper), and from them a variance:</p>
+  $$\begin{aligned}
+  m_{1,i} &amp;= \alpha\,\ell_i + (1-\alpha)\,m_{1,i-1},\\
+  m_{2,i} &amp;= \alpha\,\ell_i^2 + (1-\alpha)\,m_{2,i-1},\\
+  \operatorname{Var}(\ell_i) &amp;= m_{2,i} - m_{1,i}^2.
+  \end{aligned} \tag{13.17}$$
+  <p>A pixel with fewer than four frames of history has no trustworthy temporal estimate, so its variance is
+  estimated spatially instead, over a 7 × 7 neighbourhood with edge-stopping weights.</p>
+
+  <h3>The à-trous filter</h3>
+  <p>The spatial filter is an edge-avoiding à-trous ("with holes") wavelet transform
+  (<a class="cite" href="#r-dammertz10">Dammertz et al. 2010</a>): five passes of the same 5 × 5 kernel, each pass
+  spreading its taps twice as far apart. The kernel is the outer product of the B3 spline
+  \(\phi = (\tfrac{1}{16}, \tfrac14, \tfrac38, \tfrac14, \tfrac{1}{16})\), and each pass is a normalised weighted
+  sum,</p>
+  $$\qb{\hat c^{(k+1)}}(p) = \frac{\sum_{q} \phi(q)\,w(p,q)\,\qb{\hat c^{(k)}}(q)}{\sum_{q} \phi(q)\,w(p,q)}, \tag{13.18}$$
+  <p>over the 25 taps \(q = p + 2^{k}(i,j)\), \(i,j\in\{-2,\dots,2\}\), of pass \(k\). Its reach follows from one
+  line. The B3 kernel's variance along an axis is \(\sum_i \phi_i\, i^2 = 1\) pixel², pass \(k\) dilates it to
+  \(4^k\), and variances add under convolution, so five passes give \(1 + 4 + 16 + 64 + 256 = 341\) pixels², a
+  standard deviation of 18.5 pixels, from 125 taps a pixel; the support reaches 62 pixels out, and the last pass
+  alone spans the 65 pixels Schied et al. quote. The holes do not alias. \(\phi\) is the two-scale mask of the cubic
+  B-spline, so the dilated copies compose into a sampled cubic B-spline 32 pixels to its unit, a smooth bell rather
+  than a comb, to within a twentieth of a percent of its peak (figure 13.8).</p>
+
+  <figure class="wide" id="fig-13-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 460" role="img" aria-label="Top: three passes of the à-trous wavelet filter around one pixel. Each uses the same 5 by 5 taps, weighted by the B3 spline, spaced 1, 2 and 4 pixels apart, so the third pass reaches 8 pixels out with only 25 taps. Bottom: the five passes composed, along one axis: a smooth bell reaching 62 pixels out, a sampled cubic B-spline close to a Gaussian of standard deviation 18.5 pixels, its peak a few percent lower, with no gaps where the holes were.">
+      <rect x="30" y="30" width="187" height="187" class="f-w" fill-opacity=".03"/>
+      <path d="M30 30V217M30 30H217" class="grid" stroke-width=".8"/>
+      <path d="M41 30V217M30 41H217" class="grid" stroke-width=".8"/>
+      <path d="M52 30V217M30 52H217" class="grid" stroke-width=".8"/>
+      <path d="M63 30V217M30 63H217" class="grid" stroke-width=".8"/>
+      <path d="M74 30V217M30 74H217" class="grid" stroke-width=".8"/>
+      <path d="M85 30V217M30 85H217" class="grid" stroke-width=".8"/>
+      <path d="M96 30V217M30 96H217" class="grid" stroke-width=".8"/>
+      <path d="M107 30V217M30 107H217" class="grid" stroke-width=".8"/>
+      <path d="M118 30V217M30 118H217" class="grid" stroke-width=".8"/>
+      <path d="M129 30V217M30 129H217" class="grid" stroke-width=".8"/>
+      <path d="M140 30V217M30 140H217" class="grid" stroke-width=".8"/>
+      <path d="M151 30V217M30 151H217" class="grid" stroke-width=".8"/>
+      <path d="M162 30V217M30 162H217" class="grid" stroke-width=".8"/>
+      <path d="M173 30V217M30 173H217" class="grid" stroke-width=".8"/>
+      <path d="M184 30V217M30 184H217" class="grid" stroke-width=".8"/>
+      <path d="M195 30V217M30 195H217" class="grid" stroke-width=".8"/>
+      <path d="M206 30V217M30 206H217" class="grid" stroke-width=".8"/>
+      <path d="M217 30V217M30 217H217" class="grid" stroke-width=".8"/>
+      <circle cx="101.5" cy="101.5" r="0.9" class="f-w" fill-opacity=".9"/>
+      <circle cx="101.5" cy="112.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="101.5" cy="123.5" r="1.7" class="f-w" fill-opacity=".9"/>
+      <circle cx="101.5" cy="134.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="101.5" cy="145.5" r="0.9" class="f-w" fill-opacity=".9"/>
+      <circle cx="112.5" cy="101.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="112.5" cy="112.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="112.5" cy="123.5" r="3.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="112.5" cy="134.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="112.5" cy="145.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="123.5" cy="101.5" r="1.7" class="f-w" fill-opacity=".9"/>
+      <circle cx="123.5" cy="112.5" r="3.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="123.5" cy="123.5" r="4.2" class="f-w" fill-opacity=".9"/>
+      <circle cx="123.5" cy="134.5" r="3.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="123.5" cy="145.5" r="1.7" class="f-w" fill-opacity=".9"/>
+      <circle cx="134.5" cy="101.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="134.5" cy="112.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="134.5" cy="123.5" r="3.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="134.5" cy="134.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="134.5" cy="145.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="145.5" cy="101.5" r="0.9" class="f-w" fill-opacity=".9"/>
+      <circle cx="145.5" cy="112.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="145.5" cy="123.5" r="1.7" class="f-w" fill-opacity=".9"/>
+      <circle cx="145.5" cy="134.5" r="1.4" class="f-w" fill-opacity=".9"/>
+      <circle cx="145.5" cy="145.5" r="0.9" class="f-w" fill-opacity=".9"/>
+      <rect x="118" y="118" width="11" height="11" class="s-y nf" stroke-width="1.6"/>
+      <text x="123.5" y="247" font-size="16" text-anchor="middle">pass 1: taps 1 pixel apart</text>
+      <rect x="275" y="30" width="187" height="187" class="f-w" fill-opacity=".03"/>
+      <path d="M275 30V217M275 30H462" class="grid" stroke-width=".8"/>
+      <path d="M286 30V217M275 41H462" class="grid" stroke-width=".8"/>
+      <path d="M297 30V217M275 52H462" class="grid" stroke-width=".8"/>
+      <path d="M308 30V217M275 63H462" class="grid" stroke-width=".8"/>
+      <path d="M319 30V217M275 74H462" class="grid" stroke-width=".8"/>
+      <path d="M330 30V217M275 85H462" class="grid" stroke-width=".8"/>
+      <path d="M341 30V217M275 96H462" class="grid" stroke-width=".8"/>
+      <path d="M352 30V217M275 107H462" class="grid" stroke-width=".8"/>
+      <path d="M363 30V217M275 118H462" class="grid" stroke-width=".8"/>
+      <path d="M374 30V217M275 129H462" class="grid" stroke-width=".8"/>
+      <path d="M385 30V217M275 140H462" class="grid" stroke-width=".8"/>
+      <path d="M396 30V217M275 151H462" class="grid" stroke-width=".8"/>
+      <path d="M407 30V217M275 162H462" class="grid" stroke-width=".8"/>
+      <path d="M418 30V217M275 173H462" class="grid" stroke-width=".8"/>
+      <path d="M429 30V217M275 184H462" class="grid" stroke-width=".8"/>
+      <path d="M440 30V217M275 195H462" class="grid" stroke-width=".8"/>
+      <path d="M451 30V217M275 206H462" class="grid" stroke-width=".8"/>
+      <path d="M462 30V217M275 217H462" class="grid" stroke-width=".8"/>
+      <circle cx="324.5" cy="79.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <circle cx="324.5" cy="101.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="324.5" cy="123.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="324.5" cy="145.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="324.5" cy="167.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <circle cx="346.5" cy="79.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="346.5" cy="101.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="346.5" cy="123.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="346.5" cy="145.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="346.5" cy="167.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="368.5" cy="79.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="368.5" cy="101.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="368.5" cy="123.5" r="6.9" class="f-w" fill-opacity=".9"/>
+      <circle cx="368.5" cy="145.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="368.5" cy="167.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="390.5" cy="79.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="390.5" cy="101.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="390.5" cy="123.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="390.5" cy="145.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="390.5" cy="167.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="412.5" cy="79.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <circle cx="412.5" cy="101.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="412.5" cy="123.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="412.5" cy="145.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="412.5" cy="167.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <rect x="363" y="118" width="11" height="11" class="s-y nf" stroke-width="1.6"/>
+      <text x="368.5" y="247" font-size="16" text-anchor="middle">pass 2: taps 2 pixels apart</text>
+      <rect x="520" y="30" width="187" height="187" class="f-w" fill-opacity=".03"/>
+      <path d="M520 30V217M520 30H707" class="grid" stroke-width=".8"/>
+      <path d="M531 30V217M520 41H707" class="grid" stroke-width=".8"/>
+      <path d="M542 30V217M520 52H707" class="grid" stroke-width=".8"/>
+      <path d="M553 30V217M520 63H707" class="grid" stroke-width=".8"/>
+      <path d="M564 30V217M520 74H707" class="grid" stroke-width=".8"/>
+      <path d="M575 30V217M520 85H707" class="grid" stroke-width=".8"/>
+      <path d="M586 30V217M520 96H707" class="grid" stroke-width=".8"/>
+      <path d="M597 30V217M520 107H707" class="grid" stroke-width=".8"/>
+      <path d="M608 30V217M520 118H707" class="grid" stroke-width=".8"/>
+      <path d="M619 30V217M520 129H707" class="grid" stroke-width=".8"/>
+      <path d="M630 30V217M520 140H707" class="grid" stroke-width=".8"/>
+      <path d="M641 30V217M520 151H707" class="grid" stroke-width=".8"/>
+      <path d="M652 30V217M520 162H707" class="grid" stroke-width=".8"/>
+      <path d="M663 30V217M520 173H707" class="grid" stroke-width=".8"/>
+      <path d="M674 30V217M520 184H707" class="grid" stroke-width=".8"/>
+      <path d="M685 30V217M520 195H707" class="grid" stroke-width=".8"/>
+      <path d="M696 30V217M520 206H707" class="grid" stroke-width=".8"/>
+      <path d="M707 30V217M520 217H707" class="grid" stroke-width=".8"/>
+      <circle cx="525.5" cy="35.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <circle cx="525.5" cy="79.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="525.5" cy="123.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="525.5" cy="167.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="525.5" cy="211.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <circle cx="569.5" cy="35.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="569.5" cy="79.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="569.5" cy="123.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="569.5" cy="167.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="569.5" cy="211.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="613.5" cy="35.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="613.5" cy="79.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="613.5" cy="123.5" r="6.9" class="f-w" fill-opacity=".9"/>
+      <circle cx="613.5" cy="167.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="613.5" cy="211.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="657.5" cy="35.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="657.5" cy="79.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="657.5" cy="123.5" r="5.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="657.5" cy="167.5" r="4.6" class="f-w" fill-opacity=".9"/>
+      <circle cx="657.5" cy="211.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="701.5" cy="35.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <circle cx="701.5" cy="79.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="701.5" cy="123.5" r="2.8" class="f-w" fill-opacity=".9"/>
+      <circle cx="701.5" cy="167.5" r="2.3" class="f-w" fill-opacity=".9"/>
+      <circle cx="701.5" cy="211.5" r="1.1" class="f-w" fill-opacity=".9"/>
+      <rect x="608" y="118" width="11" height="11" class="s-y nf" stroke-width="1.6"/>
+      <text x="613.5" y="247" font-size="16" text-anchor="middle">pass 3: taps 4 pixels apart</text>
+      <path d="M60 410H700" class="ax" stroke-width="1.2"/>
+      <path d="M89.4 410v6" class="ax" stroke-width="1"/>
+      <text x="89.4" y="432" font-size="13" class="t-m" text-anchor="middle">-60</text>
+      <path d="M186.2 410v6" class="ax" stroke-width="1"/>
+      <text x="186.2" y="432" font-size="13" class="t-m" text-anchor="middle">-40</text>
+      <path d="M283.1 410v6" class="ax" stroke-width="1"/>
+      <text x="283.1" y="432" font-size="13" class="t-m" text-anchor="middle">-20</text>
+      <path d="M380 410v6" class="ax" stroke-width="1"/>
+      <text x="380" y="432" font-size="13" class="t-m" text-anchor="middle">0</text>
+      <path d="M476.9 410v6" class="ax" stroke-width="1"/>
+      <text x="476.9" y="432" font-size="13" class="t-m" text-anchor="middle">20</text>
+      <path d="M573.8 410v6" class="ax" stroke-width="1"/>
+      <text x="573.8" y="432" font-size="13" class="t-m" text-anchor="middle">40</text>
+      <path d="M670.6 410v6" class="ax" stroke-width="1"/>
+      <text x="670.6" y="432" font-size="13" class="t-m" text-anchor="middle">60</text>
+      <text x="700" y="452" font-size="14" class="t-m" text-anchor="end">pixels from the centre</text>
+      <path d="M79.7 410L79.7 410L84.5 410L89.4 410L94.2 409.9L99.1 409.8L103.9 409.7L108.8 409.6L113.6 409.4L118.4 409.2L123.3 408.9L128.1 408.6L133 408.3L137.8 407.8L142.7 407.3L147.5 406.7L152.3 406.1L157.2 405.3L162 404.5L166.9 403.6L171.7 402.6L176.6 401.5L181.4 400.3L186.2 399L191.1 397.5L195.9 395.9L200.8 394.3L205.6 392.4L210.5 390.5L215.3 388.4L220.2 386.2L225 383.8L229.8 381.3L234.7 378.6L239.5 375.8L244.4 372.9L249.2 369.9L254.1 366.8L258.9 363.6L263.8 360.4L268.6 357.2L273.4 353.9L278.3 350.6L283.1 347.3L288 344.1L292.8 340.8L297.7 337.7L302.5 334.6L307.3 331.5L312.2 328.6L317 325.7L321.9 323L326.7 320.4L331.6 318L336.4 315.7L341.2 313.6L346.1 311.7L350.9 310L355.8 308.6L360.6 307.3L365.5 306.3L370.3 305.6L375.2 305.2L380 305L384.8 305.2L389.7 305.6L394.5 306.3L399.4 307.3L404.2 308.6L409.1 310L413.9 311.7L418.8 313.6L423.6 315.7L428.4 318L433.3 320.4L438.1 323L443 325.7L447.8 328.6L452.7 331.5L457.5 334.6L462.3 337.7L467.2 340.8L472 344.1L476.9 347.3L481.7 350.6L486.6 353.9L491.4 357.2L496.2 360.4L501.1 363.6L505.9 366.8L510.8 369.9L515.6 372.9L520.5 375.8L525.3 378.6L530.2 381.3L535 383.8L539.8 386.2L544.7 388.4L549.5 390.5L554.4 392.4L559.2 394.3L564.1 395.9L568.9 397.5L573.8 399L578.6 400.3L583.4 401.5L588.3 402.6L593.1 403.6L598 404.5L602.8 405.3L607.7 406.1L612.5 406.7L617.3 407.3L622.2 407.8L627 408.3L631.9 408.6L636.7 408.9L641.6 409.2L646.4 409.4L651.2 409.6L656.1 409.7L660.9 409.8L665.8 409.9L670.6 410L675.5 410L680.3 410L680.3 410Z" class="f-w" fill-opacity=".16"/>
+      <path d="M79.7 410L84.5 410L89.4 410L94.2 409.9L99.1 409.8L103.9 409.7L108.8 409.6L113.6 409.4L118.4 409.2L123.3 408.9L128.1 408.6L133 408.3L137.8 407.8L142.7 407.3L147.5 406.7L152.3 406.1L157.2 405.3L162 404.5L166.9 403.6L171.7 402.6L176.6 401.5L181.4 400.3L186.2 399L191.1 397.5L195.9 395.9L200.8 394.3L205.6 392.4L210.5 390.5L215.3 388.4L220.2 386.2L225 383.8L229.8 381.3L234.7 378.6L239.5 375.8L244.4 372.9L249.2 369.9L254.1 366.8L258.9 363.6L263.8 360.4L268.6 357.2L273.4 353.9L278.3 350.6L283.1 347.3L288 344.1L292.8 340.8L297.7 337.7L302.5 334.6L307.3 331.5L312.2 328.6L317 325.7L321.9 323L326.7 320.4L331.6 318L336.4 315.7L341.2 313.6L346.1 311.7L350.9 310L355.8 308.6L360.6 307.3L365.5 306.3L370.3 305.6L375.2 305.2L380 305L384.8 305.2L389.7 305.6L394.5 306.3L399.4 307.3L404.2 308.6L409.1 310L413.9 311.7L418.8 313.6L423.6 315.7L428.4 318L433.3 320.4L438.1 323L443 325.7L447.8 328.6L452.7 331.5L457.5 334.6L462.3 337.7L467.2 340.8L472 344.1L476.9 347.3L481.7 350.6L486.6 353.9L491.4 357.2L496.2 360.4L501.1 363.6L505.9 366.8L510.8 369.9L515.6 372.9L520.5 375.8L525.3 378.6L530.2 381.3L535 383.8L539.8 386.2L544.7 388.4L549.5 390.5L554.4 392.4L559.2 394.3L564.1 395.9L568.9 397.5L573.8 399L578.6 400.3L583.4 401.5L588.3 402.6L593.1 403.6L598 404.5L602.8 405.3L607.7 406.1L612.5 406.7L617.3 407.3L622.2 407.8L627 408.3L631.9 408.6L636.7 408.9L641.6 409.2L646.4 409.4L651.2 409.6L656.1 409.7L660.9 409.8L665.8 409.9L670.6 410L675.5 410L680.3 410" class="s-w nf" stroke-width="2"/>
+      <path d="M79.7 409.6L84.5 409.5L89.4 409.4L94.2 409.3L99.1 409.2L103.9 409.1L108.8 408.9L113.6 408.7L118.4 408.5L123.3 408.2L128.1 407.9L133 407.6L137.8 407.2L142.7 406.8L147.5 406.3L152.3 405.7L157.2 405.1L162 404.4L166.9 403.6L171.7 402.8L176.6 401.8L181.4 400.7L186.2 399.6L191.1 398.3L195.9 396.9L200.8 395.4L205.6 393.7L210.5 391.9L215.3 390L220.2 387.9L225 385.7L229.8 383.4L234.7 380.9L239.5 378.3L244.4 375.5L249.2 372.6L254.1 369.6L258.9 366.4L263.8 363.2L268.6 359.9L273.4 356.4L278.3 353L283.1 349.4L288 345.9L292.8 342.3L297.7 338.7L302.5 335.2L307.3 331.7L312.2 328.3L317 325L321.9 321.8L326.7 318.8L331.6 315.9L336.4 313.3L341.2 310.8L346.1 308.6L350.9 306.7L355.8 305L360.6 303.6L365.5 302.5L370.3 301.7L375.2 301.3L380 301.1L384.8 301.3L389.7 301.7L394.5 302.5L399.4 303.6L404.2 305L409.1 306.7L413.9 308.6L418.8 310.8L423.6 313.3L428.4 315.9L433.3 318.8L438.1 321.8L443 325L447.8 328.3L452.7 331.7L457.5 335.2L462.3 338.7L467.2 342.3L472 345.9L476.9 349.4L481.7 353L486.6 356.4L491.4 359.9L496.2 363.2L501.1 366.4L505.9 369.6L510.8 372.6L515.6 375.5L520.5 378.3L525.3 380.9L530.2 383.4L535 385.7L539.8 387.9L544.7 390L549.5 391.9L554.4 393.7L559.2 395.4L564.1 396.9L568.9 398.3L573.8 399.6L578.6 400.7L583.4 401.8L588.3 402.8L593.1 403.6L598 404.4L602.8 405.1L607.7 405.7L612.5 406.3L617.3 406.8L622.2 407.2L627 407.6L631.9 407.9L636.7 408.2L641.6 408.5L646.4 408.7L651.2 408.9L656.1 409.1L660.9 409.2L665.8 409.3L670.6 409.4L675.5 409.5L680.3 409.6" class="s-m nf" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <path d="M469.4 410V346.3" class="s-m" stroke-width="1" stroke-dasharray="2 3"/>
+      <text x="475.4" y="402" font-size="14" class="m t-m">σ</text>
+      <text x="60" y="290" font-size="15">all five passes composed, along one axis: one smooth bell, σ ≈ 18.5 pixels</text>
+      <text x="60" y="310" font-size="14" class="t-m">dashed: a Gaussian of the same σ</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 13.8</span> The à-trous passes reuse one 25-tap kernel with its taps spread
+    1, 2 and 4 pixels apart, so each pass reaches twice as far at the same cost. Composed, the five passes are a
+    single smooth kernel, with no trace of the holes.</figcaption>
+  </figure>
+
+  <p>The weight \(w = w_z\,w_n\,w_\ell\) stops the filter at edges. The depth and normal weights are those of
+  <a href="11-indirect-light.html#filtering">chapter 11</a>, with SVGF's \(\sigma_z = 1\) and \(\sigma_n = 128\): the
+  depth weight measures a depth difference against what the plane's slope predicts, so a tilted floor is not taken
+  for an edge. The luminance weight carries the variance guidance:</p>
+  $$w_\ell(p,q) = \exp\!\Big(-\frac{|\ell(p)-\ell(q)|}{\sigma_\ell\sqrt{g_{3\times3}\big(\operatorname{Var}(\ell(p))\big)} + \varepsilon}\Big),\qquad \sigma_\ell = 4, \tag{13.19}$$
+  <p>with \(g_{3\times3}\) a small Gaussian blur of the variance. Where a pixel is still noisy, its luminance differs
+  from its neighbours' by noise, and the weight lets the filter average across that; where it has converged, a
+  luminance difference is a real edge and the filter stops. Each pass filters the variance along with the signal, by
+  the squared weights,</p>
+  $$\operatorname{Var}\big(\qb{\hat c^{(k+1)}}(p)\big) = \frac{\sum_q \phi(q)^2\,w(p,q)^2\,\operatorname{Var}\big(\qb{\hat c^{(k)}}(q)\big)}{\Big(\sum_q \phi(q)\,w(p,q)\Big)^2}, \tag{13.20}$$
+  <p>so the next pass sees how much noise is left and narrows itself. The output of the first pass becomes the
+  history the next frame accumulates into.</p>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Equation (13.20) treats neighbouring pixels' noise as
+    independent, which holds for the input but not after the first pass, whose outputs share inputs; the later passes
+    therefore underestimate the noise that remains. And the luminance weight depends on the variance at \(p\) alone,
+    so it is not symmetric: a noisy bright pixel accepts its dark neighbours while they, converged, refuse it. Write
+    \(w(p,q)\) for the whole weight \(\phi\,w\) of (13.18) and \(c\) for a pass's input. A normalised filter conserves
+    the image's total only if every input pixel's weights, as its neighbours receive them, sum to one:</p>
+    $$\sum_p \qb{\hat c}(p) = \sum_q \qb{c}(q)\sum_p \frac{w(p,q)}{W(p)},\qquad W(p) = \sum_q w(p,q), \tag{13.21}$$
+    <p>which equals \(\sum_q c(q)\) for every image only when \(\sum_p w(p,q)/W(p) = 1\) for each \(q\), a doubly
+    stochastic filter (<a class="cite" href="#r-milanfar13">Milanfar 2013</a>). A normalised filter whose weights are
+    not symmetric need not conserve energy, and here it loses some: the bright pixel's excess is averaged away and no
+    neighbour takes it up, darkening the frame. Using the larger of the two pixels' deviations in \(w_\ell\) makes the
+    weight symmetric, which removes that systematic loss, though not every last bit of imbalance, since \(W\) still
+    varies from pixel to pixel. A luminance stop of any kind also treats the rare, very bright samples of indirect
+    light as noise to be filtered away, which is energy too; <a href="11-indirect-light.html">chapter 11</a> separates
+    those samples rather than rejecting them.</p>
+  </div>
+
+  <p>Two refinements matter in practice. A pixel just disoccluded has a history of one or two frames and shows raw
+  noise; ReBLUR's <em>history fix</em> (<a class="cite" href="#r-zhdan21">Zhdan 2021</a>) rebuilds such pixels from
+  coarse mip levels of the accumulated signal, where a 2×2, 4×4 or 8×8 tile stands in for 4, 16 or 64 rays a pixel,
+  and returns to full resolution over the next one to three frames: a brief blur traded for the noise. And a hard
+  shadow edge reprojected bilinearly widens every frame, by (13.10); reading the history with a Catmull–Rom kernel
+  where all of its sixteen taps lie on the same surface keeps the edge sharp over a long history.</p>
+  <p>The random numbers matter as much as the filter. A blue-noise pattern redrawn each frame is blue in space and
+  white in time, so each pixel's sequence is no better than independent draws; spatiotemporal blue noise keeps every
+  pixel's sequence blue over time as well, which a temporal filter converges on faster
+  (<a class="cite" href="#r-wolfe22">Wolfe et al. 2022</a>), and samples can even be optimised for the very filters
+  that follow them (<a class="cite" href="#r-donnelly24">Donnelly et al. 2024</a>).</p>
+
+  <h2 id="gradient"><span class="sn">13.6</span>When the past is wrong: the temporal gradient</h2>
+  <p>Variance clipping fails exactly where denoising is needed. The box of (13.11) is as wide as one sample's noise,
+  so at one sample a pixel it is wide enough to contain a stale history: any change smaller than \(\gamma\) times the
+  noise passes for noise, and a shadow that has moved leaves a trail the box does not reject. Two remedies improve
+  the box without measuring the change. Moments pre-filtered over a wider window
+  (<a class="cite" href="#r-salvi16">Salvi 2016</a>) estimate the box better,
+  but the box is no narrower, and the wider window ghosts more under motion. Moments of a second, fast history, as
+  <a href="11-indirect-light.html#filtering">chapter 11</a>'s short history and NVIDIA's denoisers keep, are less
+  noisy than one frame's by (13.2), so a long history clipped to them rejects smaller changes, at the price of the
+  fast history's own lag. Neither knows that something changed; each knows only that the history looks
+  unlikely.</p>
+  <p><a class="cite" href="#r-schied18">Schied, Peters and Dachsbacher (2018)</a> measure the change directly, with an
+  idea from temporal gradient-domain path tracing (<a class="cite" href="#r-manzi16">Manzi et al. 2016</a>). In each
+  3 × 3 stratum of pixels, one of last frame's samples is projected forward to where its surface is now and shaded
+  again in the current frame with the <em>same random numbers</em> \(\qv{\xi}\) it used before. The difference</p>
+  $$\qy{\delta_{i,j}} = f_i\big(\overrightarrow{G}_{i-1,j},\,\qv{\xi_{i-1,j}}\big) - f_{i-1}\big(G_{i-1,j},\,\qv{\xi_{i-1,j}}\big) \tag{13.22}$$
+  <p>is then a change in the scene and the light, not in the sampling. Its variance shows why the shared random
+  numbers matter. For two estimates of variance \(\sigma^2\) each and correlation \(\rho\),</p>
+  $$\operatorname{Var}\qy{\delta} = \operatorname{Var}f_i + \operatorname{Var}f_{i-1} - 2\operatorname{Cov}(f_i, f_{i-1}) = 2\sigma^2(1-\rho). \tag{13.23}$$
+  <p>Fresh random numbers make the estimates independent, \(\rho = 0\), and the gradient's variance twice either
+  sample's. Shared ones make it exactly zero where nothing changed, and where something did they usually keep the
+  two estimates correlated, \(\rho &gt; 0\), so part of the sampling noise cancels, most of it where the change is
+  small. What is left is filtered next.</p>
+  <p>The gradient costs no extra shading. The re-shaded sample takes the place of the new sample of the pixel it lands
+  in, so the frame still shades one sample a pixel; but that pixel now repeats last frame's random numbers and
+  brings the history less new information. With one gradient a 3 × 3 stratum, at most one sample in nine is spent
+  that way. At 2 × 2 it would be one in four, which Schied et al. found too many.</p>
+  <p>The sparse gradients, one per stratum, are filtered into a dense image \(\qy{\hat\delta}\) by an edge-aware
+  à-trous filter at stratum resolution. Its weights come from SVGF's edge-stopping functions applied to the strata's
+  luminance, filtered alongside. The result is normalised by a filtered \(\hat\Delta\) of \(\max(f_i, f_{i-1})\),
+  giving the relative change and from it a per-pixel blend weight:</p>
+  $$\begin{aligned}
+  \qy{\lambda}(p) &amp;= \min\!\Big(1,\ \frac{|\qy{\hat\delta}(p)|}{\hat\Delta(p)}\Big),\\
+  \alpha_i(p) &amp;= \big(1-\qy{\lambda}(p)\big)\,\alpha + \qy{\lambda}(p),
+  \end{aligned} \tag{13.24}$$
+  <p>taken as the largest over a 3 × 3 neighbourhood, to allow for the reconstruction's error. Where nothing
+  changed, \(\lambda = 0\) and the pixel keeps its long history, at A-SVGF's \(\alpha = 0.1\), half of SVGF's 0.2,
+  since the history no longer has to be short to stay responsive; where the shading changed completely,
+  \(\lambda = 1\) and the history is dropped at once (figure 13.9). The weight can steer any temporal filter: Schied
+  et al. also use it to accumulate the output of a recurrent denoising network
+  (<a class="cite" href="#r-chaitanya17">Chaitanya et al. 2017</a>) more stably, and NVIDIA's denoisers take a history
+  confidence computed from the same kind of difference, between the radiance stored last frame and the radiance
+  traced again for last frame's sample in the current one (<a class="cite" href="#r-nrd">NVIDIA NRD</a>).</p>
+
+  <figure class="wide" id="fig-13-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 240" role="img" aria-label="Three panels and a graph. Left: a patch of pixels in 3 by 3 strata, each with one of last frame's samples carried forward. A wide shadow has moved right by one stratum, from the dashed outline to the dark shape; the samples whose light changed, along the two edges the shadow swept, are ringed. Middle: the relative change after the sparse differences are filtered, bright along the swept edges only. Right: the blend weight after the maximum over neighbouring strata: high in two bands along the edges, 0.1 inside the shadow and in the open. Graph: the blend weight rises in a straight line from 0.1 where nothing changed to 1 where the light changed completely.">
+      <rect x="12" y="46" width="180" height="120" class="f-w" fill-opacity=".03"/>
+      <rect x="52" y="71" width="105" height="70" fill="#0b0e14" fill-opacity=".6"/>
+      <path d="M12 46V166" class="grid" stroke-width=".9"/>
+      <path d="M27 46V166" class="grid" stroke-width=".9"/>
+      <path d="M42 46V166" class="grid" stroke-width=".9"/>
+      <path d="M57 46V166" class="grid" stroke-width=".9"/>
+      <path d="M72 46V166" class="grid" stroke-width=".9"/>
+      <path d="M87 46V166" class="grid" stroke-width=".9"/>
+      <path d="M102 46V166" class="grid" stroke-width=".9"/>
+      <path d="M117 46V166" class="grid" stroke-width=".9"/>
+      <path d="M132 46V166" class="grid" stroke-width=".9"/>
+      <path d="M147 46V166" class="grid" stroke-width=".9"/>
+      <path d="M162 46V166" class="grid" stroke-width=".9"/>
+      <path d="M177 46V166" class="grid" stroke-width=".9"/>
+      <path d="M192 46V166" class="grid" stroke-width=".9"/>
+      <path d="M12 46H192" class="grid" stroke-width=".9"/>
+      <path d="M12 61H192" class="grid" stroke-width=".9"/>
+      <path d="M12 76H192" class="grid" stroke-width=".9"/>
+      <path d="M12 91H192" class="grid" stroke-width=".9"/>
+      <path d="M12 106H192" class="grid" stroke-width=".9"/>
+      <path d="M12 121H192" class="grid" stroke-width=".9"/>
+      <path d="M12 136H192" class="grid" stroke-width=".9"/>
+      <path d="M12 151H192" class="grid" stroke-width=".9"/>
+      <path d="M12 166H192" class="grid" stroke-width=".9"/>
+      <rect x="37" y="71" width="105" height="70" class="s-w nf" stroke-width="1.3" stroke-dasharray="4 4" opacity=".8"/>
+      <circle cx="24.5" cy="58.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="29.5" cy="58.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="49.5" cy="53.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="64.5" cy="48.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="84.5" cy="48.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="89.5" cy="53.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="109.5" cy="53.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="119.5" cy="48.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="134.5" cy="48.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="149.5" cy="58.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="164.5" cy="53.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="189.5" cy="48.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="14.5" cy="68.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="29.5" cy="73.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="44.5" cy="73.5" r="4.4" class="s-y nf" stroke-width="1.5"/>
+      <circle cx="44.5" cy="73.5" r="2" class="f-y"/>
+      <circle cx="69.5" cy="73.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="74.5" cy="68.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="94.5" cy="68.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="109.5" cy="73.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="124.5" cy="63.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="144.5" cy="68.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="159.5" cy="63.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="169.5" cy="73.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="179.5" cy="63.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="19.5" cy="88.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="29.5" cy="88.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="49.5" cy="78.5" r="4.4" class="s-y nf" stroke-width="1.5"/>
+      <circle cx="49.5" cy="78.5" r="2" class="f-y"/>
+      <circle cx="64.5" cy="88.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="84.5" cy="88.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="89.5" cy="78.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="114.5" cy="88.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="129.5" cy="78.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="134.5" cy="83.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="154.5" cy="83.5" r="4.4" class="s-y nf" stroke-width="1.5"/>
+      <circle cx="154.5" cy="83.5" r="2" class="f-y"/>
+      <circle cx="174.5" cy="78.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="184.5" cy="78.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="14.5" cy="103.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="29.5" cy="93.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="44.5" cy="93.5" r="4.4" class="s-y nf" stroke-width="1.5"/>
+      <circle cx="44.5" cy="93.5" r="2" class="f-y"/>
+      <circle cx="59.5" cy="103.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="79.5" cy="98.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="89.5" cy="103.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="114.5" cy="93.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="119.5" cy="93.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="134.5" cy="103.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="154.5" cy="98.5" r="4.4" class="s-y nf" stroke-width="1.5"/>
+      <circle cx="154.5" cy="98.5" r="2" class="f-y"/>
+      <circle cx="164.5" cy="98.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="189.5" cy="93.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="24.5" cy="108.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="29.5" cy="118.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="54.5" cy="108.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="69.5" cy="118.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="79.5" cy="113.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="99.5" cy="118.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="114.5" cy="113.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="119.5" cy="118.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="134.5" cy="113.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="159.5" cy="108.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="164.5" cy="118.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="179.5" cy="118.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="24.5" cy="133.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="34.5" cy="128.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="54.5" cy="123.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="64.5" cy="128.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="79.5" cy="123.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="89.5" cy="133.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="114.5" cy="128.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="129.5" cy="128.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="134.5" cy="133.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="149.5" cy="123.5" r="4.4" class="s-y nf" stroke-width="1.5"/>
+      <circle cx="149.5" cy="123.5" r="2" class="f-y"/>
+      <circle cx="164.5" cy="128.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="179.5" cy="133.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="24.5" cy="143.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="29.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="44.5" cy="143.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="59.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="84.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="94.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="109.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="119.5" cy="138.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="139.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="154.5" cy="148.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="174.5" cy="143.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="184.5" cy="143.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="19.5" cy="158.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="34.5" cy="163.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="54.5" cy="153.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="64.5" cy="158.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="74.5" cy="153.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="99.5" cy="158.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="109.5" cy="158.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="124.5" cy="163.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="139.5" cy="163.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="154.5" cy="153.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="164.5" cy="163.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <circle cx="184.5" cy="153.5" r="1.7" class="f-w" fill-opacity=".85"/>
+      <text x="12" y="188" font-size="14">(a) last frame's samples</text>
+      <rect x="208" y="46" width="180" height="120" class="f-w" fill-opacity=".03"/>
+      <path d="M208 46V166" class="grid" stroke-width=".9"/>
+      <path d="M223 46V166" class="grid" stroke-width=".9"/>
+      <path d="M238 46V166" class="grid" stroke-width=".9"/>
+      <path d="M253 46V166" class="grid" stroke-width=".9"/>
+      <path d="M268 46V166" class="grid" stroke-width=".9"/>
+      <path d="M283 46V166" class="grid" stroke-width=".9"/>
+      <path d="M298 46V166" class="grid" stroke-width=".9"/>
+      <path d="M313 46V166" class="grid" stroke-width=".9"/>
+      <path d="M328 46V166" class="grid" stroke-width=".9"/>
+      <path d="M343 46V166" class="grid" stroke-width=".9"/>
+      <path d="M358 46V166" class="grid" stroke-width=".9"/>
+      <path d="M373 46V166" class="grid" stroke-width=".9"/>
+      <path d="M388 46V166" class="grid" stroke-width=".9"/>
+      <path d="M208 46H388" class="grid" stroke-width=".9"/>
+      <path d="M208 61H388" class="grid" stroke-width=".9"/>
+      <path d="M208 76H388" class="grid" stroke-width=".9"/>
+      <path d="M208 91H388" class="grid" stroke-width=".9"/>
+      <path d="M208 106H388" class="grid" stroke-width=".9"/>
+      <path d="M208 121H388" class="grid" stroke-width=".9"/>
+      <path d="M208 136H388" class="grid" stroke-width=".9"/>
+      <path d="M208 151H388" class="grid" stroke-width=".9"/>
+      <path d="M208 166H388" class="grid" stroke-width=".9"/>
+      <rect x="224" y="47" width="13" height="13" class="f-y" fill-opacity="0.04"/>
+      <rect x="239" y="47" width="13" height="13" class="f-y" fill-opacity="0.10"/>
+      <rect x="254" y="47" width="13" height="13" class="f-y" fill-opacity="0.06"/>
+      <rect x="224" y="62" width="13" height="13" class="f-y" fill-opacity="0.09"/>
+      <rect x="239" y="62" width="13" height="13" class="f-y" fill-opacity="0.38"/>
+      <rect x="254" y="62" width="13" height="13" class="f-y" fill-opacity="0.25"/>
+      <rect x="329" y="62" width="13" height="13" class="f-y" fill-opacity="0.03"/>
+      <rect x="344" y="62" width="13" height="13" class="f-y" fill-opacity="0.04"/>
+      <rect x="224" y="77" width="13" height="13" class="f-y" fill-opacity="0.09"/>
+      <rect x="239" y="77" width="13" height="13" class="f-y" fill-opacity="0.63"/>
+      <rect x="254" y="77" width="13" height="13" class="f-y" fill-opacity="0.15"/>
+      <rect x="329" y="77" width="13" height="13" class="f-y" fill-opacity="0.27"/>
+      <rect x="344" y="77" width="13" height="13" class="f-y" fill-opacity="0.63"/>
+      <rect x="359" y="77" width="13" height="13" class="f-y" fill-opacity="0.02"/>
+      <rect x="224" y="92" width="13" height="13" class="f-y" fill-opacity="0.06"/>
+      <rect x="239" y="92" width="13" height="13" class="f-y" fill-opacity="0.60"/>
+      <rect x="254" y="92" width="13" height="13" class="f-y" fill-opacity="0.11"/>
+      <rect x="329" y="92" width="13" height="13" class="f-y" fill-opacity="0.24"/>
+      <rect x="344" y="92" width="13" height="13" class="f-y" fill-opacity="0.53"/>
+      <rect x="359" y="92" width="13" height="13" class="f-y" fill-opacity="0.02"/>
+      <rect x="224" y="107" width="13" height="13" class="f-y" fill-opacity="0.02"/>
+      <rect x="239" y="107" width="13" height="13" class="f-y" fill-opacity="0.36"/>
+      <rect x="254" y="107" width="13" height="13" class="f-y" fill-opacity="0.04"/>
+      <rect x="329" y="107" width="13" height="13" class="f-y" fill-opacity="0.16"/>
+      <rect x="344" y="107" width="13" height="13" class="f-y" fill-opacity="0.36"/>
+      <rect x="359" y="107" width="13" height="13" class="f-y" fill-opacity="0.01"/>
+      <rect x="329" y="122" width="13" height="13" class="f-y" fill-opacity="0.19"/>
+      <rect x="344" y="122" width="13" height="13" class="f-y" fill-opacity="0.42"/>
+      <rect x="359" y="122" width="13" height="13" class="f-y" fill-opacity="0.01"/>
+      <rect x="329" y="137" width="13" height="13" class="f-y" fill-opacity="0.03"/>
+      <rect x="344" y="137" width="13" height="13" class="f-y" fill-opacity="0.04"/>
+      <rect x="248" y="71" width="105" height="70" class="s-w nf" stroke-width="1" opacity=".4"/>
+      <text x="208" y="188" font-size="14">(b) relative change</text>
+      <rect x="404" y="46" width="180" height="120" class="f-w" fill-opacity=".03"/>
+      <path d="M404 46V166" class="grid" stroke-width=".9"/>
+      <path d="M419 46V166" class="grid" stroke-width=".9"/>
+      <path d="M434 46V166" class="grid" stroke-width=".9"/>
+      <path d="M449 46V166" class="grid" stroke-width=".9"/>
+      <path d="M464 46V166" class="grid" stroke-width=".9"/>
+      <path d="M479 46V166" class="grid" stroke-width=".9"/>
+      <path d="M494 46V166" class="grid" stroke-width=".9"/>
+      <path d="M509 46V166" class="grid" stroke-width=".9"/>
+      <path d="M524 46V166" class="grid" stroke-width=".9"/>
+      <path d="M539 46V166" class="grid" stroke-width=".9"/>
+      <path d="M554 46V166" class="grid" stroke-width=".9"/>
+      <path d="M569 46V166" class="grid" stroke-width=".9"/>
+      <path d="M584 46V166" class="grid" stroke-width=".9"/>
+      <path d="M404 46H584" class="grid" stroke-width=".9"/>
+      <path d="M404 61H584" class="grid" stroke-width=".9"/>
+      <path d="M404 76H584" class="grid" stroke-width=".9"/>
+      <path d="M404 91H584" class="grid" stroke-width=".9"/>
+      <path d="M404 106H584" class="grid" stroke-width=".9"/>
+      <path d="M404 121H584" class="grid" stroke-width=".9"/>
+      <path d="M404 136H584" class="grid" stroke-width=".9"/>
+      <path d="M404 151H584" class="grid" stroke-width=".9"/>
+      <path d="M404 166H584" class="grid" stroke-width=".9"/>
+      <rect x="405" y="47" width="13" height="13" class="f-w" fill-opacity="0.09"/>
+      <rect x="420" y="47" width="13" height="13" class="f-w" fill-opacity="0.38"/>
+      <rect x="435" y="47" width="13" height="13" class="f-w" fill-opacity="0.38"/>
+      <rect x="450" y="47" width="13" height="13" class="f-w" fill-opacity="0.38"/>
+      <rect x="465" y="47" width="13" height="13" class="f-w" fill-opacity="0.25"/>
+      <rect x="510" y="47" width="13" height="13" class="f-w" fill-opacity="0.03"/>
+      <rect x="525" y="47" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="540" y="47" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="555" y="47" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="405" y="62" width="13" height="13" class="f-w" fill-opacity="0.09"/>
+      <rect x="420" y="62" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="435" y="62" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="450" y="62" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="465" y="62" width="13" height="13" class="f-w" fill-opacity="0.25"/>
+      <rect x="510" y="62" width="13" height="13" class="f-w" fill-opacity="0.27"/>
+      <rect x="525" y="62" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="540" y="62" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="555" y="62" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="570" y="62" width="13" height="13" class="f-w" fill-opacity="0.02"/>
+      <rect x="405" y="77" width="13" height="13" class="f-w" fill-opacity="0.09"/>
+      <rect x="420" y="77" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="435" y="77" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="450" y="77" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="465" y="77" width="13" height="13" class="f-w" fill-opacity="0.25"/>
+      <rect x="510" y="77" width="13" height="13" class="f-w" fill-opacity="0.27"/>
+      <rect x="525" y="77" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="540" y="77" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="555" y="77" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="570" y="77" width="13" height="13" class="f-w" fill-opacity="0.02"/>
+      <rect x="405" y="92" width="13" height="13" class="f-w" fill-opacity="0.09"/>
+      <rect x="420" y="92" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="435" y="92" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="450" y="92" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="465" y="92" width="13" height="13" class="f-w" fill-opacity="0.15"/>
+      <rect x="510" y="92" width="13" height="13" class="f-w" fill-opacity="0.27"/>
+      <rect x="525" y="92" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="540" y="92" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="555" y="92" width="13" height="13" class="f-w" fill-opacity="0.63"/>
+      <rect x="570" y="92" width="13" height="13" class="f-w" fill-opacity="0.02"/>
+      <rect x="405" y="107" width="13" height="13" class="f-w" fill-opacity="0.06"/>
+      <rect x="420" y="107" width="13" height="13" class="f-w" fill-opacity="0.60"/>
+      <rect x="435" y="107" width="13" height="13" class="f-w" fill-opacity="0.60"/>
+      <rect x="450" y="107" width="13" height="13" class="f-w" fill-opacity="0.60"/>
+      <rect x="465" y="107" width="13" height="13" class="f-w" fill-opacity="0.11"/>
+      <rect x="510" y="107" width="13" height="13" class="f-w" fill-opacity="0.24"/>
+      <rect x="525" y="107" width="13" height="13" class="f-w" fill-opacity="0.53"/>
+      <rect x="540" y="107" width="13" height="13" class="f-w" fill-opacity="0.53"/>
+      <rect x="555" y="107" width="13" height="13" class="f-w" fill-opacity="0.53"/>
+      <rect x="570" y="107" width="13" height="13" class="f-w" fill-opacity="0.02"/>
+      <rect x="405" y="122" width="13" height="13" class="f-w" fill-opacity="0.02"/>
+      <rect x="420" y="122" width="13" height="13" class="f-w" fill-opacity="0.36"/>
+      <rect x="435" y="122" width="13" height="13" class="f-w" fill-opacity="0.36"/>
+      <rect x="450" y="122" width="13" height="13" class="f-w" fill-opacity="0.36"/>
+      <rect x="465" y="122" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="510" y="122" width="13" height="13" class="f-w" fill-opacity="0.19"/>
+      <rect x="525" y="122" width="13" height="13" class="f-w" fill-opacity="0.42"/>
+      <rect x="540" y="122" width="13" height="13" class="f-w" fill-opacity="0.42"/>
+      <rect x="555" y="122" width="13" height="13" class="f-w" fill-opacity="0.42"/>
+      <rect x="570" y="122" width="13" height="13" class="f-w" fill-opacity="0.01"/>
+      <rect x="510" y="137" width="13" height="13" class="f-w" fill-opacity="0.19"/>
+      <rect x="525" y="137" width="13" height="13" class="f-w" fill-opacity="0.42"/>
+      <rect x="540" y="137" width="13" height="13" class="f-w" fill-opacity="0.42"/>
+      <rect x="555" y="137" width="13" height="13" class="f-w" fill-opacity="0.42"/>
+      <rect x="570" y="137" width="13" height="13" class="f-w" fill-opacity="0.01"/>
+      <rect x="510" y="152" width="13" height="13" class="f-w" fill-opacity="0.03"/>
+      <rect x="525" y="152" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="540" y="152" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="555" y="152" width="13" height="13" class="f-w" fill-opacity="0.04"/>
+      <rect x="444" y="71" width="105" height="70" class="s-w nf" stroke-width="1" opacity=".4"/>
+      <text x="404" y="188" font-size="14">(c) blend weight</text>
+      <text x="12" y="207" font-size="13" class="t-m">ringed: its light changed</text>
+      <text x="208" y="207" font-size="13" class="t-m">filtered, per stratum</text>
+      <text x="404" y="207" font-size="13" class="t-m">largest over 3 × 3 strata</text>
+      <text x="12" y="28" font-size="14" class="t-m">the shadow, last frame (dashed) and now</text>
+      <text x="404" y="28" font-size="13" class="t-m">dark: 0.1 · bright: 1</text>
+      <path d="M636 58V196H751" class="ax" stroke-width="1.2"/>
+      <path d="M636 183H745" class="grid" stroke-width="1"/>
+      <text x="628" y="188" font-size="14" class="t-m" text-anchor="end">0.1</text>
+      <path d="M636 131H745" class="grid" stroke-width="1"/>
+      <text x="628" y="136" font-size="14" class="t-m" text-anchor="end">0.5</text>
+      <path d="M636 66H745" class="grid" stroke-width="1"/>
+      <text x="628" y="71" font-size="14" class="t-m" text-anchor="end">1</text>
+      <path d="M636 196v6" class="ax" stroke-width="1"/>
+      <text x="636" y="218" font-size="14" class="t-m" text-anchor="middle">0</text>
+      <path d="M690.5 196v6" class="ax" stroke-width="1"/>
+      <text x="690.5" y="218" font-size="14" class="t-m" text-anchor="middle">0.5</text>
+      <path d="M745 196v6" class="ax" stroke-width="1"/>
+      <text x="745" y="218" font-size="14" class="t-m" text-anchor="middle">1</text>
+      <path d="M636 170H745" class="s-m" stroke-width="1.3" stroke-dasharray="5 4"/>
+      <text x="745" y="185" font-size="12.5" class="t-m" text-anchor="end">SVGF: 0.2</text>
+      <path d="M636 183L745 66" class="s-w" stroke-width="2.6"/>
+      <circle cx="636" cy="183" r="4.5" class="f-w"/>
+      <text x="745" y="238" font-size="14" class="t-m" text-anchor="end">relative change <tspan class="m t-y">λ</tspan></text>
+      <text x="600" y="40" font-size="14" class="t-m">blend weight <tspan class="m">α</tspan><tspan font-size="11" dy="4" class="m">i</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 13.9</span> A-SVGF's gradient on a shadow that moved one stratum to the right.
+    One sample a 3 × 3 stratum is shaded again with last frame's random numbers (a); the differences, filtered and
+    divided by the light, give the relative change \(\lambda\) (b); the blend weight of (13.24), the largest over
+    neighbouring strata, drops the history along the edges the shadow swept and keeps it everywhere else (c), even
+    where a stratum's one sample missed the change.</figcaption>
+  </figure>
+
+  <p>Figure 13.10 sets the three defences side by side on one pixel. As the noise grows from anti-aliasing's toward
+  one ray's, the variance box widens with it and lets ever more of the stale history through. The gradient, zero
+  whenever nothing changes, measures how much the light changed rather than how unlikely the history looks, so its
+  answer hardly depends on the noise.</p>
+
+  <figure class="wide" id="fig-13-10">
+    <div class="plate">
+      <svg id="defence-fig" viewBox="0 0 760 420" role="img" aria-label="One pixel over 120 frames. Its light drops from 0.8 to 0.1 at frame 40 and returns at frame 85. Three estimates follow it: a plain moving average, which trails each change; the same with variance clipping, which follows at low noise and trails at high noise; and the same with the blend weight set by a temporal gradient, which follows at any noise. A strip below shows the relative change the gradient measured, zero except at the two changes."></svg>
+      <div class="controls">
+        <label>Noise of one sample <input type="range" id="def-noise" min="0.02" max="1" step="0.01" value="0.7"><output id="def-noise-out" for="def-noise"></output></label>
+        <button type="button" id="def-reseed">New noise</button>
+      </div>
+      <p class="readout" id="def-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 13.10</span> With the noise of anti-aliasing the variance box rejects the stale
+    history at once. As the noise grows toward one ray's, the box grows with it, and the clipped average keeps more
+    and more of the old light, toward the plain average's trail. The temporal gradient drops most of the history in
+    the frame the light changes at any noise, and keeps the plain average's long history everywhere else. (The toy's gradient is averaged over nine
+    strata, and its two shadings correlate by 0.75 where the light changed; the readout averages many draws of the
+    noise, since one restarted sample is itself noisy.)</figcaption>
+  </figure>
+
+  <h3>Shadows that let go at once</h3>
+  <p>In OHAO the temporal gradient guards the ray-traced shadows of the lamps (<a href="10-many-lights.html">chapter
+  10</a>), the signal where lag shows most: a moving box drags a trail of old shadow behind it. For a shadow, the
+  same random numbers can be made literal. Each frame a sparse, changing set of pixels keeps the shadow rays it
+  traced and the visibility they found, and the next frame traces those same rays again against the scene as it is
+  now. The difference is a change in visibility alone, zero wherever nothing moved, however noisy the shadow itself
+  is. As a share of the pixel's light, and taken as the largest over a small neighbourhood, it caps the length of the
+  pixel's history: a negligible change keeps all of it, a large one keeps none.</p>
+  <p>Because the test re-traces rays rather than comparing noisy values, a still scene, or a camera moving through a
+  still scene, measures no change and keeps all of its history, while a moved occluder or lamp drops the old light
+  in the frame it moves. In a test with a box moving at 1.5 m/s, the trail of shadow it left behind after stopping
+  went from 28 frames to none, and the part of the frame in its trail while it moved fell from 4.9% to 1.2%. After
+  accumulation, an à-trous filter smooths each light's shadow only where its penumbra is at least as wide as the
+  filter's step, so a contact shadow keeps its edge.</p>
+
+  <h2 id="reuse"><span class="sn">13.7</span>Two ways to reuse the past</h2>
+  <p>Everything so far reuses results: last frame's filtered colour, blended into this frame's. Resampling reuses
+  samples instead. ReSTIR (<a href="10-many-lights.html#restir">chapter 10</a>) carries a reservoir from frame to
+  frame, one chosen light sample and the count \(M\) of candidates it stands for, and merges it with this frame's
+  candidates by their weights. The cap on \(M\) plays exactly the part of \(1/\alpha\). Capped at twenty times a
+  frame's own candidates (<a class="cite" href="#r-bitterli20">Bitterli et al. 2020</a>), the old reservoir carries
+  about 20/21 of the weight in each merge where the two targets agree, so a sample survives about as long as a frame survives in an exponential
+  average with \(\alpha \approx 1/21\): the same trade of steadiness against lag, and the same need for a smaller cap
+  where the scene changes. What differs is what crosses frames. A reused sample is a choice, not a colour: its
+  contribution is evaluated again, with a fresh shadow ray, against the scene as it is now, so what goes stale is
+  only how good a choice it was. The same idea extends to the sub-pixel positions of anti-aliasing and the lens
+  positions of depth of field (<a class="cite" href="#r-zhang24">Zhang et al. 2024</a>).</p>
+  <p>Learned reconstruction is (13.18) with the weights written by a network. A kernel-predicting denoiser outputs,
+  for each pixel, the weights \(w(p,q)\) of its neighbourhood and applies them to the noisy input
+  (<a class="cite" href="#r-bako17">Bako et al. 2017</a>), over frames as well as space in
+  <a class="cite" href="#r-vogels18">Vogels et al. (2018)</a>; a recurrent network carries a hidden state of its own
+  in place of \(\qb{\hat c}\) (<a class="cite" href="#r-chaitanya17">Chaitanya et al. 2017</a>). It sees what a
+  hand-written filter sees, the noisy colour, the G-buffer and the reprojected history, and learns from examples the
+  weights that edge-stopping functions guess at. Joint networks denoise and upsample in one pass, and can be made
+  temporally stable in real time (<a class="cite" href="#r-thomas22">Thomas et al. 2022</a>). Time can also be reused
+  forward: frame generation synthesises whole frames between rendered ones from the same motion vectors and
+  history.</p>
+
+  <h2 id="choice"><span class="sn">13.8</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> Temporal accumulation is in nearly every real-time renderer, and by 2026 it comes
+  in three tiers (<a class="cite" href="#r-yang20">Yang, Liu and Salvi 2020</a> survey the first). The first,
+  hand-written temporal anti-aliasing and upsampling, is neighbourhood clipping (<a class="cite" href="#r-karis14">Karis
+  2014</a>; <a class="cite" href="#r-salvi16">Salvi 2016</a>) and its upsampling descendants, such as Unreal Engine's
+  Temporal Super Resolution (<a class="cite" href="#r-epic-tsr">Epic Games</a>) and AMD's FSR 2
+  (<a class="cite" href="#r-fsr2">AMD 2022</a>): the portable baseline. The second, learned upscalers, is now each GPU
+  vendor's flagship: NVIDIA's DLSS Super Resolution, on a second-generation transformer model since DLSS 4.5
+  (<a class="cite" href="#r-dlss">NVIDIA</a>); AMD's FSR Upscaling, a network since FSR 4
+  (<a class="cite" href="#r-fsr-sdk">AMD</a>); Intel's XeSS (<a class="cite" href="#r-xess">Intel</a>). Their research
+  form is neural supersampling (<a class="cite" href="#r-xiao20">Xiao et al. 2020</a>). The third takes on ray-traced
+  noise as well: DLSS Ray Reconstruction replaces hand-written denoisers with a network, AMD's FSR Ray Regeneration is
+  a learned denoiser that runs beside its upscaler, and joint denoising and supersampling has been shown temporally
+  stable in real time (<a class="cite" href="#r-thomas22">Thomas et al. 2022</a>). The hand-written denoisers remain
+  the vendor-neutral path, and SVGF (<a class="cite" href="#r-schied17">Schied et al. 2017</a>) and its adaptive
+  successor A-SVGF (<a class="cite" href="#r-schied18">Schied et al. 2018</a>) shaped NVIDIA's: ReLAX (<a class="cite" href="#r-kozlowski21">Kozlowski and Cheblokov 2021</a>) is "an
+  advanced version" of SVGF whose main feature is clamping to a fast history, and its companion ReBLUR is a recurrent
+  blur instead, a cross-bilateral filter applied again each frame to its own output
+  (<a class="cite" href="#r-zhdan21">Zhdan 2021</a>); both take a history confidence computed as A-SVGF computes its
+  gradient, and a third, SIGMA, denoises one light's shadow (<a class="cite" href="#r-nrd">NVIDIA NRD</a>). Frame generation, from all three
+  vendors, reuses time forward.</p>
+  <p><em>OHAO's position</em>, in one sentence: hand-written temporal filters, one for each signal, each held to the
+  path tracer, and a learned reconstructor only where the signal is the path tracer's one or two samples a
+  pixel.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Signal</th><th>What breaks a generic filter</th><th>What OHAO uses</th><th>Held to</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Rasterised colour</td><td>Jitter left in the motion vectors blurs a still image (<a href="#taa">section 13.3</a>); lag trades
+        against noise (<a href="#ema">section 13.1</a>)</td><td>One resolve that is anti-aliasing and upsampler: Halton jitter taken out of the
+        motion vectors, variance clipping, the mip bias</td><td>The full-resolution and supersampled frames, in
+        decibels (<a href="#upsampling">section 13.4</a>)</td></tr>
+        <tr><td>Lamps' shadows</td><td>At one ray a pixel the variance box is as wide as the noise and lets a moved shadow through (<a href="#gradient">section 13.6</a>)</td><td>The
+        re-traced temporal gradient; a filter that respects each penumbra</td><td>The trail behind a moving box
+        (<a href="#gradient">section 13.6</a>)</td></tr>
+        <tr><td>ReSTIR direct light</td><td>Resampled weights must not blur across surfaces; an asymmetric luminance
+        stop darkens (<a href="#svgf">section 13.5</a>)</td><td>SVGF's filter with a symmetric luminance stop, the history fix and Catmull–Rom
+        reprojection</td><td>The path tracer</td></tr>
+        <tr><td>Indirect light</td><td>Heavy tails that a luminance stop or a clamp would cut (chapter 11)</td><td>The
+        denoiser of chapter 11</td><td>The path tracer</td></tr>
+        <tr><td>The path tracer, in real time</td><td>One or two samples a pixel</td><td>DLSS Ray Reconstruction, on
+        NVIDIA GPUs that support it</td><td>—</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>What it takes.</em> Ideas, not libraries: the re-traced gradient from A-SVGF and, before it, temporal
+  gradient-domain path tracing (<a class="cite" href="#r-manzi16">Manzi et al. 2016</a>); a shadow filter limited by
+  the penumbra, as in the shadow denoiser of <a class="cite" href="#r-liu19">Liu et al. (2019)</a>, whose footprint
+  follows each penumbra from the light's size and the shadow rays' hit distances, and NVIDIA's SIGMA, which is given
+  each shadow ray's distance to its occluder; the history fix from ReBLUR.</p>
+  <p><em>What it leaves out.</em> A vendor upscaler for the rasterised frame, such as FSR or XeSS, and NVIDIA's
+  denoisers as libraries.</p>
+  <p><em>Why.</em> Each of OHAO's signals breaks a generic filter in its own way, as the table shows: shadows must
+  drop their history the frame an occluder moves, indirect light has heavy tails that a luminance stop or a clamp
+  would cut, and resampled direct light carries weights that must not be blurred across surfaces. Each filter is
+  judged against the path tracer, and a filter written for one signal can be held to that reference where a general
+  one would trade the signals against each other. And a resolve that is also the upsampler means one history, one
+  jitter and one set of motion vectors for the whole frame.</p>
+  <p>The strongest objection is the frontier itself: a single learned reconstructor now denoises and upsamples every
+  signal at once, so why write a filter for each? Because a joint filter sees the signals only after they have been
+  summed into one colour, and what it gives one it may take from another. A filter written for one signal sees that
+  signal alone, can be checked against the path tracer signal by signal, and can be handed information that no frame
+  buffer carries. The re-traced gradient is that
+  information for shadows: free of sampling noise, it says where visibility changed, so shadows keep a long history
+  where nothing moved and still let go in the frame an occluder moves. It is exact only for the rays it re-traces,
+  and sparse, which is why it is widened over a neighbourhood before it is used. Where the objection is right, the
+  engine concedes it: at one or two path-traced samples a pixel a learned reconstructor is the strongest
+  reconstruction available, so the path tracer's real-time mode uses one, DLSS Ray Reconstruction, on NVIDIA GPUs
+  that support it.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-fsr2">AMD. 2022. FidelityFX Super Resolution 2 and its documentation. <a href="https://github.com/GPUOpen-Effects/FidelityFX-FSR2">github.com/GPUOpen-Effects/FidelityFX-FSR2</a>.</li>
+      <li id="r-fsr-sdk">AMD. The AMD FSR SDK: FSR Upscaling, Frame Generation and Ray Regeneration. <a href="https://gpuopen.com/amd-fsr-sdk/">gpuopen.com</a>.</li>
+      <li id="r-bako17">Steve Bako, Thijs Vogels, Brian McWilliams, Mark Meyer, Jan Novák, Alex Harvill, Pradeep Sen, Tony DeRose and Fabrice Rousselle. 2017. Kernel-predicting convolutional networks for denoising Monte Carlo renderings. <i>ACM Transactions on Graphics</i> 36(4) (SIGGRAPH 2017). <a href="https://doi.org/10.1145/3072959.3073708">doi:10.1145/3072959.3073708</a>.</li>
+      <li id="r-bitterli20">Benedikt Bitterli, Chris Wyman, Matt Pharr, Peter Shirley, Aaron Lefohn and Wojciech Jarosz. 2020. Spatiotemporal reservoir resampling for real-time ray tracing with dynamic direct lighting. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020). <a href="https://doi.org/10.1145/3386569.3392481">doi:10.1145/3386569.3392481</a>.</li>
+      <li id="r-chaitanya17">Chakravarty R. Alla Chaitanya, Anton S. Kaplanyan, Christoph Schied, Marco Salvi, Aaron Lefohn, Derek Nowrouzezahrai and Timo Aila. 2017. Interactive reconstruction of Monte Carlo image sequences using a recurrent denoising autoencoder. <i>ACM Transactions on Graphics</i> 36(4) (SIGGRAPH 2017). <a href="https://doi.org/10.1145/3072959.3073601">doi:10.1145/3072959.3073601</a>.</li>
+      <li id="r-dammertz10">Holger Dammertz, Daniel Sewtz, Johannes Hanika and Hendrik P. A. Lensch. 2010. Edge-avoiding À-Trous wavelet transform for fast global illumination filtering. <i>Proceedings of High Performance Graphics 2010</i>. <a href="https://doi.org/10.2312/EGGH/HPG10/067-075">doi:10.2312/EGGH/HPG10/067-075</a>.</li>
+      <li id="r-donnelly24">William Donnelly, Alan Wolfe, Judith Bütepage and Jon Valdés. 2024. FAST: filter-adapted spatio-temporal sampling for real-time rendering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1). <a href="https://doi.org/10.1145/3651283">doi:10.1145/3651283</a>.</li>
+      <li id="r-epic-tsr">Epic Games. Temporal Super Resolution in Unreal Engine. <i>Unreal Engine documentation.</i> <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine">dev.epicgames.com</a>.</li>
+      <li id="r-ikkala24">Julius Ikkala, Tuomas Lauttia, Pekka Jääskeläinen and Markku Mäkitalo. 2024. k-DOP clipping: robust ghosting mitigation in temporal antialiasing. <i>SIGGRAPH Asia 2024 Technical Communications</i>. <a href="https://doi.org/10.1145/3681758.3697996">doi:10.1145/3681758.3697996</a>.</li>
+      <li id="r-xess">Intel. XeSS: Xe Super Sampling, its SDK and documentation. <a href="https://github.com/intel/xess">github.com/intel/xess</a>.</li>
+      <li id="r-kalman60">Rudolf E. Kalman. 1960. A new approach to linear filtering and prediction problems. <i>Journal of Basic Engineering</i> 82(1), 35–45. <a href="https://doi.org/10.1115/1.3662552">doi:10.1115/1.3662552</a>.</li>
+      <li id="r-karis13">Brian Karis. 2013. Tone mapping. <i>Graphic Rants</i> (blog). <a href="http://graphicrants.blogspot.com/2013/12/tone-mapping.html">graphicrants.blogspot.com</a>.</li>
+      <li id="r-karis14">Brian Karis. 2014. High-quality temporal supersampling. <i>SIGGRAPH 2014 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2014/">Course page</a>.</li>
+      <li id="r-kozlowski21">Pawel Kozlowski and Tim Cheblokov. 2021. ReLAX: a denoiser tailored to work with the ReSTIR algorithm. <i>GPU Technology Conference (GTC) 2021.</i></li>
+      <li id="r-liu19">Edward Liu, Ignacio Llamas, Juan Cañada and Patrick Kelly. 2019. Cinematic rendering in UE4 with real-time ray tracing and denoising. In <i>Ray Tracing Gems</i>, Apress, 289–319. <a href="https://doi.org/10.1007/978-1-4842-4427-2_19">doi:10.1007/978-1-4842-4427-2_19</a>.</li>
+      <li id="r-lottes11">Timothy Lottes. 2011. TSSAA: temporal super-sampling AA. Blog post. <a href="http://timothylottes.blogspot.com/2011/04/tssaa-temporal-super-sampling-aa.html">timothylottes.blogspot.com</a>.</li>
+      <li id="r-malan12">Hugh Malan. 2012. Real-time global illumination and reflections in Dust 514. <i>SIGGRAPH 2012 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2012/">Course page</a>.</li>
+      <li id="r-manzi16">Marco Manzi, Markus Kettunen, Frédo Durand, Matthias Zwicker and Jaakko Lehtinen. 2016. Temporal gradient-domain path tracing. <i>ACM Transactions on Graphics</i> 35(6) (SIGGRAPH Asia 2016). <a href="https://doi.org/10.1145/2980179.2980256">doi:10.1145/2980179.2980256</a>.</li>
+      <li id="r-milanfar13">Peyman Milanfar. 2013. Symmetrizing smoothing filters. <i>SIAM Journal on Imaging Sciences</i> 6(1), 263–284. <a href="https://doi.org/10.1137/120875843">doi:10.1137/120875843</a>.</li>
+      <li id="r-muth60">John F. Muth. 1960. Optimal properties of exponentially weighted forecasts. <i>Journal of the American Statistical Association</i> 55(290), 299–306. <a href="https://doi.org/10.1080/01621459.1960.10482064">doi:10.1080/01621459.1960.10482064</a>.</li>
+      <li id="r-nehab07">Diego Nehab, Pedro V. Sander, Jason Lawrence, Natalya Tatarchuk and John R. Isidoro. 2007. Accelerating real-time shading with reverse reprojection caching. <i>Graphics Hardware 2007</i>. <a href="https://doi.org/10.2312/EGGH/EGGH07/025-036">doi:10.2312/EGGH/EGGH07/025-036</a>.</li>
+      <li id="r-dlss">NVIDIA. DLSS: Super Resolution, Ray Reconstruction and Multi Frame Generation. <a href="https://www.nvidia.com/en-us/geforce/technologies/dlss/">nvidia.com</a>.</li>
+      <li id="r-nrd">NVIDIA. NVIDIA Real-time Denoisers (NRD): ReBLUR, ReLAX and SIGMA, and their documentation. <a href="https://github.com/NVIDIA-RTX/NRD">github.com/NVIDIA-RTX/NRD</a>.</li>
+      <li id="r-pedersen16">Lasse Jon Fuglsang Pedersen. 2016. Temporal reprojection anti-aliasing in INSIDE. <i>Game Developers Conference 2016</i>. <a href="https://github.com/playdeadgames/temporal">Slides and source release</a>.</li>
+      <li id="r-salvi16">Marco Salvi. 2016. An excursion in temporal supersampling. <i>Game Developers Conference 2016</i>. <a href="https://developer.download.nvidia.com/gameworks/events/GDC2016/msalvi_temporal_supersampling.pdf">Slides with notes</a>.</li>
+      <li id="r-schied17">Christoph Schied, Anton Kaplanyan, Chris Wyman, Anjul Patney, Chakravarty R. Alla Chaitanya, John Burgess, Shiqiu Liu, Carsten Dachsbacher, Aaron Lefohn and Marco Salvi. 2017. Spatiotemporal variance-guided filtering: real-time reconstruction for path-traced global illumination. <i>Proceedings of High Performance Graphics 2017</i>. <a href="https://doi.org/10.1145/3105762.3105770">doi:10.1145/3105762.3105770</a>.</li>
+      <li id="r-schied18">Christoph Schied, Christoph Peters and Carsten Dachsbacher. 2018. Gradient estimation for real-time adaptive temporal filtering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 1(2), Article 24 (HPG 2018). <a href="https://doi.org/10.1145/3233301">doi:10.1145/3233301</a>.</li>
+      <li id="r-thomas22">Manu Mathew Thomas, Gabor Liktor, Christoph Peters, Sungye Kim, Karthik Vaidyanathan and Angus G. Forbes. 2022. Temporally stable real-time joint neural denoising and supersampling. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 5(3) (HPG 2022). <a href="https://doi.org/10.1145/3543870">doi:10.1145/3543870</a>.</li>
+      <li id="r-vogels18">Thijs Vogels, Fabrice Rousselle, Brian McWilliams, Gerhard Röthlin, Alex Harvill, David Adler, Mark Meyer and Jan Novák. 2018. Denoising with kernel prediction and asymmetric loss functions. <i>ACM Transactions on Graphics</i> 37(4) (SIGGRAPH 2018). <a href="https://doi.org/10.1145/3197517.3201388">doi:10.1145/3197517.3201388</a>.</li>
+      <li id="r-wolfe22">Alan Wolfe, Nathan Morrical, Tomas Akenine-Möller and Ravi Ramamoorthi. 2022. Spatiotemporal blue noise masks. <i>Eurographics Symposium on Rendering 2022</i>, 117–126. <a href="https://doi.org/10.2312/sr.20221161">doi:10.2312/sr.20221161</a>.</li>
+      <li id="r-xiao20">Lei Xiao, Salah Nouri, Matt Chapman, Alexander Fix, Douglas Lanman and Anton Kaplanyan. 2020. Neural supersampling for real-time rendering. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020). <a href="https://doi.org/10.1145/3386569.3392376">doi:10.1145/3386569.3392376</a>.</li>
+      <li id="r-yang09">Lei Yang, Diego Nehab, Pedro V. Sander, Pitchaya Sitthi-amorn, Jason Lawrence and Hugues Hoppe. 2009. Amortized supersampling. <i>ACM Transactions on Graphics</i> 28(5), Article 135 (SIGGRAPH Asia 2009). <a href="https://doi.org/10.1145/1618452.1618481">doi:10.1145/1618452.1618481</a>.</li>
+      <li id="r-yang20">Lei Yang, Shiqiu Liu and Marco Salvi. 2020. A survey of temporal antialiasing techniques. <i>Computer Graphics Forum</i> 39(2), 607–621 (Eurographics 2020). <a href="https://doi.org/10.1111/cgf.14018">doi:10.1111/cgf.14018</a>.</li>
+      <li id="r-zeng21">Zheng Zeng, Shiqiu Liu, Jinglei Yang, Lu Wang and Ling-Qi Yan. 2021. Temporally reliable motion vectors for real-time ray tracing. <i>Computer Graphics Forum</i> 40(2), 79–90 (Eurographics 2021). <a href="https://doi.org/10.1111/cgf.142616">doi:10.1111/cgf.142616</a>.</li>
+      <li id="r-zhang24">Song Zhang, Daqi Lin, Markus Kettunen, Cem Yuksel and Chris Wyman. 2024. Area ReSTIR: resampling for real-time defocus and antialiasing. <i>ACM Transactions on Graphics</i> 43(4) (SIGGRAPH 2024). <a href="https://doi.org/10.1145/3658210">doi:10.1145/3658210</a>.</li>
+      <li id="r-zhdan21">Dmitry Zhdan. 2021. ReBLUR: a hierarchical recurrent denoiser. In <i>Ray Tracing Gems II</i>, Apress, 823–844. <a href="https://doi.org/10.1007/978-1-4842-7185-8_49">doi:10.1007/978-1-4842-7185-8_49</a>.</li>
+      <li id="r-zimmer15">Henning Zimmer, Fabrice Rousselle, Wenzel Jakob, Oliver Wang, David Adler, Wojciech Jarosz, Olga Sorkine-Hornung and Alexander Sorkine-Hornung. 2015. Path-space motion estimation and decomposition for robust animation filtering. <i>Computer Graphics Forum</i> 34(4), 131–142 (EGSR 2015). <a href="https://doi.org/10.1111/cgf.12685">doi:10.1111/cgf.12685</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="12-baked-light.html"><span>Chapter 12</span>Baked light</a>
+    <a class="next" href="14-display.html"><span>Chapter 14</span>Exposure and the display</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

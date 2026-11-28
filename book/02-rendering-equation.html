@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>The rendering equation | Drawing Light</title>
+<meta name="description" content="The BSDF, the rendering equation and its operators, what a pixel measures, Monte Carlo integration and its error bars, importance sampling, random walks and Russian roulette, Owen-scrambled Sobol points, and why OHAO's path tracer is the referee of its real-time frame.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch02.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 2</p>
+    <h1>The rendering equation</h1>
+    <p class="lede"><a href="01-light.html">Chapter 1</a> measured light. This chapter balances it. The light leaving a point is what the point
+    emits, plus what it reflects of everything arriving, and what arrives is what other points leave. That balance
+    is a single equation, and nearly everything a renderer does is a way to estimate it: exactly and slowly, or
+    approximately and sixty times a second. The second half of the chapter is about the exact kind, Monte Carlo,
+    and about why a renderer of the fast kind should keep one of the exact kind beside it, as its referee.</p>
+  </header>
+
+  <h2 id="bsdf"><span class="sn">2.1</span>How a surface scatters: the BSDF</h2>
+  <p>Light arriving at a point \(\x\) from a direction \(\wi\) is partly absorbed and partly scattered into
+  other directions. The <em id="def-bidirectional-scattering-distribution-function">bidirectional scattering distribution function</em> says how much goes where
+  (figure 2.1). It is
+  the ratio of the radiance scattered toward \(\wo\) to the irradiance that caused it (<a class="cite" href="#r-nicodemus77">Nicodemus et al. 1977</a>):</p>
+  $$\qp{f}(\x,\wi,\wo) = \frac{\dd\qb{L_o}(\x,\wo)}{\qb{L_i}(\x,\wi)\,\qo{\cos\theta_i}\,\dd\omega_i}
+    \qquad[\mathrm{sr^{-1}}]. \tag{2.1}$$
+  <p>Both directions point away from \(\x\): \(\wi\) toward where the light comes from, \(\wo\) toward where it
+  goes, each at its angle \(\theta\) to the normal. Restricted to the hemisphere above the surface the function is
+  the BRDF; over the whole sphere, with transmission, the BSDF. Three properties make one physically plausible.</p>
+  <ul>
+    <li><em>Positivity:</em> \(f \ge 0\).</li>
+    <li><em id="def-reciprocity">Reciprocity:</em> for reflection, \(f(\x,\wi,\wo) = f(\x,\wo,\wi)\), the Helmholtz reciprocity of
+    optics. Across a refracting interface it holds after a factor of the refractive indices \(\eta_i\) and
+    \(\eta_o\) of the media that contain \(\omega_i\) and \(\omega_o\) (<a class="cite" href="#r-veach97">Veach 1997</a>, ch.&nbsp;6):
+    $$\frac{\qp{f}(\x,\wi,\wo)}{\eta_o^2} = \frac{\qp{f}(\x,\wo,\wi)}{\eta_i^2}. \tag{2.2}$$</li>
+    <li><em>Energy conservation:</em> no direction of arrival scatters more than it receives,
+    \(\int f(\x,\wi,\wo)\,|\cos\theta_o|\,\dd\omega_o \le 1\). For a reciprocal BRDF this is the same bound on the
+    <em id="def-directional-albedo">directional albedo</em> seen from \(\wo\),
+    $$\qt{E}(\wo) = \int_{H^2} \qp{f}(\x,\wi,\wo)\,\qo{\cos\theta_i}\,\dd\omega_i \;\le\; 1. \tag{2.3}$$</li>
+  </ul>
+  <p>The Lambertian surface of <a href="01-light.html">chapter 1</a> has \(f = \rho/\pi\), and (2.3) gives back \(E = \rho\), its albedo.
+  A perfect mirror has all of its BSDF on one direction, a Dirac delta; every real surface lies between the two,
+  and chapters <a href="03-microfacets.html">3</a> to <a href="07-subsurface.html">7</a> build the BSDF OHAO uses. <a href="01-light.html">Chapter 1</a> also wrote irradiance as \(E\); in this chapter, as
+  in chapters <a href="04-fresnel-and-energy.html">4</a> to <a href="06-layers.html">6</a>, \(E\) is always the albedo (2.3), and irradiance is named in words.</p>
+
+  <figure class="wide" id="fig-2-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 320" role="img" aria-label="A point x on a surface with its normal. Light arrives from direction omega i at angle theta i; the eye is in direction omega o at angle theta o. Both directions point away from x. A pink lobe around x, long near the mirror direction of omega i, shows how much the surface scatters toward each outgoing direction.">
+        <defs>
+          <marker id="a21w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a21y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="a21g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <radialGradient id="g21"><stop offset="0" stop-color="#f2cd5c" stop-opacity=".5"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <path d="M364.0 270.0L364.2 267.5L364.8 265.1L365.7 262.7L367.1 260.6L368.7 258.7L370.6 257.1L372.7 255.7L375.1 254.8L377.5 254.2L380.0 254.0L382.5 254.0L384.9 253.0L387.1 250.5L388.8 248.2L391.2 244.8L392.7 242.7L394.5 240.2L396.6 237.4L399.0 234.3L401.7 230.8L404.9 227.0L408.4 222.8L412.3 218.3L416.7 213.5L421.4 208.6L426.6 203.4L432.2 198.2L438.0 193.0L444.2 187.8L450.6 182.9L457.1 178.2L463.6 173.8L470.1 170.0L476.4 166.6L482.4 163.9L488.1 161.9L493.3 160.6L497.9 160.1L501.7 160.4L504.9 161.5L507.2 163.3L508.6 165.9L509.1 169.1L508.7 173.0L507.4 177.4L505.2 182.3L502.3 187.5L498.5 193.0L494.2 198.7L489.2 204.4L483.8 210.1L478.1 215.6L472.1 221.0L465.9 226.2L459.8 231.1L453.7 235.7L447.7 239.9L442.0 243.7L436.5 247.2L431.4 250.3L426.7 253.0L422.4 255.4L418.5 257.5L414.9 259.3L411.8 260.9L409.1 262.2L406.8 263.3L403.0 265.1L400.4 266.4L398.1 267.8L396.4 269.7Z" class="f-p s-p" fill-opacity=".16" stroke-width="1.8"/>
+        <path d="M60 270H700" class="surf" stroke-width="1.6"/>
+        <circle cx="380" cy="270" r="4.5" class="f-w"/>
+        <text x="380" y="298" font-size="19" font-weight="bold" text-anchor="middle">x</text>
+        <path d="M380 270V92" class="s-w" stroke-width="1.8" marker-end="url(#a21w)"/>
+        <text x="390" y="100" font-size="19" font-weight="bold">n</text>
+        <circle cx="226" cy="141" r="30" fill="url(#g21)"/>
+        <circle cx="226" cy="141" r="11" class="f-y"/>
+        <path d="M380 270L254 164.2" class="s-y" stroke-width="2.2" marker-end="url(#a21y)"/>
+        <text x="270" y="210" class="m t-y" font-size="21">ω<tspan font-size="14" dy="5">i</tspan></text>
+        <path d="M380 270L475 134.3" class="s-g" stroke-width="2.2" marker-end="url(#a21g)"/>
+        <g transform="translate(491 111)" class="s-g nf" stroke-width="2"><path d="M-15 0Q0 -11 15 0Q0 11 -15 0Z"/><circle r="4.5" class="f-g"/></g>
+        <text x="440" y="132" class="m t-g" font-size="21">ω<tspan font-size="14" dy="5">o</tspan></text>
+        <path d="M380 215A55 55 0 0 0 337.9 234.6" class="s-o nf" stroke-width="2"/>
+        <text x="341" y="212" class="m t-o" font-size="18">θ<tspan font-size="12" dy="4">i</tspan></text>
+        <path d="M380 200A70 70 0 0 1 420.2 212.7" class="s-o nf" stroke-width="2"/>
+        <text x="388" y="190" class="m t-o" font-size="18">θ<tspan font-size="12" dy="4">o</tspan></text>
+        <text x="522" y="186" class="t-p" font-size="19"><tspan class="m">f</tspan>(<tspan class="m">ω</tspan><tspan font-size="13" dy="4">i</tspan><tspan dy="-4">, </tspan><tspan class="m">ω</tspan><tspan font-size="13" dy="4">o</tspan><tspan dy="-4">)</tspan></text>
+        <text x="522" y="210" class="t-m" font-size="15">as <tspan class="m">ω</tspan><tspan font-size="11" dy="4">o</tspan><tspan dy="-4"> sweeps the hemisphere</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 2.1</span> For light arriving from \(\omega_i\), the BSDF says how much
+    is scattered toward each \(\omega_o\); both directions point away from \(\mathbf x\). A glossy surface, drawn
+    here as a lobe, sends most of it near the mirror direction.</figcaption>
+  </figure>
+
+  <h2 id="equation"><span class="sn">2.2</span>The rendering equation</h2>
+  <p>Sum (2.1) over every direction of arrival and add what the point emits. The radiance leaving \(\x\) toward
+  \(\wo\) is</p>
+  $$\qb{L_o}(\x,\wo) = \qy{L_e}(\x,\wo) + \int_{S^2} \qp{f}(\x,\wi,\wo)\,\qb{L_i}(\x,\wi)\,
+    \qo{|\cos\theta_i|}\,\dd\omega_i, \tag{2.4}$$
+  <p>the <em id="def-rendering-equation">rendering equation</em>, introduced to graphics in the same year by
+  <a class="cite" href="#r-kajiya86">Kajiya (1986)</a>, who wrote it between pairs of surface points in a
+  &ldquo;transport intensity&rdquo; (a three-point form; (2.6) below is the same balance in radiance), and by
+  <a class="cite" href="#r-immel86">Immel, Cohen and Greenberg (1986)</a>, who wrote it, as here, for the radiance
+  leaving each point in each direction. What makes it an equation and not a formula is the incoming radiance.
+  Radiance does not change along a ray (<a href="01-light.html#invariance">section 1.5</a>), so the light arriving at \(\x\) from \(\wi\) is the light
+  leaving the first surface that the ray from \(\x\) toward \(\wi\) meets, at the point \(r(\x,\wi)\) given by the
+  <em>ray-casting function</em> \(r\):</p>
+  $$\qb{L_i}(\x,\wi) = \qb{L_o}\big(r(\x,\wi),\,-\wi\big). \tag{2.5}$$
+  <p>The unknown \(L_o\) is on both sides. Equation (2.4) is an integral equation, a Fredholm equation of the
+  second kind, and its solution is the light in the whole scene at once (figure 2.2).</p>
+
+  <figure class="wide" id="fig-2-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="A room in section with a lamp on the ceiling and a wall on the right. At a point x on the floor, light arrives from the lamp, from a point y on the wall and from the ceiling, and leaves toward an eye on the left. The light from y is itself what y reflects of everything it receives.">
+        <defs>
+          <marker id="a22y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="a22b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+          <marker id="a22g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <radialGradient id="g22"><stop offset="0" stop-color="#f2cd5c" stop-opacity=".45"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <path d="M40 50H690V290H40" class="ax" stroke-width="1.6" fill="none"/>
+        <ellipse cx="300" cy="56" rx="90" ry="34" fill="url(#g22)"/>
+        <path d="M262 52H338" class="s-y" stroke-width="7" stroke-linecap="round"/>
+        <text x="352" y="78" class="m t-y" font-size="19">L<tspan font-size="13" dy="4">e</tspan></text>
+        <path d="M360 290A60 60 0 0 1 480 290" class="ax" stroke-width="1.2" stroke-dasharray="4 4"/>
+        <path d="M302 58L414.6 281.5" class="s-y" stroke-width="2" marker-end="url(#a22y)"/>
+        <path d="M690 178L429.7 287.2" class="s-b" stroke-width="2" marker-end="url(#a22b)"/>
+        <path d="M560 50L425.2 282.1" class="s-b" stroke-width="1.6" opacity=".6" marker-end="url(#a22b)"/>
+        <path d="M630 178A60 60 0 0 1 690 118" class="ax" stroke-width="1.2" stroke-dasharray="4 4"/>
+        <path d="M630 178A60 60 0 0 0 690 238" class="ax" stroke-width="1.2" stroke-dasharray="4 4"/>
+        <circle cx="690" cy="178" r="4.5" class="f-b"/>
+        <text x="678" y="164" font-size="19" text-anchor="end" font-weight="bold">y</text>
+        <path d="M420 290L138 176.4" class="s-g" stroke-width="2.2" marker-end="url(#a22g)"/>
+        <g transform="translate(118 168)" class="s-g nf" stroke-width="2"><path d="M-15 0Q0 -11 15 0Q0 11 -15 0Z"/><circle r="4.5" class="f-g"/></g>
+        <circle cx="420" cy="290" r="4.5" class="f-w"/>
+        <text x="420" y="316" font-size="19" font-weight="bold" text-anchor="middle">x</text>
+        <text x="492" y="281" class="t-b" font-size="17"><tspan class="m">L</tspan><tspan font-size="12" dy="4">i</tspan><tspan dy="-4">(</tspan><tspan font-weight="bold">x</tspan>, <tspan class="m">ω</tspan><tspan font-size="12" dy="4">i</tspan><tspan dy="-4">) = </tspan><tspan class="m">L</tspan><tspan font-size="12" dy="4">o</tspan><tspan dy="-4">(</tspan><tspan font-weight="bold">y</tspan>, −<tspan class="m">ω</tspan><tspan font-size="12" dy="4">i</tspan><tspan dy="-4">)</tspan></text>
+        <text x="186" y="252" class="t-g" font-size="17"><tspan class="m">L</tspan><tspan font-size="12" dy="4">o</tspan><tspan dy="-4">(</tspan><tspan font-weight="bold">x</tspan>, <tspan class="m">ω</tspan><tspan font-size="12" dy="4">o</tspan><tspan dy="-4">)</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 2.2</span> The light arriving at \(\mathbf x\) along each direction is the
+    light leaving the first surface that direction meets, here \(\mathbf y\), and \(\mathbf y\)'s light depends on
+    everything \(\mathbf y\) sees in turn: the unknown radiance is on both sides of the equation.</figcaption>
+  </figure>
+
+  <p>The integral can also be written over the scene's surfaces \(A\) instead of over directions. Write
+  \(\omega_{\x\x'} = (\x'-\x)/\lVert\x'-\x\rVert\) for the direction from \(\x\) toward a point \(\x'\). By <a href="01-light.html#solid-angle">(1.1)</a>
+  that direction's solid angle is \(\dd\omega_i = |\cos\theta'|\,\dd A'/\lVert\x-\x'\rVert^2\), so</p>
+  $$\begin{aligned}
+    \qb{L_o}(\x,\wo) &= \qy{L_e}(\x,\wo)
+      + \int_{A} \qp{f}(\x,\qy{\omega_{\x\x'}},\wo)\,\qb{L_o}(\x',\omega_{\x'\x})\,\qo{G(\x,\x')}\,V(\x,\x')\,\dd A', \\
+    \qo{G(\x,\x')} &= \frac{|\cos\theta|\,|\cos\theta'|}{\lVert\x-\x'\rVert^2},
+  \end{aligned} \tag{2.6}$$
+  <p>where \(\theta\) and \(\theta'\) are the angles between the line from \(\x\) to \(\x'\) and the two normals,
+  and the visibility \(V\) is 1 when the two points see each other and 0 otherwise (figure 2.3). The geometry term
+  \(G\) is the throughput of <a href="01-light.html">chapter 1</a>'s <a href="01-light.html#fig-1-4">figure 1.4</a>. This form is the one to use when sampling points on lights
+  (<a href="08-path-tracing.html">chapter 8</a>).</p>
+
+  <figure class="wide" id="fig-2-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 312" role="img" aria-label="A point x on a floor and a small tilted patch dA prime at a point x prime above and to the right, each with its normal. The line between them has length r and makes the angle theta with the normal at x and theta prime with the normal at x prime; the radiance leaving x prime toward x travels along it. A second point x double prime on a wall is hidden from x by a block, so its visibility is zero.">
+        <defs>
+          <marker id="a23w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a23b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+        </defs>
+        <path d="M40 250H640" class="surf" stroke-width="1.6"/>
+        <path d="M640 250V40" class="surf" stroke-width="1.6"/>
+        <path d="M150 250L640 150" class="ax" stroke-width="1.2" stroke-dasharray="5 5"/>
+        <rect x="545" y="146" width="36" height="46" rx="2" class="f-m" fill-opacity=".45"/>
+        <path d="M553 158l16 16M569 158l-16 16" class="s-r" stroke-width="2.6"/>
+        <text x="590" y="212" class="t-r" font-size="16"><tspan class="m">V</tspan> = 0</text>
+        <circle cx="640" cy="150" r="4" class="f-w"/>
+        <text x="626" y="136" font-size="18" font-weight="bold" text-anchor="end">x<tspan font-size="13" dy="-7">″</tspan></text>
+        <path d="M470 90L157.2 246.4" class="s-b" stroke-width="2.2" marker-end="url(#a23b)"/>
+        <path d="M150 250V160" class="s-w" stroke-width="1.8" marker-end="url(#a23w)"/>
+        <text x="160" y="170" font-size="19" font-weight="bold">n</text>
+        <path d="M150 210A40 40 0 0 1 185.8 232.1" class="s-o nf" stroke-width="2"/>
+        <text x="182" y="210" class="m t-o" font-size="19">θ</text>
+        <circle cx="150" cy="250" r="4.5" class="f-w"/>
+        <text x="150" y="277" font-size="19" font-weight="bold" text-anchor="middle">x</text>
+        <path d="M440.1 73.8L499.9 106.2" class="s-w" stroke-width="5" stroke-linecap="round"/>
+        <path d="M470 90L436.7 151.6" class="s-w" stroke-width="1.8" marker-end="url(#a23w)"/>
+        <text x="446" y="176" font-size="19" font-weight="bold" text-anchor="middle">n<tspan font-size="13" dy="-7">′</tspan></text>
+        <path d="M451 125.2A40 40 0 0 1 434.2 107.9" class="s-o nf" stroke-width="2"/>
+        <text x="427" y="139" class="t-o" font-size="18" text-anchor="middle"><tspan class="m">θ</tspan><tspan font-size="13" dy="-7">′</tspan></text>
+        <circle cx="470" cy="90" r="4" class="f-w"/>
+        <text x="482" y="78" font-size="19" font-weight="bold">x<tspan font-size="13" dy="-7">′</tspan></text>
+        <text x="510" y="112" font-size="17">d<tspan class="m">A</tspan><tspan font-size="12" dy="-7">′</tspan></text>
+        <text x="318" y="190" class="m" font-size="19">r</text>
+        <text x="200" y="178" class="t-b" font-size="16"><tspan class="m">L</tspan><tspan font-size="12" dy="4">o</tspan><tspan dy="-4">(</tspan><tspan font-weight="bold">x</tspan><tspan font-size="11" dy="-6">′</tspan><tspan dy="6">, </tspan><tspan class="m">ω</tspan><tspan font-size="11" dy="4">x′x</tspan><tspan dy="-4">)</tspan></text>
+        <text x="235" y="296" class="t-o" font-size="17" text-anchor="middle">d<tspan class="m">ω</tspan> = |cos <tspan class="m">θ</tspan><tspan font-size="12" dy="-7">′</tspan><tspan dy="7">| d</tspan><tspan class="m">A</tspan><tspan font-size="12" dy="-7">′</tspan><tspan dy="7"> / </tspan><tspan class="m">r</tspan><tspan font-size="12" dy="-7">2</tspan></text>
+        <text x="540" y="296" class="t-o" font-size="17" text-anchor="middle"><tspan class="m">G</tspan>(<tspan font-weight="bold">x</tspan>, <tspan font-weight="bold">x</tspan><tspan font-size="12" dy="-7">′</tspan><tspan dy="7">) = |cos </tspan><tspan class="m">θ</tspan>| |cos <tspan class="m">θ</tspan><tspan font-size="12" dy="-7">′</tspan><tspan dy="7">| / </tspan><tspan class="m">r</tspan><tspan font-size="12" dy="-7">2</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 2.3</span> The area form: a patch \(\dd A'\) at distance \(r\) subtends the
+    solid angle \(|\cos\theta'|\,\dd A'/r^2\) at \(\mathbf x\), and weighted by \(\mathbf x\)'s own cosine that is
+    the geometry term \(G\), symmetric in its two points. A point the ray cannot reach, \(\mathbf x''\) behind the
+    block, has visibility \(V = 0\).</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">What the equation assumes.</span> Equation (2.4) is geometric optics in its simplest
+    setting. Light travels in straight lines through a vacuum between surfaces, so radiance is constant along rays;
+    it is in a steady state, since light crosses a room in nanoseconds; each wavelength is carried on its own, so
+    nothing fluoresces; and it is unpolarised, one number per direction. Fog, smoke and skin break the vacuum: the
+    radiative transfer equation (<a class="cite" href="#r-chandrasekhar60">Chandrasekhar 1960</a>) adds absorption, scattering and emission
+    along each ray, and Monte Carlo estimates it by this chapter's means (<a class="cite" href="#r-novak18">Novák et al. 2018</a>;
+    <a href="07-subsurface.html">chapter 7</a>). Spectral renderers carry wavelengths rather than three primaries,
+    lifting RGB colours to spectra (<a class="cite" href="#r-jakob19">Jakob and Hanika 2019</a>). Interference and diffraction across a
+    scene need waves; <a class="cite" href="#r-steinberg21">Steinberg and Yan (2021)</a> extend transport to partially coherent light. Apart
+    from the media of <a href="07-subsurface.html">chapter 7</a>, which follow the radiative transfer equation, every later chapter stays inside
+    (2.4), and the thin films of <a href="06-layers.html">chapter 6</a> compute their interference locally, inside the BSDF.</p>
+  </div>
+
+  <h2 id="bounces"><span class="sn">2.3</span>The bounces: a Neumann series</h2>
+  <p>The right side of (2.4) does two things. <em>Propagation</em> \(G\) takes the radiance leaving surfaces to
+  the radiance arriving at them, which is (2.5); <em>scattering</em> \(K\) takes arriving radiance to the
+  radiance it sends out, which is the integral (<a class="cite" href="#r-arvo94">Arvo, Torrance and Smits 1994</a>;
+  <a class="cite" href="#r-veach97">Veach 1997</a>, ch.&nbsp;4):</p>
+  $$\begin{aligned}
+    (G\qb{L})(\x,\omega) &= \qb{L}\big(r(\x,\omega),-\omega\big),\\
+    (K\qb{L_i})(\x,\wo) &= \int_{S^2}\qp{f}(\x,\wi,\wo)\,\qb{L_i}(\x,\wi)\,\qo{|\cos\theta_i|}\,\dd\omega_i.
+  \end{aligned} \tag{2.7}$$
+  <p>The rendering equation is then \(L = L_e + TL\) with the <em id="def-transport-operator">transport operator</em> \(T = KG\), so
+  \((I - T)L = L_e\), and when the series converges its solution is</p>
+  $$\qb{L} = (I - T)^{-1}\,\qy{L_e} = \qy{L_e} + T\qy{L_e} + T^2\qy{L_e} + T^3\qy{L_e} + \cdots, \tag{2.8}$$
+  <p>the <em id="def-neumann-series">Neumann series</em>. Each term has a meaning (figure 2.4). \(L_e\) is the light seen straight from
+  emitters; \(TL_e\) has bounced once, direct lighting; \(T^2L_e\) has bounced twice, and so on.</p>
+  <p>When does it converge? Measure a radiance field by its largest value. \(G\) only moves values along rays, so
+  it never raises the largest; <a class="cite" href="#r-arvo95">Arvo (1995)</a> proves \(\lVert G\rVert \le 1\) in every \(L^p\) norm.
+  \(K\) takes a field bounded by 1 to at most the albedo:</p>
+  $$\lVert K\rVert_\infty = \sup_{\x,\,\omega_o}\int_{S^2}\qp{f}(\x,\wi,\wo)\,\qo{|\cos\theta_i|}\,\dd\omega_i
+    = \sup E(\wo). \tag{2.9}$$
+  <p>That is why the albedo (2.3) integrates over the directions of arrival (over the whole sphere when the
+  surface transmits): it is exactly the bound that \(K\) needs. Energy conservation, which integrates over the
+  directions of departure, bounds \(K\) in the other natural norm, total power (\(L^1\)), and reciprocity makes the
+  two bounds the same. So in a scene whose albedos all stay below some \(\rho_{\max} \lt 1\),
+  \(\lVert T\rVert \le \lVert K\rVert\,\lVert G\rVert \le \rho_{\max} \lt 1\) and the terms shrink geometrically. The condition is
+  sufficient, not necessary. A lossless white sphere under a sky converges at once, because its light escapes and
+  never returns; and Veach shows that in any physically valid scene some power \(T^k\) is a contraction, even where
+  refraction lets \(K\) raise radiance (<a class="cite" href="#r-veach97">Veach 1997</a>, §4.4). What diverges is a closed room of perfectly
+  lossless walls, which no real material makes, as the next example shows. A path tracer estimates the sum one
+  path at a time; a real-time renderer computes its first terms well and approximates the tail.</p>
+
+  <figure class="wide" id="fig-2-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 224" role="img" aria-label="Four small rooms side by side, joined by plus signs. In the first the eye sees the lamp directly; in the second, light from the lamp bounces once off the floor into the eye; in the third it bounces off the wall and then the floor; in the fourth, fainter, three times. They are labelled L e, T L e, T squared L e and T cubed L e plus more, and in Heckbert's notation L E, L D E, L D D E and L D D D E.">
+        <defs>
+          <marker id="a24g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+        </defs>
+        <g transform="translate(10 0)">
+          <rect x="0" y="30" width="160" height="130" class="ax" stroke-width="1.4"/>
+          <path d="M60 33H100" class="s-y" stroke-width="6" stroke-linecap="round"/>
+          <path d="M80 38L27 92" class="s-g" stroke-width="2" marker-end="url(#a24g)"/>
+          <g transform="translate(14 98)" class="s-g nf" stroke-width="1.8"><path d="M-10 0Q0 -7 10 0Q0 7 -10 0Z"/><circle r="3" class="f-g"/></g>
+          <text x="80" y="188" font-size="20" text-anchor="middle" class="t-y"><tspan class="m">L</tspan><tspan font-size="13" dy="4">e</tspan></text>
+          <text x="80" y="212" font-size="15" text-anchor="middle" class="t-m" letter-spacing="2">LE</text>
+        </g>
+        <text x="185" y="104" font-size="26" text-anchor="middle">+</text>
+        <g transform="translate(200 0)">
+          <rect x="0" y="30" width="160" height="130" class="ax" stroke-width="1.4"/>
+          <path d="M60 33H100" class="s-y" stroke-width="6" stroke-linecap="round"/>
+          <path d="M80 38L110 160" class="s-y" stroke-width="2"/>
+          <path d="M110 160L27 103" class="s-g" stroke-width="2" marker-end="url(#a24g)"/>
+          <circle cx="110" cy="160" r="4" class="f-b"/>
+          <g transform="translate(14 98)" class="s-g nf" stroke-width="1.8"><path d="M-10 0Q0 -7 10 0Q0 7 -10 0Z"/><circle r="3" class="f-g"/></g>
+          <text x="80" y="188" font-size="20" text-anchor="middle"><tspan class="m">T L</tspan><tspan font-size="13" dy="4">e</tspan></text>
+          <text x="80" y="212" font-size="15" text-anchor="middle" class="t-m" letter-spacing="2">LDE</text>
+        </g>
+        <text x="375" y="104" font-size="26" text-anchor="middle">+</text>
+        <g transform="translate(390 0)">
+          <rect x="0" y="30" width="160" height="130" class="ax" stroke-width="1.4"/>
+          <path d="M60 33H100" class="s-y" stroke-width="6" stroke-linecap="round"/>
+          <path d="M80 38L160 84" class="s-y" stroke-width="2"/>
+          <path d="M160 84L70 160" class="s-b" stroke-width="2"/>
+          <path d="M70 160L26 105" class="s-g" stroke-width="2" marker-end="url(#a24g)"/>
+          <circle cx="160" cy="84" r="4" class="f-b"/>
+          <circle cx="70" cy="160" r="4" class="f-b"/>
+          <g transform="translate(14 98)" class="s-g nf" stroke-width="1.8"><path d="M-10 0Q0 -7 10 0Q0 7 -10 0Z"/><circle r="3" class="f-g"/></g>
+          <text x="80" y="188" font-size="20" text-anchor="middle"><tspan class="m">T</tspan><tspan font-size="13" dy="-8" dx="2">2</tspan><tspan class="m" dy="8" dx="2">L</tspan><tspan font-size="13" dy="4">e</tspan></text>
+          <text x="80" y="212" font-size="15" text-anchor="middle" class="t-m" letter-spacing="2">LDDE</text>
+        </g>
+        <text x="565" y="104" font-size="26" text-anchor="middle">+</text>
+        <g transform="translate(580 0)">
+          <rect x="0" y="30" width="160" height="130" class="ax" stroke-width="1.4"/>
+          <path d="M60 33H100" class="s-y" stroke-width="6" stroke-linecap="round"/>
+          <g opacity=".62">
+            <path d="M80 38L160 110" class="s-y" stroke-width="2"/>
+            <path d="M160 110L124 30" class="s-b" stroke-width="2"/>
+            <path d="M124 30L56 160" class="s-b" stroke-width="2"/>
+            <path d="M56 160L25 106" class="s-g" stroke-width="2" marker-end="url(#a24g)"/>
+            <circle cx="160" cy="110" r="4" class="f-b"/>
+            <circle cx="124" cy="30" r="4" class="f-b"/>
+            <circle cx="56" cy="160" r="4" class="f-b"/>
+          </g>
+          <g transform="translate(14 98)" class="s-g nf" stroke-width="1.8"><path d="M-10 0Q0 -7 10 0Q0 7 -10 0Z"/><circle r="3" class="f-g"/></g>
+          <text x="80" y="188" font-size="20" text-anchor="middle"><tspan class="m">T</tspan><tspan font-size="13" dy="-8" dx="2">3</tspan><tspan class="m" dy="8" dx="2">L</tspan><tspan font-size="13" dy="4">e</tspan><tspan dy="-4"> + ⋯</tspan></text>
+          <text x="80" y="212" font-size="15" text-anchor="middle" class="t-m" letter-spacing="2">LDDDE …</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 2.4</span> The rendering equation's solution is a sum over paths by
+    their number of bounces, each term the operator \(T\) applied once more, each weaker by the albedos it meets,
+    and the sum goes on without end. Under each term, its paths in Heckbert's notation.</figcaption>
+  </figure>
+
+  <p><a class="cite" href="#r-heckbert90">Heckbert's notation (1990)</a> names a path by what it meets: \(L\) for a light, \(E\) for the eye, and
+  between them \(D\) for each diffuse bounce and \(S\) for each specular one. \(LDE\) is a diffuse surface lit
+  directly; \(LSDE\) is a caustic, light focused by a mirror or a lens onto a diffuse surface
+  (<a href="08-path-tracing.html">chapter 8</a>); and \(L(S|D)^*E\), any number of bounces of either kind, is
+  everything the series sums.</p>
+
+  <h3>An exact answer: the closed box</h3>
+  <p>One scene can be solved by hand, and it is worth doing because it measures a renderer. Take any closed
+  enclosure whose walls are Lambertian with albedo \(\rho\) and all emit the same radiance \(L_e\). Guess that
+  the radiance is the same value \(L\) everywhere. Every point's hemisphere then sees walls of radiance \(L\), so
+  its irradiance is \(\pi L\) by <a href="01-light.html#hemisphere">(1.6)</a>, and it reflects \(\rho L\) by <a href="01-light.html#hemisphere">(1.7)</a>. The guess is consistent if
+  \(L = L_e + \rho L\), and since the solution is unique,</p>
+  $$\qb{L} = \frac{\qy{L_e}}{1-\rho}. \tag{2.10}$$
+  <p>The Neumann series shows the same thing term by term: here \(T\) multiplies a uniform field by \(\rho\), so
+  (2.8) is \(L_e(1 + \rho + \rho^2 + \cdots)\). A renderer that stops after \(K\) bounces computes the partial sum
+  \(L_e(1-\rho^{K+1})/(1-\rho)\), and table 2.1 shows how much of the light that misses in a bright room. At
+  \(\rho = 1\) the series is \(L_e(1 + 1 + \cdots)\): a closed room of lossless, glowing walls has no steady
+  state.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 2.1. The fraction \(1-\rho^{K+1}\) of a closed box's light found after \(K\) bounces, rounded to
+      whole percents, and the bounces needed to find 99% of it.</caption>
+      <thead><tr><th>Albedo \(\rho\)</th><th class="num">\(K = 1\)</th><th class="num">\(K = 2\)</th><th class="num">\(K = 5\)</th><th class="num">\(K = 10\)</th><th class="num">\(K = 20\)</th><th class="num">for 99%</th></tr></thead>
+      <tbody>
+        <tr><td>0.5, a light grey room</td><td class="num">75%</td><td class="num">88%</td><td class="num">98%</td><td class="num">100%</td><td class="num">100%</td><td class="num">6</td></tr>
+        <tr><td>0.8, white paint</td><td class="num">36%</td><td class="num">49%</td><td class="num">74%</td><td class="num">91%</td><td class="num">99%</td><td class="num">20</td></tr>
+        <tr><td>0.95, fresh snow</td><td class="num">10%</td><td class="num">14%</td><td class="num">26%</td><td class="num">43%</td><td class="num">66%</td><td class="num">89</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="furnace">The white furnace</h3>
+  <p>The other exact answer is <a href="01-light.html">chapter 1</a>'s vanishing act. Put a single convex object, a sphere say, under a
+  uniform sky of radiance 1 with nothing else in the scene. Nothing it reflects comes back, so only the first
+  bounce counts, and by (2.4) and (2.3) its radiance is exactly its directional albedo \(E(\wo)\). A material that
+  should lose no energy, a white diffuse base or a white metal, must then render as 1 from every angle. A darker
+  result means energy has been lost, a brighter one that it has been invented. <a href="04-fresnel-and-energy.html">Chapter 4</a> shows that the textbook
+  microfacet model fails this test, and how OHAO's materials pass it.</p>
+  <p>Two extensions make the test stronger. A lossless object of any shape, concave ones included, also renders
+  as 1, because \(L = 1\) everywhere satisfies (2.4) when every albedo is 1; the test then checks light bouncing
+  between the object's own parts. A clear dielectric sphere, which absorbs nothing, must vanish too, which checks
+  Fresnel reflection and total internal reflection together. What a furnace cannot see is an error that moves
+  energy from one of a material's lobes to another and keeps their sum: a total of 1 is all it measures.</p>
+
+  <h2 id="measurement"><span class="sn">2.4</span>What a pixel measures</h2>
+  <p>An image is not the radiance field. It is a finite set of numbers taken from it, one per pixel, and each
+  number weighs the radiance arriving at the sensor by how much that pixel responds to it: its
+  <em id="def-importance">importance</em> \(W_e^{(j)}(\x,\omega)\), nonzero only on the part of the sensor the pixel covers and for
+  the directions its lens lets through. Pixel \(j\)'s value is the <em id="def-measurement-equation">measurement equation</em>
+  (<a class="cite" href="#r-veach97">Veach 1997</a>, §3.7, §4.5):</p>
+  $$I_j = \int_{A}\int_{S^2} \qg{W_e^{(j)}}(\x,\omega)\,\qb{L_i}(\x,\omega)\,\qo{|\cos\theta|}\,\dd\omega\,\dd A(\x)
+    = \big\langle \qg{W_e^{(j)}},\,\qb{L_i}\big\rangle. \tag{2.11}$$
+  <p>The pixel filter of <a href="13-time.html">chapter 13</a> and a lens's blur live inside \(W_e\), and a
+  shutter that stays open adds time as one more variable to integrate. Through (2.11) the integral a renderer
+  estimates has more dimensions than its bounces: two for the position in the pixel, two for the lens and one for
+  time, before the first ray leaves the camera.</p>
+  <p>The inner product also says that transport can be read backwards. Importance obeys a transport equation of
+  the same form, \(W = W_e + T_W W\), where \(T_W\) uses the adjoint BSDF \(f^*(\x,\wi,\wo) = f(\x,\wo,\wi)\), so
+  for reciprocal BSDFs importance travels exactly as light does. With \(W_i = GW\) the importance arriving at a
+  point, the same pixel is</p>
+  $$I_j = \big\langle \qg{W_e^{(j)}},\,\qb{L_i}\big\rangle = \big\langle \qg{W_i^{(j)}},\,\qy{L_e}\big\rangle, \tag{2.12}$$
+  <p>emitted importance against arriving radiance, or emitted radiance against arriving importance
+  (<a class="cite" href="#r-christensen93">Christensen, Salesin and DeRose 1993</a>; <a class="cite" href="#r-pattanaik95">Pattanaik and Mudur 1995</a>;
+  <a class="cite" href="#r-veach97">Veach 1997</a>, §4.6; figure 2.5). A path grown from the camera estimates the first form, a path grown
+  from the light the second; <a href="08-path-tracing.html">chapter 8</a>'s light tracing uses the second for the
+  light that camera paths cannot find. Where a BSDF is not reciprocal, as at a refracting interface by (2.2), the two
+  directions of transport differ, and each must use its own (<a class="cite" href="#r-veach97">Veach 1997</a>, ch.&nbsp;5).</p>
+
+  <figure class="wide" id="fig-2-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 290" role="img" aria-label="The same scene twice: a lamp at the top left, a floor, and an eye at the right whose pixel sees a green cone of directions reaching the floor. Left: light leaves the lamp, reaches a point on the floor and travels to the eye, where the pixel's importance weighs it. Right: along the same path in reverse, importance leaves the eye, reaches the floor and travels to the lamp, where the lamp's emission weighs it.">
+        <defs>
+          <marker id="a25y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="a25b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+          <marker id="a25g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <radialGradient id="g25"><stop offset="0" stop-color="#f2cd5c" stop-opacity=".45"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <g>
+          <text x="180" y="22" font-size="18" text-anchor="middle"><tspan class="m">I</tspan> = ⟨<tspan class="m t-g">W</tspan><tspan class="t-g" font-size="12" dy="4">e</tspan><tspan dy="-4">, </tspan><tspan class="m t-b">L</tspan><tspan class="t-b" font-size="12" dy="4">i</tspan><tspan dy="-4">⟩</tspan></text>
+          <path d="M10 240H350" class="surf" stroke-width="1.6"/>
+          <ellipse cx="75" cy="40" rx="62" ry="24" fill="url(#g25)"/>
+          <path d="M40 36H110" class="s-y" stroke-width="7" stroke-linecap="round"/>
+          <path d="M312 110L176 240H236Z" class="f-g s-g" fill-opacity=".14" stroke-width="1" stroke-opacity=".6"/>
+          <path d="M76 42L203 232" class="s-y" stroke-width="2" marker-end="url(#a25y)"/>
+          <path d="M206 240L306 114" class="s-b" stroke-width="2.2" marker-end="url(#a25b)"/>
+          <circle cx="206" cy="240" r="4" class="f-w"/>
+          <g transform="translate(325 102)" class="s-g nf" stroke-width="2"><path d="M-15 0Q0 -11 15 0Q0 11 -15 0Z"/><circle r="4.5" class="f-g"/></g>
+          <text x="122" y="64" class="m t-y" font-size="18">L<tspan font-size="12" dy="4">e</tspan></text>
+          <text x="266" y="154" class="m t-b" font-size="18">L<tspan font-size="12" dy="4">i</tspan></text>
+          <text x="246" y="224" class="m t-g" font-size="18">W<tspan font-size="12" dy="4">e</tspan></text>
+          <text x="180" y="276" font-size="15" text-anchor="middle" class="t-m">radiance, weighed by the pixel's importance</text>
+        </g>
+        <g transform="translate(400 0)">
+          <text x="180" y="22" font-size="18" text-anchor="middle"><tspan class="m">I</tspan> = ⟨<tspan class="m t-g">W</tspan><tspan class="t-g" font-size="12" dy="4">i</tspan><tspan dy="-4">, </tspan><tspan class="m t-y">L</tspan><tspan class="t-y" font-size="12" dy="4">e</tspan><tspan dy="-4">⟩</tspan></text>
+          <path d="M10 240H350" class="surf" stroke-width="1.6"/>
+          <path d="M40 38H110L160 140H-10Z" class="f-y" fill-opacity=".1"/>
+          <ellipse cx="75" cy="40" rx="62" ry="24" fill="url(#g25)"/>
+          <path d="M40 36H110" class="s-y" stroke-width="7" stroke-linecap="round"/>
+          <path d="M312 110L176 240H236Z" class="f-g s-g" fill-opacity=".14" stroke-width="1" stroke-opacity=".6"/>
+          <path d="M310 112L209 233" class="s-g" stroke-width="2.2" marker-end="url(#a25g)"/>
+          <path d="M206 240L80 46" class="s-g" stroke-width="2.2" marker-end="url(#a25g)"/>
+          <circle cx="206" cy="240" r="4" class="f-w"/>
+          <g transform="translate(325 102)" class="s-g nf" stroke-width="2"><path d="M-15 0Q0 -11 15 0Q0 11 -15 0Z"/><circle r="4.5" class="f-g"/></g>
+          <text x="20" y="118" class="m t-y" font-size="18">L<tspan font-size="12" dy="4">e</tspan></text>
+          <text x="140" y="104" class="m t-g" font-size="18">W<tspan font-size="12" dy="4">i</tspan></text>
+          <text x="246" y="224" class="m t-g" font-size="18">W<tspan font-size="12" dy="4">e</tspan></text>
+          <text x="180" y="276" font-size="15" text-anchor="middle" class="t-m">importance, weighed by the light's emission</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 2.5</span> One pixel's value read from either end of the same path. Left,
+    light leaves the lamp and is weighed where it arrives by the pixel's importance, the green cone of what the pixel
+    sees. Right, importance leaves the pixel and is weighed where it arrives by the lamp's emission. The two
+    integrals are equal.</figcaption>
+  </figure>
+
+  <h2 id="monte-carlo"><span class="sn">2.5</span>Monte Carlo integration</h2>
+  <p>The integrals in (2.4) and (2.11) have no closed form for a real scene, and a pixel's integrand, through
+  (2.5), contains another such integral at every bounce: a path of \(k\) bounces is a point in a space of at least
+  \(2k\) dimensions, plus the pixel's own. Quadrature rules lose to dimension. A product rule with \(n\) points per
+  axis needs \(N = n^d\) points, and its error falls only as \(N^{-r/d}\) for a rule of order \(r\)
+  (<a class="cite" href="#r-veach97">Veach 1997</a>, §2.2): ten points per axis in twenty dimensions is \(10^{20}\) evaluations. Monte Carlo
+  does not lose. To estimate \(I = \int_D g(x)\,\dd x\), draw \(N\) independent samples \(X_k\) with a density
+  \(p\) that is positive wherever \(g\) is not zero, and average:</p>
+  $$\langle I\rangle_N = \frac1N\sum_{k=1}^{N}\frac{g(\qv{X_k})}{\qv{p}(\qv{X_k})}. \tag{2.13}$$
+  <p>Its expected value is the integral, for any \(N\):</p>
+  $$\mathbb E\big[\langle I\rangle_N\big] = \frac1N\sum_{k=1}^{N}\int_D \frac{g(x)}{\qv{p}(x)}\,\qv{p}(x)\,\dd x = I, \tag{2.14}$$
+  <p>so the estimator is <em id="def-unbiased">unbiased</em>. Its variance falls as \(1/N\),</p>
+  $$\operatorname{Var}\big[\langle I\rangle_N\big] = \frac{\sigma^2}{N},\qquad
+    \sigma^2 = \int_D \frac{g(x)^2}{\qv{p}(x)}\,\dd x - I^2, \tag{2.15}$$
+  <p>and its root-mean-square error as \(\sigma/\sqrt N\), whatever the dimension.</p>
+
+  <h3>An error bar from the samples themselves</h3>
+  <p>The samples measure that error. Write \(Y_k = g(X_k)/p(X_k)\); their spread
+  \(s^2 = \frac{1}{N-1}\sum_k \big(Y_k - \langle I\rangle_N\big)^2\) estimates \(\sigma^2\), and by the central limit
+  theorem \(\langle I\rangle_N\) is close to normally distributed once \(N\) is large, so</p>
+  $$\Pr\Big(\big|\langle I\rangle_N - I\big| \le 2\,\frac{s}{\sqrt N}\Big) \approx 0.95. \tag{2.16}$$
+  <p>An estimate with this interval is a measurement with an error bar. Two conditions hide in it: the samples must
+  be independent, or their spread misstates the error, and \(\sigma^2\) must be finite.</p>
+
+  <h3>Bias, consistency and efficiency</h3>
+  <p>An estimator \(F\) of \(I\) is <em>unbiased</em> if \(\mathbb E[F] = I\) at every \(N\), and
+  <em id="def-consistent">consistent</em> if it converges to \(I\) as \(N\) grows. The two differ. A filter that averages
+  neighbouring pixels, or a cache that averages past frames, can be consistent, if its radius or its memory
+  shrinks as samples accumulate, without being unbiased at any finite \(N\). The mean squared error of any
+  estimator splits into the two kinds of error:</p>
+  $$\mathbb E\big[(F - I)^2\big] = \big(\mathbb E[F] - I\big)^2 + \operatorname{Var}[F],\qquad
+    \text{MSE} = \text{bias}^2 + \text{variance}. \tag{2.17}$$
+  <p>Variance shows in an image as noise, and it averages away; bias does not show, and does not average away.
+  Cost matters as much as error, and the measure of an estimator is its <em id="def-efficiency">efficiency</em>
+  (<a class="cite" href="#r-veach97">Veach 1997</a>, §2.4),</p>
+  $$\epsilon[F] = \frac{1}{\operatorname{Var}[F]\;T[F]}, \tag{2.18}$$
+  <p>with \(T[F]\) the time it takes: halving the variance at twice the cost gains nothing.</p>
+
+  <h3>When the variance is infinite</h3>
+  <p>\(\sigma^2\) in (2.15) is an integral, and it can diverge while \(I\) does not: where \(p\) falls to zero
+  faster than \(g\), the ratio \(g/p\) grows without bound, and (2.15) integrates \(g\) times that ratio. The
+  estimator stays unbiased, but the central limit theorem no longer applies. Most samples land where \(p\) is
+  large and return a little; rarely, one lands where \(p\) is tiny and returns an enormous value. In an image these
+  are <em id="def-fireflies">fireflies</em>, isolated pixels far brighter than their neighbours; the bright specks on the floor in
+  figure 2.12 are of this kind, and <a href="11-indirect-light.html">chapter 11</a> filters estimates with tails
+  this heavy.</p>
+  <p>The rate \(\sigma/\sqrt N\) is slow: halving the error costs four times the samples. Everything else in this
+  chapter attacks it another way: by choosing \(p\) well (section 2.6), by ending paths without waste
+  (section 2.7), and by placing the samples better than independently (section 2.8). Figure 2.6 follows them on
+  one integral, a point's irradiance under a sky. For now, look at the grey line.</p>
+
+  <figure class="wide" id="fig-2-6">
+    <div class="plate">
+      <svg id="conv-svg" viewBox="0 0 860 400" role="img" aria-label="A log-log plot of relative error against the number of samples, from 1 to 4096, for the irradiance under a sky. Four lines: independent points, jittered points, unscrambled Sobol points and Owen-scrambled Sobol points. Independent points fall along a line of slope minus one half; the stratified ones fall faster on a smooth sky and about as minus three quarters when the sky has a hard-edged sun. A small fan of dashed lines in the corner marks the slopes minus one half, minus three quarters and minus three halves.">
+        <g class="axes"></g>
+        <g class="plot"></g>
+      </svg>
+      <div class="controls">
+        <div role="group" aria-label="Density of the directions"><button type="button" data-dens="uniform" aria-pressed="true">Uniform</button> <button type="button" data-dens="cosine" aria-pressed="false">Cosine</button></div>
+        <div role="group" aria-label="The sky"><button type="button" data-sky="smooth" aria-pressed="true">Smooth sky</button> <button type="button" data-sky="sun" aria-pressed="false">Hard-edged sun</button></div>
+        <button type="button" id="conv-again">Draw new samples</button>
+      </div>
+      <p class="readout" id="conv-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 2.6</span> The relative error of a point's irradiance under a sky against
+    the number of samples, root-mean-square over 64 runs at each \(N\), computed in your browser. Independent points
+    (grey) fall as \(N^{-1/2}\) whatever their density; a density that follows the integrand lowers the line
+    (section 2.6); stratified points steepen it (section 2.8), and a hard edge in the integrand takes much of that
+    back. Unscrambled Sobol points are one fixed set, so their error has no spread across runs.</figcaption>
+  </figure>
+
+  <h2 id="importance"><span class="sn">2.6</span>Drawing samples, and drawing them where they count</h2>
+  <p>Every sampling routine in a renderer is one rule, the change of variables. If \(X\) has density \(p_X\) and
+  \(Y = \phi(X)\) for a smooth one-to-one map \(\phi\), then</p>
+  $$\qv{p_Y}(y) = \frac{\qv{p_X}(x)}{\big|\det J_\phi(x)\big|},\qquad y = \phi(x), \tag{2.19}$$
+  <p>with \(J_\phi\) the Jacobian matrix of \(\phi\): where the map stretches space, the density thins. In one
+  dimension, take \(\phi\) to be the inverse of the cumulative distribution \(P\) of the density wanted: then
+  \(Y = P^{-1}(U)\), with \(U\) uniform, has the density \(P' = p\). This is the <em id="def-inversion-method">inversion method</em>, and
+  many of the sampling recipes of <a class="cite" href="#r-pharr23">Pharr et al. (2023)</a> are it, or (2.19) in more dimensions.</p>
+  <p>Directions are the first use. Uniform directions on the hemisphere come from Archimedes' hat-box theorem:
+  a band of the unit sphere has the same area as the band of the circumscribing cylinder between the same two
+  heights, so \(\dd\omega = \sin\theta\,\dd\theta\,\dd\phi = \dd z\,\dd\phi\) with \(z = \cos\theta\). Drawing
+  \(z\) and \(\phi\) uniformly gives the density \(1/2\pi\) per steradian: figure 2.6's uniform density.</p>
+
+  <h3>The cosine, by Malley's method</h3>
+  <p>Run <a href="01-light.html">chapter 1</a>'s picture of Nusselt backwards. Projected straight down, a patch of solid angle \(\dd\omega\)
+  on the unit hemisphere covers \(\cos\theta\,\dd\omega\) of the base disk (<a href="01-light.html#fig-1-5">figure 1.5</a>). So the map that lifts a
+  point of the disk straight up onto the hemisphere turns area into solid angle with the Jacobian
+  \(1/\cos\theta\), and by (2.19) a point uniform on the disk, of density \(1/\pi\) per unit area, lifts to a
+  direction of density (<a class="cite" href="#r-malley88">Malley 1988</a>)</p>
+  $$\qv{p}(\omega) = \frac{\qo{\cos\theta}}{\pi}. \tag{2.20}$$
+  <p>A uniform point on the disk needs one more change of variables. In polar coordinates its radius has density
+  \(2r\) on \([0,1]\), whose cumulative distribution is \(r^2\); inverting it gives \(r = \sqrt{u_1}\) from a
+  uniform number \(u_1\), and \(\phi = 2\pi u_2\), so the lifted direction has \(\cos\theta = \sqrt{1-u_1}\). The
+  <em id="def-concentric-map">concentric map</em> of <a class="cite" href="#r-shirley97">Shirley and Chiu (1997)</a> is the other common choice: it sends concentric squares of
+  the unit square to concentric circles, and keeps each stratum compact where the polar map squeezes the strata
+  near the centre into thin wedges (figure 2.7). Computed on figure 2.6's two skies, the two maps converge at the
+  same rate. With
+  either, a Lambertian surface's estimator simplifies completely:</p>
+  $$\frac{\qp{f}\,\qb{L_i}\,\qo{\cos\theta}}{\qv{p}} = \frac{(\rho/\pi)\,\qb{L_i}\cos\theta}{\cos\theta/\pi}
+    = \rho\,\qb{L_i}, \tag{2.21}$$
+  <p>the albedo times the radiance found along the sampled direction. Switch figure 2.6 to the cosine density:
+  the grey line drops, because the estimator no longer varies with the cosine, and keeps its slope of
+  \(-1/2\).</p>
+
+  <figure class="wide" id="fig-2-7">
+    <div class="plate">
+      <svg id="malley-svg" viewBox="0 0 860 400" role="img" aria-label="Left: the unit disk from above, divided into sixteen cells of equal area by mapping a four by four grid of the unit square onto it, with one point in each cell. Right: the same cells lifted straight up onto a hemisphere seen from the side and above: small near the top, wide near the horizon.">
+        <g class="disk"></g>
+        <g class="dome"></g>
+      </svg>
+      <div class="controls">
+        <div role="group" aria-label="Map from the square to the disk"><button type="button" data-map="polar" aria-pressed="true">Polar map</button> <button type="button" data-map="concentric" aria-pressed="false">Concentric map</button></div>
+        <label for="malley-turn">Turn <input type="range" id="malley-turn" min="0" max="360" step="1" value="30"> <output id="malley-turn-out" for="malley-turn">30°</output></label>
+      </div>
+      <p class="readout" id="malley-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 2.7</span> Malley's method on sixteen strata. Left, the unit square's
+    \(4\times4\) cells mapped onto the disk, each of area \(\pi/16\), one Owen-scrambled Sobol point in each. Right,
+    the same cells lifted onto the hemisphere: small near the zenith, where the cosine is large, and wide toward the
+    horizon, each holding probability \(1/16\) under the density \(\cos\theta/\pi\).</figcaption>
+  </figure>
+
+  <h3>Changing the measure</h3>
+  <p>A density is always a density with respect to something, and changing what it is measured against is another
+  Jacobian. Sampling a point \(\x'\) on a light with density \(p_A\) per unit area gives a direction from \(\x\)
+  whose density per unit solid angle is, by <a href="01-light.html#solid-angle">(1.1)</a>,</p>
+  $$\qv{p_\omega}(\omega) = \qv{p_A}(\x')\,\frac{\lVert\x-\x'\rVert^2}{\qo{|\cos\theta'|}}. \tag{2.22}$$
+  <p>Every estimator that mixes samples drawn in different ways, which is most of <a href="08-path-tracing.html">chapter 8</a>, needs their densities
+  in one measure before it can weigh them against each other.</p>
+
+  <h3>Importance sampling</h3>
+  <p>The variance (2.15) depends on \(p\). If \(g \ge 0\) and \(p = g/I\), every sample returns
+  \(g(X)/p(X) = I\) and the variance is zero. That density needs the answer \(I\), so it is unusable, but it shows
+  the direction: the closer \(p\) follows the shape of \(g\), the lower the variance (figure 2.8). A renderer
+  cannot follow the whole integrand of (2.4), which contains the unknown light, but it can follow its known
+  factors: the cosine, as above, the BSDF (<a href="03-microfacets.html">chapter 3</a>), or the lights
+  (<a href="08-path-tracing.html">chapter 8</a>).</p>
+  <p>The figure has a second lesson. A density that is too narrow, small where \(g\) is not, has weights \(g/p\)
+  that are enormous exactly where it rarely samples: most estimates fall short, a rare one overshoots by far, and
+  (2.15) can grow without bound. Practical densities therefore keep some probability everywhere the integrand
+  might be, and <a href="08-path-tracing.html">chapter 8</a> combines several of them so that each covers where the others are thin.</p>
+
+  <figure class="wide" id="fig-2-8">
+    <div class="plate">
+      <svg id="is-svg" viewBox="0 0 860 380" role="img" aria-label="Left: a one-dimensional integrand with two bumps, of integral one, drawn in blue; a sampling density in violet; the weight, integrand over density, as a dashed white curve; and twenty-four samples drawn as stems up to their weights. Right: a histogram of four thousand one-sample estimates, with a line at the true value one.">
+        <g class="axes"></g>
+        <g class="plot"></g>
+      </svg>
+      <div class="controls">
+        <label for="is-t">Density <input type="range" id="is-t" min="0" max="1" step="0.01" value="0"> <output id="is-t-out" for="is-t">uniform</output></label>
+        <button type="button" id="is-narrow" aria-pressed="false">Too narrow</button>
+        <button type="button" id="is-draw">Draw again</button>
+      </div>
+      <p class="readout" id="is-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 2.8</span> Importance sampling an integrand \(g\) (blue) of integral 1 with
+    a density \(p\) (violet). Each sample returns its weight \(g/p\) (dashed), an estimate of the integral. As
+    \(p\) moves from uniform toward \(g\) the weights flatten, and the histogram of one-sample estimates, right,
+    narrows to a spike at the answer. The too-narrow density misses the left bump: most estimates fall short, and
+    the rare ones that land there are huge.</figcaption>
+  </figure>
+
+  <p>Importance sampling is one tool among several. <em id="def-multiple-importance-sampling">Multiple importance sampling</em> combines densities that
+  each follow one factor (<a class="cite" href="#r-veach95">Veach and Guibas 1995</a>; chapter 8). <em>Product sampling</em> draws from a product of
+  factors by composing warps fitted to each (<a class="cite" href="#r-hart20">Hart et al. 2020</a>). <em>Learned densities</em> follow the light
+  itself: path guiding fits them as rendering proceeds (<a class="cite" href="#r-vorba14">Vorba et al. 2014</a>; <a href="08-path-tracing.html#guiding">section 8.11</a>), and neural
+  importance sampling learns the warp with a network (<a class="cite" href="#r-muller19">Müller et al. 2019</a>). <em>Resampling</em> draws many cheap
+  candidates and keeps one in proportion to a better target (<a class="cite" href="#r-talbot05">Talbot, Cline and Egbert 2005</a>), the engine of
+  <a href="10-many-lights.html">chapter 10</a>. <em>Control variates</em> subtract a function \(h\) whose integral
+  is known and estimate only the difference, \(\int h + \frac1N\sum_k (g-h)(X_k)/p(X_k)\)
+  (<a class="cite" href="#r-rousselle16">Rousselle, Jarosz and Novák 2016</a>; <a class="cite" href="#r-muller20">Müller et al. 2020</a>, with a learned \(h\)).</p>
+
+  <h2 id="walk"><span class="sn">2.7</span>From the series to a random walk</h2>
+  <p>Apply (2.13) with a single sample to the integral in (2.4): draw one direction \(\omega_i\) with density
+  \(p\), and estimate</p>
+  $$\widehat{\qb{L_o}}(\x,\wo) = \qy{L_e}(\x,\wo)
+    + \frac{\qp{f}(\x,\wi,\wo)\,\widehat{\qb{L_i}}(\x,\wi)\,\qo{|\cos\theta_i|}}{\qv{p}(\omega_i)}. \tag{2.23}$$
+  <p>The arriving radiance is unknown, but by (2.5) it is the radiance leaving the point \(r(\x,\omega_i)\), which
+  is (2.4) again: estimate it the same way, with one sample, and so on. The recursion is a <em>random walk</em>
+  \(\x_0 = \x, \x_1, \x_2, \ldots\), and unrolled it is a sum over the walk's vertices,</p>
+  $$\widehat{\qb{L}} = \sum_{k\ge0}\beta_k\,\qy{L_e}(\x_k\to\x_{k-1}),\qquad \beta_0 = 1,\quad
+    \beta_{k+1} = \beta_k\,\frac{\qp{f_k}\,\qo{|\cos\theta_k|}}{\qv{p_k}}, \tag{2.24}$$
+  <p>where \(\x_{-1}\) stands for the viewer, \(f_k\), \(\theta_k\) and \(p_k\) are the BSDF, angle and density of
+  the step taken at \(\x_k\), and \(\beta_k\) is the walk's <em>throughput</em>, the product of the weights it has
+  gathered. Each step is unbiased given the steps before it, so by iterated expectation the \(k\)-th term of (2.24)
+  has the mean \(T^kL_e\), and the walk is an unbiased estimate of the Neumann series (2.8), term by term. It is
+  one of the first Monte Carlo methods of all: von Neumann and Ulam's random walks for
+  \((I-T)x = b\), published by <a class="cite" href="#r-forsythe50">Forsythe and Leibler (1950)</a> for matrices and extended to integral
+  equations of the second kind (<a class="cite" href="#r-albert56">Albert 1956</a>). A path tracer
+  (<a class="cite" href="#r-kajiya86">Kajiya 1986</a>) is that method applied to (2.4).</p>
+
+  <h3 id="roulette">Russian roulette</h3>
+  <p>The series never ends, and a walk has to. Cutting every walk at a fixed length drops the tail and biases the
+  result, as table 2.1 shows. <em id="def-russian-roulette">Russian roulette</em>, introduced in particle transport by Kahn
+  (<a class="cite" href="#r-hammersley64">Hammersley and Handscomb 1964</a>) and brought to graphics by <a class="cite" href="#r-arvo90">Arvo and Kirk (1990)</a>, ends
+  walks without bias: at a vertex, continue with probability \(q\) and divide what the walk carries by \(q\);
+  otherwise stop and return zero. For any estimate \(Y\) of the rest of the walk, the new estimate \(Y'\) has</p>
+  $$\mathbb E[Y'\mid Y] = q\cdot\frac{Y}{q} + (1-q)\cdot 0 = Y,\qquad\text{so}\quad \mathbb E[Y'] = \mathbb E[Y]. \tag{2.25}$$
+  <p>The price is variance. Since \(\mathbb E[Y'^2\mid Y] = Y^2/q\),</p>
+  $$\operatorname{Var}[Y'] = \frac{\mathbb E[Y^2]}{q} - \mathbb E[Y]^2 \;\ge\; \operatorname{Var}[Y]. \tag{2.26}$$
+  <p>The closed box of (2.10) shows both sides at once. Sample the cosine, so that each bounce multiplies the
+  throughput by \(\rho\) (2.21), and play roulette with \(q = \rho\), so that the walk carries exactly 1 while it
+  lives. Every vertex adds \(L_e\), and the walk returns \(L_e M\), where \(M\), its number of vertices, is
+  geometric: \(\Pr(M = m) = \rho^{m-1}(1-\rho)\). Then</p>
+  $$\mathbb E[\qy{L_e}M] = \frac{\qy{L_e}}{1-\rho},\qquad \operatorname{Var}[\qy{L_e}M] = \frac{\qy{L_e}^2\,\rho}{(1-\rho)^2}, \tag{2.27}$$
+  <p>the exact answer (2.10), with noise. Stopping at \(K\) bounces instead, without roulette, returns
+  \(L_e(1-\rho^{K+1})/(1-\rho)\) every time: no variance at all, and an error of \(L_e\rho^{K+1}/(1-\rho)\) that
+  no number of samples removes. At \(\rho = 0.8\) and \(K = 5\) that is 26% of the light, missing from every pixel
+  with perfect confidence. Roulette's error falls as \(1/\sqrt N\); the cap's does not fall. Figure 2.9 runs both
+  in a room whose answer is known.</p>
+  <p>A walk under roulette has \(\mathbb E[M] = 1/(1-\rho)\) vertices, as many as there are terms of the series
+  that matter: roulette spends samples where the light is. The choice of \(q\) is free, and it decides the
+  efficiency (2.18), never the expected value. Renderers set it from the throughput \(\beta\), so that a path
+  through dark surfaces stops early and one through white walls goes on (<a href="08-path-tracing.html#length">section 8.5</a>).</p>
+
+  <figure class="wide" id="fig-2-9">
+    <div class="plate">
+      <svg id="walk-svg" viewBox="0 0 860 430" role="img" aria-label="Left: a flatland room, a rectangle, with a lamp on part of the ceiling and a marked point on the floor; the walls are shaded by the radiance they carry, and the latest random walks from the marked point are drawn as zigzag lines. Right: the running mean of the walks' estimates against the number of walks, with an error band, approaching a horizontal line at the exact answer; when walks are capped at K bounces the mean settles on a lower dashed line instead.">
+        <g class="room"></g>
+        <g class="paths"></g>
+        <g class="axes"></g>
+        <g class="plot"></g>
+      </svg>
+      <div class="controls">
+        <div role="group" aria-label="The room"><button type="button" data-room="lamp" aria-pressed="true">A lamp</button> <button type="button" data-room="box" aria-pressed="false">Every wall glows</button></div>
+        <label for="walk-rho">Albedo <input type="range" id="walk-rho" min="0.2" max="0.95" step="0.05" value="0.8"> <output id="walk-rho-out" for="walk-rho">ρ = 0.80</output></label>
+        <div role="group" aria-label="How walks end"><button type="button" data-end="rr" aria-pressed="true">Russian roulette</button> <button type="button" data-end="cap" aria-pressed="false">Stop at K</button></div>
+        <label for="walk-k">Bounces <input type="range" id="walk-k" min="0" max="20" step="1" value="3"> <output id="walk-k-out" for="walk-k">K = 3</output></label>
+        <button type="button" id="walk-run" aria-pressed="false">Run</button>
+        <button type="button" id="walk-reset">Start over</button>
+      </div>
+      <p class="readout" id="walk-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 2.9</span> Random walks in a flatland room, two-dimensional light transport
+    (after <a class="cite" href="#r-jarosz12">Jarosz et al. 2012</a>), estimating the radiance at the marked point on the floor. Each walk picks
+    its directions by Malley's method in flatland and adds the light of every emitter it meets. Right, the running
+    mean (white) and its error bar \(\pm2s/\sqrt N\) (violet) against the answer (blue), computed in your browser
+    by summing the series (2.8) over the walls cut into short elements, accurate to the digits shown. Stopped at \(K\) bounces, the walks settle, with an honest
+    error bar, on the dashed partial sum; ended by roulette, they settle on the answer. With every wall glowing,
+    the room is the closed box of (2.10).</figcaption>
+  </figure>
+
+  <h3>Splitting, and choosing the factors</h3>
+  <p>Roulette's converse is <em id="def-splitting">splitting</em>: where a walk's expected contribution is large, continue it as
+  \(k\) independent walks, each carrying \(1/k\) of its weight, again without bias (<a class="cite" href="#r-veach97">Veach 1997</a>, §2.7).
+  Together they make a path a tree whose branching follows the light. Throughput alone is a poor guide to where
+  that is, since a path that still carries much may be heading into darkness, and the state of the art estimates a
+  walk's expected contribution to the pixel instead. <a class="cite" href="#r-vorba16">Vorba and Křivánek (2016)</a> take it from a precomputed
+  estimate of the adjoint solution, the importance of section 2.4, and keep each walk's contribution inside a
+  window around the pixel's value, ending walks in unimportant regions and splitting them in important ones.
+  <a class="cite" href="#r-rath22">Rath et al. (2022)</a> learn the factors that maximise efficiency directly, from running estimates of variance
+  and cost. <a class="cite" href="#r-misso22">Misso et al. (2022)</a> turn the idea around: a sequence of biased estimators that converges, photon
+  mapping with a shrinking radius say, becomes an unbiased one when the telescoping sum of its differences is
+  summed by Monte Carlo, cut off at random as roulette cuts off the Neumann series.</p>
+
+  <h2 id="qmc"><span class="sn">2.8</span>Better than independent: stratified and low-discrepancy points</h2>
+  <p>Independent samples clump and leave holes, and every hole is error. Stratifying, one sample in each cell of a
+  grid, removes the clumps: in two dimensions its variance falls as \(N^{-2}\) for smooth integrands and as
+  \(N^{-3/2}\) across an edge (<a class="cite" href="#r-mitchell96">Mitchell 1996</a>), an error of \(N^{-1}\) or \(N^{-3/4}\) rather than
+  \(N^{-1/2}\). But a grid fixes \(N\) in advance and does not extend to many dimensions. <em id="def-quasi-monte-carlo">Quasi-Monte
+  Carlo</em> replaces random points with deterministic <em id="def-low-discrepancy">low-discrepancy</em> sequences, whose points cover the
+  domain evenly at every prefix. The Koksma–Hlawka inequality bounds the error by the integrand's variation
+  \(V_{\mathrm{HK}}(g)\), in the sense of Hardy and Krause, times the points' star discrepancy \(D^*_N\)
+  (<a class="cite" href="#r-niederreiter92">Niederreiter 1992</a>):</p>
+  $$\Big|\frac1N\sum_{k=1}^{N} g(\qv{x_k}) - \int_{[0,1]^d} g(x)\,\dd x\Big| \;\le\; V_{\mathrm{HK}}(g)\,D^*_N, \tag{2.28}$$
+  <p>and good sequences reach \(D^*_N = O\big((\log N)^d/N\big)\), close to \(1/N\) rather than \(1/\sqrt N\).</p>
+  <p>The bound is less use to a renderer than it looks. \(V_{\mathrm{HK}}\) is typically infinite for an integrand
+  with a step that is not aligned with the axes (<a class="cite" href="#r-owen05">Owen 2005</a>), and every visibility edge is one. And
+  \((\log N)^d/N\) falls below \(N^{-1/2}\) only beyond about \(N = 5.5\times10^3\) in two dimensions,
+  \(2.2\times10^{11}\) in four, \(8.8\times10^{19}\) in six and \(1.2\times10^{39}\) in ten, constants ignored.
+  Quasi-Monte Carlo can win anyway when an integrand has a low <em id="def-effective-dimension">effective dimension</em>
+  (<a class="cite" href="#r-caflisch97">Caflisch, Morokoff and Owen 1997</a>): when most of its variance is carried by a few of its variables and
+  their low-order interactions, the points need to be good only there. A pixel's integrand is often close to
+  that: its first few variables, the position in the pixel, the lens and the first bounce, carry much of its
+  variation, and each later bounce adds less light than the one before (table 2.1).</p>
+
+  <h3>Nets and Sobol's sequence</h3>
+  <p>Sobol's sequence (<a class="cite" href="#r-sobol67">Sobol 1967</a>) is the workhorse. Its points are built digit by digit in base 2, from
+  direction numbers chosen to keep its projections onto pairs of dimensions even (<a class="cite" href="#r-joe08">Joe and Kuo 2008</a>). Its
+  first two dimensions form a \((0,2)\)-sequence: for \(N = 2^m\), divide the square into \(2^a\) columns and
+  \(2^{m-a}\) rows, and each of the \(N\) cells, of area \(1/N\), holds exactly one point, for every \(a\) at once
+  (figure 2.10). These cells are the <em>elementary intervals</em>, and a set with this property is a
+  \((0,m,2)\)-<em>net</em> (<a class="cite" href="#r-niederreiter92">Niederreiter 1992</a>); every aligned block of \(2^m\) consecutive points is one, not
+  only the first. Jittered points are sure to fill the cells of their own grid and no other shape, and independent
+  points leave about \((1-1/N)^N \to 1/e\), 37%, of any grid's cells empty.</p>
+  <p>Sobol's flaw is that it is deterministic: its errors are structured, and its estimates have no spread to
+  measure, so no error bar. <em id="def-owen-scrambling">Owen scrambling</em> (<a class="cite" href="#r-owen95">Owen 1995</a>) fixes both. It permutes the points'
+  digits at random in a nested way, the permutation of each digit depending on the digits more significant than
+  it. Each scrambled point is uniformly distributed, so the estimator is unbiased again, and independent
+  scramblings give independent replicas from which (2.16) makes an error bar; and the net survives, so every
+  elementary interval still holds one point. The variance of a scrambled net is \(o(1/N)\) for every
+  square-integrable integrand and never more than \(e \approx 2.72\) times plain Monte Carlo's for a
+  \((0,m,d)\)-net, twice it for Sobol's first two dimensions (<a class="cite" href="#r-owen97a">Owen 1997a</a>); for smooth integrands it falls as
+  \(O\big(N^{-3}(\log N)^{d-1}\big)\) (<a class="cite" href="#r-owen97b">Owen 1997b</a>), an error near \(N^{-3/2}\). Figure 2.6 shows the
+  range. On the smooth sky the Owen–Sobol line falls fastest of the three randomised sets, its fitted slope
+  between \(-1.2\) and \(-1.4\):
+  the \(N^{-3/2}\) of the theorem is an asymptote, still some way off at these \(N\). With the hard-edged sun its
+  slope falls to about \(-3/4\), little better than jittered points, the honest rate wherever an edge crosses the
+  pixel.</p>
+
+  <figure class="wide" id="fig-2-10">
+    <div class="plate">
+      <svg id="pts-svg" viewBox="0 0 860 330" role="img" aria-label="Three unit squares of points: independent random points, jittered points and Owen-scrambled Sobol points, the same number in each. A grid of cells is drawn over all three and the empty cells are shaded. Ticks along the edges show each point's projection onto the two axes. The random set leaves several cells empty; the jittered set leaves cells empty when the cells are not its own grid's shape; the Sobol set never does.">
+        <g class="pa"></g>
+        <g class="pb"></g>
+        <g class="pc"></g>
+      </svg>
+      <div class="controls">
+        <label for="pts-m">Points <input type="range" id="pts-m" min="2" max="8" step="1" value="4"> <output id="pts-m-out" for="pts-m">N = 16</output></label>
+        <label for="pts-a">Cells <input type="range" id="pts-a" min="0" max="4" step="1" value="2"> <output id="pts-a-out" for="pts-a">4 × 4</output></label>
+        <label for="pts-b">Sobol block <input type="range" id="pts-b" min="0" max="7" step="1" value="0"> <output id="pts-b-out" for="pts-b">points 0–15</output></label>
+        <button type="button" id="pts-draw">New draw</button>
+      </div>
+      <p class="readout" id="pts-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 2.10</span> Independent points leave cells empty (shaded) and crowd
+    others, whatever the cells' shape; jittered points fill the cells of their own grid and leave holes in any
+    other; Owen-scrambled Sobol points fill every elementary interval, of every shape, and so does every aligned
+    block of the sequence. The ticks along the edges are the points' projections onto each axis.</figcaption>
+  </figure>
+
+  <p><a class="cite" href="#r-burley20">Burley (2020)</a> made Owen scrambling practical without tables, on the fly for any length, dimension and
+  sample order. A hash by <a class="cite" href="#r-laine11">Laine and Karras (2011)</a>, in which each output bit depends only on the bits below
+  it, is applied to the bit-reversed value and the result reversed back. Each digit is then permuted according to
+  the digits more significant than it, a nested scramble whose random choices come from the hash, in four
+  multiplications. The same function applied to a sample's index instead of its value shuffles the order of the
+  points without breaking the net.</p>
+
+  <h3>Many dimensions</h3>
+  <p>A path needs many dimensions, and the quality of Sobol's sequence falls as dimensions are added. Renderers
+  pad instead: each group of a few dimensions takes its own copy of a low-dimensional sequence, scrambled with
+  its own seed (<a class="cite" href="#r-kollig02">Kollig and Keller 2002</a>). Scrambling alone does not decorrelate the copies; their order must be
+  shuffled too (<a class="cite" href="#r-owen98">Owen 1998</a>), which Burley's index hash does, and Burley pads in groups of four dimensions.
+  Padded points are as good as the sequence within each group and behave much like independent points between
+  groups (<a class="cite" href="#r-owen98">Owen 1998</a>): good where effective dimension says the variance is.</p>
+  <p>Padding makes a renderer's randomness a single point \(u = (u_1,\ldots,u_D)\) of the unit cube, its
+  <em id="def-primary-sample-space">primary sample space</em> (<a class="cite" href="#r-kelemen02">Kelemen et al. 2002</a>), and the path tracer a deterministic function of that
+  point. The pixel position takes two numbers, the lens two, time one, and every bounce a few more: to choose a
+  light and a point on it, a direction, a lobe of the BSDF, whether to go on. Which number serves which decision
+  is a design choice, and figure 2.11 shows why it matters. If decisions take numbers off a stream in the order
+  they happen, a branch that takes one number more at one bounce, a glass surface choosing between reflection and
+  refraction say, shifts every later decision by one, and pairs meant to come from one stratified group straddle
+  two groups that were never designed together. Giving each decision fixed dimensions, used or not, keeps every
+  pair whole. It also keeps a change local: a decision that starts to take one more number leaves every other
+  decision's numbers as they were, so two images that differ show a change in the renderer, not a reshuffled
+  stream. The same view of a path as a point of \([0,1]^D\) is what Metropolis
+  sampling in primary sample space mutates (<a class="cite" href="#r-kelemen02">Kelemen et al. 2002</a>), and what resampled path tracing replays in a
+  neighbouring pixel (<a class="cite" href="#r-lin22">Lin et al. 2022</a>).</p>
+
+  <figure class="wide" id="fig-2-11">
+    <div class="plate">
+      <svg id="pss-svg" viewBox="0 0 860 470" role="img" aria-label="Top: a path's first twelve random numbers in two rows, grouped in pairs, each pair a padded two-dimensional Sobol group. In the upper row every decision has fixed numbers; in the lower row decisions read the numbers in order, and a glass surface at the first bounce takes one extra number, so later directions straddle two groups. Bottom: the second bounce's directions for 256 paths of one pixel, under each scheme, on a sixteen by sixteen grid with empty cells shaded.">
+        <g class="strip"></g>
+        <g class="scatter"></g>
+      </svg>
+      <div class="controls">
+        <div role="group" aria-label="The surface at the first bounce"><button type="button" data-surf="diffuse" aria-pressed="false">Diffuse at bounce 1</button> <button type="button" data-surf="glass" aria-pressed="true">Glass at bounce 1</button></div>
+        <button type="button" id="pss-draw">New seed</button>
+      </div>
+      <p class="readout" id="pss-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 2.11</span> A path's random numbers in groups of two dimensions, each group
+    an independently scrambled and shuffled \((0,2)\)-sequence. Read in order, a glass surface at the first bounce,
+    which takes one extra number to choose between reflection and refraction, moves the next bounce's direction
+    onto numbers from two different groups. Below, those directions for the 256 paths of one pixel, half of them
+    through glass: read in order they leave cells empty; with each decision in fixed dimensions they keep their
+    group's net.</figcaption>
+  </figure>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The path tracer draws its random numbers from Owen-scrambled Sobol points in
+    Burley's construction, and each bounce's decisions take their numbers from fixed dimensions, so a branch taken at
+    one bounce never shifts the dimensions the next bounce uses. Paths end by Russian roulette.</p>
+  </div>
+
+  <h3>Shaping the error across the screen, and newer sequences</h3>
+  <p>The points so far are judged pixel by pixel. A frame is seen whole, and in real time a filter or a denoiser
+  follows. Samplers that correlate neighbouring pixels so that their errors form a blue noise, high frequencies
+  only, leave less error after a filter: a screen-space low-discrepancy sampler (<a class="cite" href="#r-heitz19">Heitz et al. 2019</a>), seeds
+  permuted between pixels from frame to frame (<a class="cite" href="#r-heitz19b">Heitz and Belcour 2019</a>), pixels ordered along a hierarchical
+  curve (<a class="cite" href="#r-ahmed20">Ahmed and Wonka 2020</a>, the Z-Sobol sampler of <a class="cite" href="#r-pharr23">Pharr et al. 2023</a>), rank-1 lattices
+  (<a class="cite" href="#r-belcour21">Belcour and Heitz 2021</a>), spatiotemporal blue-noise masks (<a class="cite" href="#r-wolfe22">Wolfe et al. 2022</a>), and noise optimised for
+  the filter that follows (<a class="cite" href="#r-donnelly24">Donnelly et al. 2024</a>). They are tuned for few samples and a filter; a converged
+  reference has many samples and no filter, and needs the fastest rate in each pixel. Better sequences keep
+  arriving: orthogonal arrays (<a class="cite" href="#r-jarosz19">Jarosz et al. 2019</a>), cascaded Sobol' points, built for their consecutive pairs
+  of dimensions (<a class="cite" href="#r-paulin21">Paulin et al. 2021</a>), sequences optimised over quadruplets of dimensions
+  (<a class="cite" href="#r-ostromoukhov24">Ostromoukhov et al. 2024</a>), Sobol' sequences whose two-dimensional projections have a guaranteed quality
+  (<a class="cite" href="#r-bonneel25">Bonneel et al. 2025</a>), and SZ sequences, \((0,4)\)-sequences in base 4 built from binary matrices as a
+  drop-in for Sobol's, which in their authors' tests lowered mean relative squared error by up to 1.93 times
+  against earlier low-discrepancy sequences (<a class="cite" href="#r-ahmed25">Ahmed et al. 2025</a>). <a class="cite" href="#r-owen22">Owen (2022)</a> records a
+  classic trap: skipping the first Sobol' point ordinarily breaks the net, and after scrambling can raise the error
+  by a factor that grows as \(\sqrt N\).</p>
+
+  <h2 id="referee"><span class="sn">2.9</span>The referee</h2>
+  <p>An unbiased estimator of (2.4) converges to the answer as samples accumulate. That makes a path tracer
+  something a real-time renderer cannot be: a reference. OHAO builds its whole renderer around one.</p>
+  <p>The reason is (2.17). A real-time frame's error is mostly bias: every approximation in it, a cache, a filter,
+  a fitted lobe, a term computed once and reused, moves its mean, and nothing in its own output shows by how much.
+  An unbiased estimator's error is pure variance, and its own samples measure it, each pixel carrying its standard
+  error by (2.16): \(s/\sqrt N\) for independent samples, and the spread of independently scrambled replicas for
+  scrambled nets (section 2.8). Only an estimator that can state its own error can measure another's bias:
+  where the frame and the reference differ by more than the reference's error bar, the difference is the
+  frame's.</p>
+  <p>The guarantee has conditions, and they should be stated. Every path that carries light must have a nonzero
+  density, or its light is missing however long the tracer runs; light from a point or a sun focused through glass
+  onto a diffuse surface is the classic case (<a href="08-path-tracing.html#caustics">section 8.10</a>). The variance
+  must be finite, or the error bar of (2.16) means nothing. And the reference shares the frame's scene and
+  material model, so it measures the real-time approximations, not whether the materials are true to life; that
+  is a question for measured data (chapters <a href="03-microfacets.html">3</a> to <a href="07-subsurface.html">7</a>).</p>
+  <p>A referee is held to closed forms first. A white material in a white furnace must render as 1. The
+  closed box of (2.10) must reach \(L_e/(1-\rho)\), and, limited to \(K\) bounces, the partial sum. A white floor
+  lit by a single light, with nothing else to bounce from, must show \(\rho/\pi\) times its irradiance, and an
+  emitting polygon must light it by Lambert's formula (<a href="09-area-lights.html">chapter 9</a>). Each of these
+  is a property of the rendering equation, not of any implementation, so a renderer that fails one does not
+  compute the equation, and one that passes them all computes it in every case with a known answer. Such tests
+  can only refute, which is what makes passing them worth something.</p>
+  <p>Verification of this kind has a literature. <a class="cite" href="#r-ulbricht06">Ulbricht, Wilkie and Purgathofer (2006)</a> survey how
+  light transport simulations have been checked, from analytic test scenes like these to comparisons with
+  measurements of real scenes, such as the physical box that <a class="cite" href="#r-meyer86">Meyer et al. (1986)</a> set beside its rendering.
+  <a class="cite" href="#r-smits00">Smits and Jensen (2000)</a> collected test scenes for global illumination. Below the closed forms sits a finer
+  check, a chi-squared test of every sampling routine against its own density, standard in research renderers
+  such as Mitsuba (<a class="cite" href="#r-jakob22">Jakob et al. 2022</a>), which catches a sampler and a density that disagree even when the
+  furnace balances. Images are compared by relMSE in linear radiance, the squared difference over the squared
+  reference, or by a perceptual measure such as FLIP and its high-dynamic-range form
+  (<a class="cite" href="#r-andersson20">Andersson et al. 2020</a>; <a class="cite" href="#r-andersson21">2021</a>).</p>
+  <p>The real-time frame is then held to the path tracer. Both draw the same scene: the same lights with the same
+  meaning (<a href="01-light.html">chapter 1</a>), the same material model (chapters <a href="03-microfacets.html">3</a> to <a href="07-subsurface.html">7</a>), the same sky, and the same display transform
+  (<a href="14-display.html">chapter 14</a>). So when they differ, the difference is the real-time approximation's, and it can be measured and
+  attributed rather than argued about (figure 2.12).</p>
+
+  <figure class="wide" id="fig-2-12">
+    <div class="plate">
+      <div class="split">
+        <img src="images/glass_pt.jpg" alt="Five spheres before a coloured wall, path traced and not yet converged: clear glass, frosted glass, amber glass, a thin-walled bubble with a thin film, and dark anodised metal." width="1280" height="720" loading="lazy">
+        <div class="over"><img src="images/glass_deferred.jpg" alt="" width="1280" height="720" loading="lazy"></div>
+        <span class="rule"></span>
+        <span class="knob" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6L3 12L9 18M15 6L21 12L15 18" fill="none" stroke="#e6eaf2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="tag l">Real-time frame</span>
+        <span class="tag r">Path traced</span>
+        <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Divider between the real-time frame, on the left, and the path-traced reference, on the right">
+      </div>
+      <div class="split" style="margin-top:.75rem">
+        <img src="images/ch02-loupe-pt.jpg" alt="Enlarged, the floor under the clear, frosted and amber spheres in the path-traced reference: an amber glow under the amber sphere, light gathered under the clear one, and bright specks scattered across the floor." width="560" height="170" loading="lazy">
+        <div class="over"><img src="images/ch02-loupe-rt.jpg" alt="" width="560" height="170" loading="lazy"></div>
+        <span class="rule"></span>
+        <span class="knob" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6L3 12L9 18M15 6L21 12L15 18" fill="none" stroke="#e6eaf2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="tag l">Real-time, enlarged</span>
+        <span class="tag r">Path traced, enlarged</span>
+        <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Divider between the enlarged real-time frame and the enlarged path-traced reference">
+      </div>
+    </div>
+    <figcaption><span class="fn">Figure 2.12</span> The real-time frame and its referee draw the same scene with the
+    same materials and lights, so what differs between them is the real-time frame's error. The reference is shown
+    before convergence and without a denoiser, so it still carries its variance. Below, the floor under the first
+    three spheres, enlarged: the halves differ where light focused through the glass reaches the floor, the amber
+    glow under the third sphere, and in the bright specks of rare, heavy samples (section 2.5) that more samples
+    average away. Drag either divider.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Compare light, not pixels.</span> A display transform is concave over most of its range (a
+    filmic curve's toe, near black, is convex), so by Jensen's inequality the mean of displayed noisy values is
+    darker than the display of their mean. A noisy reference, compared in displayed pixels, looks darker than a
+    smooth estimate of exactly the same light. Renderers are compared in linear radiance, with the reference's own
+    error bars beside the difference, and a reference is judged converged before it judges anything: its error
+    bars must be small against the differences it is asked to measure.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">2.10</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> Film rendering moved to path tracing over two decades
+  (<a class="cite" href="#r-christensen16">Christensen and Jarosz 2016</a>), and the production renderers described in ACM Transactions on Graphics in
+  2018, Arnold (<a class="cite" href="#r-georgiev18">Georgiev et al. 2018</a>), Hyperion (<a class="cite" href="#r-burley18">Burley et al. 2018</a>), RenderMan
+  (<a class="cite" href="#r-christensen18b">Christensen et al. 2018</a>) and Manuka (<a class="cite" href="#r-fascione18">Fascione et al. 2018</a>) among them, are path tracers. Real-time
+  engines that adopt physically based shading validate their approximations against references. Frostbite's
+  course notes compare against reference renders (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>); Unreal Engine's Path Tracer
+  is a progressive, unbiased mode meant, in Epic's words, for &ldquo;ground truth comparisons against the real-time
+  rendered scenes&rdquo; (<a class="cite" href="#r-epic">Epic Games</a>); NVIDIA's RTX Path Tracing sample offers reference and real-time
+  modes (<a class="cite" href="#r-nvidia">NVIDIA</a>). Games now ship path-traced modes built on resampled path reuse
+  (<a class="cite" href="#r-wyman23">Wyman et al. 2023</a>, whose course covers its integration into a shipped game, Cyberpunk 2077); with their
+  reuse, caches and denoisers these are biased estimators too, and a frame built from them needs a referee as much
+  as any other. For the random numbers, Owen-scrambled Sobol points
+  (<a class="cite" href="#r-burley20">Burley 2020</a>) and progressive multi-jittered sequences
+  (<a class="cite" href="#r-christensen18">Christensen, Kensler and Kilpatrick 2018</a>) both come from production rendering, and the samplers
+  that shape error into blue noise across the screen serve a real-time frame and its filter.</p>
+  <p><em>What OHAO takes.</em> One path tracer, a Monte Carlo estimator of the same scene, material model and
+  lights the real-time frame uses, held first to closed forms and then used as the referee of the real-time frame.
+  Its samples are Owen-scrambled Sobol points, each bounce's decisions in fixed dimensions, and its paths end by
+  Russian roulette.</p>
+  <p><em>What it leaves out.</em> Full bidirectional path tracing and Markov chain methods in the reference, and screen-space blue
+  noise in the reference's sampler. Table 2.2 sets these and the other ways to estimate (2.4) against what a
+  referee needs: to converge to the equation, and to state its own error.</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 2.2. Estimators of the rendering equation against what a referee needs.</caption>
+      <thead><tr><th>Estimator</th><th>Converges to (2.4)</th><th>Its error, from its own samples</th></tr></thead>
+      <tbody>
+        <tr><td>Path tracing, pixels independent</td><td>Yes, unbiased, where every path that carries light has a nonzero density</td><td>Yes: (2.16), pixel by pixel</td></tr>
+        <tr><td>Bidirectional path tracing (<a class="cite" href="#r-veach97">Veach 1997</a>)</td><td>Yes, unbiased, and finds light a camera path finds poorly, at more work per sample</td><td>Yes</td></tr>
+        <tr><td>Progressive photon mapping (<a class="cite" href="#r-hachisuka08">Hachisuka, Ogaki and Jensen 2008</a>), vertex merging (<a class="cite" href="#r-georgiev12">Georgiev et al. 2012</a>)</td><td>Consistent: the bias shrinks with the merging radius</td><td>No: the bias at a finite run is not in the samples' spread</td></tr>
+        <tr><td>Metropolis light transport (<a class="cite" href="#r-veach97b">Veach and Guibas 1997</a>; <a class="cite" href="#r-kelemen02">Kelemen et al. 2002</a>)</td><td>Yes, given a correct start or normalisation</td><td>Not directly: successive samples are correlated, so their spread understates the error</td></tr>
+        <tr><td>Screen-space blue-noise samplers</td><td>Yes, as each pixel's samples grow</td><td>Not directly: neighbouring pixels' points are chosen together, not drawn independently, and are tuned for few samples and a filter, not for the rate a converged reference needs</td></tr>
+        <tr><td>Resampled path reuse (<a class="cite" href="#r-lin22">Lin et al. 2022</a>; chapter 10)</td><td>Unbiased or consistent, with the right weights</td><td>No: reuse correlates pixels and frames</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Only bidirectional path tracing also meets both needs. It pays more per sample to find light that camera
+  paths find poorly, and <a href="08-path-tracing.html">chapter 8</a> takes from it the one family that camera paths
+  cannot find at all.</p>
+  <p><em>Why.</em> A real-time renderer approximates almost everything, and approximations drift. Without a
+  reference every change is judged by eye, and the eye adapts. The decomposition (2.17) says what a reference must
+  be: an estimator whose error is all variance, so that its own samples can state it, and whose replicas are
+  independent, so that the statement is true. A path tracer with scrambled points, each replica scrambled
+  independently, is that estimator, and it turns &ldquo;does this look right?&rdquo; into &ldquo;how far is it from the answer?&rdquo;, which is a number
+  with an error bar. The choices inside it follow from the same need. Owen-scrambled Sobol points converge faster
+  than independent ones where the image is smooth, and by Owen's bound do little harm where it is not;
+  independent scramblings are unbiased replicas, so the error bar survives the better points; and Burley's hash
+  computes any sample, for any pixel, index and dimension, with no table and no state, which suits a GPU and an
+  image that accumulates. Fixed dimensions keep each decision's pair stratified when paths branch, and keep every
+  decision's numbers in place when another decision changes, so that a change in the image is a change in the
+  renderer. Roulette
+  ends paths without the bias a cap would add. A real-time frame is an approximation either way; the referee is
+  what makes it a measured one.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-ahmed20">Abdalla G. M. Ahmed and Peter Wonka. 2020. Screen-space blue-noise diffusion of Monte Carlo sampling error via hierarchical ordering of pixels. <i>ACM Transactions on Graphics</i> 39(6) (SIGGRAPH Asia 2020).</li>
+      <li id="r-ahmed25">Abdalla G. M. Ahmed, Matt Pharr, Victor Ostromoukhov and Hui Huang. 2025. SZ sequences: binary-based \((0,2^q)\)-sequences. arXiv:2505.20434. <a href="https://arxiv.org/abs/2505.20434">arxiv.org</a>.</li>
+      <li id="r-albert56">G. E. Albert. 1956. A general theory of stochastic estimates of the Neumann series for the solution of certain Fredholm integral equations and related series. In <i>Symposium on Monte Carlo Methods</i>, Wiley, 37–46.</li>
+      <li id="r-andersson20">Pontus Andersson, Jim Nilsson, Tomas Akenine-Möller, Magnus Oskarsson, Kalle Åström and Mark D. Fairchild. 2020. FLIP: a difference evaluator for alternating images. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 3(2) (HPG 2020).</li>
+      <li id="r-andersson21">Pontus Andersson, Jim Nilsson, Peter Shirley and Tomas Akenine-Möller. 2021. Visualizing errors in rendered high dynamic range images. <i>Eurographics 2021 Short Papers</i>.</li>
+      <li id="r-arvo95">James Arvo. 1995. <i>Analytic Methods for Simulated Light Transport.</i> PhD thesis, Yale University.</li>
+      <li id="r-arvo90">James Arvo and David Kirk. 1990. Particle transport and image synthesis. <i>SIGGRAPH '90</i>, Computer Graphics 24(4), 63–66.</li>
+      <li id="r-arvo94">James Arvo, Kenneth Torrance and Brian Smits. 1994. A framework for the analysis of error in global illumination algorithms. <i>Proceedings of SIGGRAPH 94</i>, 75–84.</li>
+      <li id="r-belcour21">Laurent Belcour and Eric Heitz. 2021. Lessons learned and improvements when building screen-space samplers with blue-noise error distribution. <i>SIGGRAPH 2021 Talks</i>. arXiv:2105.12620.</li>
+      <li id="r-bonneel25">Nicolas Bonneel, David Coeurjolly, Jean-Claude Iehl and Victor Ostromoukhov. 2025. Sobol' sequences with guaranteed-quality 2D projections. <i>ACM Transactions on Graphics</i> 44(4) (SIGGRAPH 2025).</li>
+      <li id="r-burley20">Brent Burley. 2020. Practical hash-based Owen scrambling. <i>Journal of Computer Graphics Techniques</i> 9(4). <a href="https://jcgt.org/published/0009/04/01/">jcgt.org</a>.</li>
+      <li id="r-burley18">Brent Burley, David Adler, Matt Jen-Yuan Chiang, Hank Driskill, Ralf Habel, Patrick Kelly, Peter Kutz, Yining Karl Li and Daniel Teece. 2018. The design and evolution of Disney's Hyperion renderer. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-caflisch97">Russel E. Caflisch, William Morokoff and Art B. Owen. 1997. Valuation of mortgage-backed securities using Brownian bridges to reduce effective dimension. <i>Journal of Computational Finance</i> 1(1).</li>
+      <li id="r-chandrasekhar60">Subrahmanyan Chandrasekhar. 1960. <i>Radiative Transfer.</i> Dover.</li>
+      <li id="r-christensen16">Per H. Christensen and Wojciech Jarosz. 2016. The path to path-traced movies. <i>Foundations and Trends in Computer Graphics and Vision</i> 10(2).</li>
+      <li id="r-christensen18b">Per Christensen, Julian Fong, Jonathan Shade, Wayne Wooten, Brenden Schubert, Andrew Kensler, Stephen Friedman, Charlie Kilpatrick, Cliff Ramshaw, Marc Bannister et al. 2018. RenderMan: an advanced path-tracing architecture for movie rendering. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-christensen18">Per Christensen, Andrew Kensler and Charlie Kilpatrick. 2018. Progressive multi-jittered sample sequences. <i>Computer Graphics Forum</i> 37(4), EGSR 2018.</li>
+      <li id="r-christensen93">Per H. Christensen, David H. Salesin and Tony D. DeRose. 1993. A continuous adjoint formulation for radiance transport. <i>Fourth Eurographics Workshop on Rendering</i>, 95–104.</li>
+      <li id="r-donnelly24">William Donnelly, Alan Wolfe, Judith Bütepage and Jon Valdés. 2024. FAST: filter-adapted spatio-temporal sampling for real-time rendering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1) (I3D 2024).</li>
+      <li id="r-epic">Epic Games. Path Tracer. <i>Unreal Engine documentation.</i> <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/path-tracer-in-unreal-engine">dev.epicgames.com</a>.</li>
+      <li id="r-fascione18">Luca Fascione, Johannes Hanika, Mark Leone, Marc Droske, Jorge Schwarzhaupt, Tomáš Davidovič, Andrea Weidlich and Johannes Meng. 2018. Manuka: a batch-shading architecture for spectral path tracing in movie production. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-forsythe50">George E. Forsythe and Richard A. Leibler. 1950. Matrix inversion by a Monte Carlo method. <i>Mathematical Tables and Other Aids to Computation</i> 4(31), 127–129.</li>
+      <li id="r-georgiev12">Iliyan Georgiev, Jaroslav Křivánek, Tomáš Davidovič and Philipp Slusallek. 2012. Light transport simulation with vertex connection and merging. <i>ACM Transactions on Graphics</i> 31(6) (SIGGRAPH Asia 2012).</li>
+      <li id="r-georgiev18">Iliyan Georgiev, Thiago Ize, Mike Farnsworth et al. 2018. Arnold: a brute-force production path tracer. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-hachisuka08">Toshiya Hachisuka, Shinji Ogaki and Henrik Wann Jensen. 2008. Progressive photon mapping. <i>ACM Transactions on Graphics</i> 27(5) (SIGGRAPH Asia 2008).</li>
+      <li id="r-hammersley64">John M. Hammersley and David C. Handscomb. 1964. <i>Monte Carlo Methods.</i> Methuen, London; Wiley, New York.</li>
+      <li id="r-hart20">David Hart, Matt Pharr, Thomas Müller, Ward Lopes, Morgan McGuire and Peter Shirley. 2020. Practical product sampling by fitting and composing warps. <i>Computer Graphics Forum</i> 39(4), EGSR 2020.</li>
+      <li id="r-heckbert90">Paul S. Heckbert. 1990. Adaptive radiosity textures for bidirectional ray tracing. <i>SIGGRAPH '90</i>, Computer Graphics 24(4), 145–154.</li>
+      <li id="r-heitz19b">Eric Heitz and Laurent Belcour. 2019. Distributing Monte Carlo errors as a blue noise in screen space by permuting pixel seeds between frames. <i>Computer Graphics Forum</i> 38(4), EGSR 2019.</li>
+      <li id="r-heitz19">Eric Heitz, Laurent Belcour, Victor Ostromoukhov, David Coeurjolly and Jean-Claude Iehl. 2019. A low-discrepancy sampler that distributes Monte Carlo errors as a blue noise in screen space. <i>SIGGRAPH 2019 Talks</i>.</li>
+      <li id="r-immel86">David S. Immel, Michael F. Cohen and Donald P. Greenberg. 1986. A radiosity method for non-diffuse environments. <i>SIGGRAPH '86</i>, Computer Graphics 20(4), 133–142.</li>
+      <li id="r-jakob19">Wenzel Jakob and Johannes Hanika. 2019. A low-dimensional function space for efficient spectral upsampling. <i>Computer Graphics Forum</i> 38(2), Eurographics 2019.</li>
+      <li id="r-jakob22">Wenzel Jakob, Sébastien Speierer, Nicolas Roussel, Merlin Nimier-David, Delio Vicini, Tizian Zeltner, Baptiste Nicolet, Miguel Crespo, Vincent Leroy and Ziyi Zhang. 2022. <i>Mitsuba 3 renderer.</i> <a href="https://mitsuba-renderer.org">mitsuba-renderer.org</a>.</li>
+      <li id="r-jarosz12">Wojciech Jarosz, Volker Schönefeld, Leif Kobbelt and Henrik Wann Jensen. 2012. Theory, analysis and applications of 2D global illumination. <i>ACM Transactions on Graphics</i> 31(5).</li>
+      <li id="r-jarosz19">Wojciech Jarosz, Afnan Enayet, Andrew Kensler, Charlie Kilpatrick and Per Christensen. 2019. Orthogonal array sampling for Monte Carlo rendering. <i>Computer Graphics Forum</i> 38(4), EGSR 2019.</li>
+      <li id="r-joe08">Stephen Joe and Frances Y. Kuo. 2008. Constructing Sobol sequences with better two-dimensional projections. <i>SIAM Journal on Scientific Computing</i> 30(5), 2635–2654.</li>
+      <li id="r-kajiya86">James T. Kajiya. 1986. The rendering equation. <i>SIGGRAPH '86</i>, Computer Graphics 20(4), 143–150.</li>
+      <li id="r-kelemen02">Csaba Kelemen, László Szirmay-Kalos, György Antal and Ferenc Csonka. 2002. A simple and robust mutation strategy for the Metropolis light transport algorithm. <i>Computer Graphics Forum</i> 21(3), Eurographics 2002.</li>
+      <li id="r-kollig02">Thomas Kollig and Alexander Keller. 2002. Efficient multidimensional sampling. <i>Computer Graphics Forum</i> 21(3), Eurographics 2002, 557–563.</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to physically based rendering. <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">Course page</a>.</li>
+      <li id="r-laine11">Samuli Laine and Tero Karras. 2011. Stratified sampling for stochastic transparency. <i>Computer Graphics Forum</i> 30(4), EGSR 2011.</li>
+      <li id="r-lin22">Daqi Lin, Markus Kettunen, Benedikt Bitterli, Jacopo Pantaleoni, Cem Yuksel and Chris Wyman. 2022. Generalized resampled importance sampling: foundations of ReSTIR. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-malley88">Thomas J. V. Malley. 1988. <i>A Shading Method for Computer Generated Images.</i> Master's thesis, University of Utah.</li>
+      <li id="r-meyer86">Gary W. Meyer, Holly E. Rushmeier, Michael F. Cohen, Donald P. Greenberg and Kenneth E. Torrance. 1986. An experimental evaluation of computer graphics imagery. <i>ACM Transactions on Graphics</i> 5(1), 30–50.</li>
+      <li id="r-misso22">Zackary Misso, Benedikt Bitterli, Iliyan Georgiev and Wojciech Jarosz. 2022. Unbiased and consistent rendering using biased estimators. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-mitchell96">Don P. Mitchell. 1996. Consequences of stratified sampling in graphics. <i>Proceedings of SIGGRAPH 96</i>, 277–280.</li>
+      <li id="r-muller19">Thomas Müller, Brian McWilliams, Fabrice Rousselle, Markus Gross and Jan Novák. 2019. Neural importance sampling. <i>ACM Transactions on Graphics</i> 38(5).</li>
+      <li id="r-muller20">Thomas Müller, Fabrice Rousselle, Alexander Keller and Jan Novák. 2020. Neural control variates. <i>ACM Transactions on Graphics</i> 39(6) (SIGGRAPH Asia 2020).</li>
+      <li id="r-nicodemus77">Fred E. Nicodemus, Joseph C. Richmond, Jack J. Hsia, Irving W. Ginsberg and Thomas Limperis. 1977. <i>Geometrical Considerations and Nomenclature for Reflectance.</i> NBS Monograph 160.</li>
+      <li id="r-niederreiter92">Harald Niederreiter. 1992. <i>Random Number Generation and Quasi-Monte Carlo Methods.</i> SIAM.</li>
+      <li id="r-novak18">Jan Novák, Iliyan Georgiev, Johannes Hanika and Wojciech Jarosz. 2018. Monte Carlo methods for volumetric light transport simulation. <i>Computer Graphics Forum</i> 37(2), Eurographics 2018 state of the art report.</li>
+      <li id="r-nvidia">NVIDIA. RTX Path Tracing, a code sample. <a href="https://github.com/NVIDIA-RTX/RTXPT">github.com/NVIDIA-RTX/RTXPT</a>.</li>
+      <li id="r-ostromoukhov24">Victor Ostromoukhov, Nicolas Bonneel, David Coeurjolly and Jean-Claude Iehl. 2024. Quad-optimized low-discrepancy sequences. <i>SIGGRAPH 2024 Conference Papers</i>.</li>
+      <li id="r-owen95">Art B. Owen. 1995. Randomly permuted (t,m,s)-nets and (t,s)-sequences. In <i>Monte Carlo and Quasi-Monte Carlo Methods in Scientific Computing</i>, Lecture Notes in Statistics 106, Springer, 299–317.</li>
+      <li id="r-owen97a">Art B. Owen. 1997a. Monte Carlo variance of scrambled net quadrature. <i>SIAM Journal on Numerical Analysis</i> 34(5), 1884–1910.</li>
+      <li id="r-owen97b">Art B. Owen. 1997b. Scrambled net variance for integrals of smooth functions. <i>The Annals of Statistics</i> 25(4), 1541–1562.</li>
+      <li id="r-owen98">Art B. Owen. 1998. Latin supercube sampling for very high-dimensional simulations. <i>ACM Transactions on Modeling and Computer Simulation</i> 8(1), 71–102.</li>
+      <li id="r-owen05">Art B. Owen. 2005. Multidimensional variation for quasi-Monte Carlo. In <i>Contemporary Multivariate Analysis and Design of Experiments: In Celebration of Professor Kai-Tai Fang's 65th Birthday</i>, ed. J. Fan and G. Li, World Scientific, 49–74.</li>
+      <li id="r-owen22">Art B. Owen. 2022. On dropping the first Sobol' point. In <i>Monte Carlo and Quasi-Monte Carlo Methods 2020</i>, Springer. arXiv:2008.08051.</li>
+      <li id="r-pattanaik95">Sumanta N. Pattanaik and Sudhir P. Mudur. 1995. Adjoint equations and random walks for illumination computation. <i>ACM Transactions on Graphics</i> 14(1), 77–102.</li>
+      <li id="r-paulin21">Loïs Paulin, David Coeurjolly, Jean-Claude Iehl, Nicolas Bonneel, Alexander Keller and Victor Ostromoukhov. 2021. Cascaded Sobol' sampling. <i>ACM Transactions on Graphics</i> 40(6) (SIGGRAPH Asia 2021).</li>
+      <li id="r-pharr23">Matt Pharr, Wenzel Jakob and Greg Humphreys. 2023. <i>Physically Based Rendering: From Theory to Implementation</i>, 4th edition. MIT Press. <a href="https://pbr-book.org/">pbr-book.org</a>.</li>
+      <li id="r-rath22">Alexander Rath, Pascal Grittmann, Sebastian Herholz, Philippe Weier and Philipp Slusallek. 2022. EARS: efficiency-aware Russian roulette and splitting. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-rousselle16">Fabrice Rousselle, Wojciech Jarosz and Jan Novák. 2016. Image-space control variates for rendering. <i>ACM Transactions on Graphics</i> 35(6) (SIGGRAPH Asia 2016).</li>
+      <li id="r-shirley97">Peter Shirley and Kenneth Chiu. 1997. A low distortion map between disk and square. <i>Journal of Graphics Tools</i> 2(3), 45–52.</li>
+      <li id="r-smits00">Brian Smits and Henrik Wann Jensen. 2000. <i>Global Illumination Test Scenes.</i> Technical Report UUCS-00-013, University of Utah.</li>
+      <li id="r-sobol67">Ilya M. Sobol. 1967. On the distribution of points in a cube and the approximate evaluation of integrals. <i>USSR Computational Mathematics and Mathematical Physics</i> 7(4).</li>
+      <li id="r-steinberg21">Shlomi Steinberg and Ling-Qi Yan. 2021. A generic framework for physical light transport. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021).</li>
+      <li id="r-talbot05">Justin F. Talbot, David Cline and Parris Egbert. 2005. Importance resampling for global illumination. <i>Rendering Techniques 2005</i> (EGSR).</li>
+      <li id="r-ulbricht06">Christiane Ulbricht, Alexander Wilkie and Werner Purgathofer. 2006. Verification of physically based rendering algorithms. <i>Computer Graphics Forum</i> 25(2), 237–255.</li>
+      <li id="r-veach97">Eric Veach. 1997. <i>Robust Monte Carlo Methods for Light Transport Simulation.</i> PhD thesis, Stanford University.</li>
+      <li id="r-veach95">Eric Veach and Leonidas J. Guibas. 1995. Optimally combining sampling techniques for Monte Carlo rendering. <i>Proceedings of SIGGRAPH 95</i>, 419–428.</li>
+      <li id="r-veach97b">Eric Veach and Leonidas J. Guibas. 1997. Metropolis light transport. <i>Proceedings of SIGGRAPH 97</i>, 65–76.</li>
+      <li id="r-vorba16">Jiří Vorba and Jaroslav Křivánek. 2016. Adjoint-driven Russian roulette and splitting in light transport simulation. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016).</li>
+      <li id="r-vorba14">Jiří Vorba, Ondřej Karlík, Martin Šik, Tobias Ritschel and Jaroslav Křivánek. 2014. On-line learning of parametric mixture models for light transport simulation. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014).</li>
+      <li id="r-wolfe22">Alan Wolfe, Nathan Morrical, Tomas Akenine-Möller and Ravi Ramamoorthi. 2022. Spatiotemporal blue noise masks. <i>Eurographics Symposium on Rendering 2022</i>, 117–126.</li>
+      <li id="r-wyman23">Chris Wyman, Markus Kettunen, Daqi Lin, Benedikt Bitterli, Cem Yuksel, Wojciech Jarosz, Pawel Kozlowski and Giovanni De Francesco. 2023. A gentle introduction to ReSTIR: path reuse in real-time. <i>SIGGRAPH 2023 Courses</i>. <a href="https://intro-to-restir.cwyman.org/">Course page</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="01-light.html"><span>Chapter 1</span>Light and its measure</a>
+    <a class="next" href="03-microfacets.html"><span>Chapter 3</span>Microfacets</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Baked light | Drawing Light</title>
+<meta name="description" content="Baked indirect light: what a lightmap texel must answer at a tilted normal, spherical harmonics and hemispherical bases, the texel's two moments and five ways to read them, why the storage must be linear in the light, probe grids with depth moments, and occlusion by what moves.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch12.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 12</p>
+    <h1>Baked light</h1>
+    <p class="lede">Most of the light in a room has bounced at least once, and most of the room never moves. A bake
+    computes that bounce light once, with the path tracer, and stores it where the real-time frame can read it in a
+    few texture fetches. The hard questions are what to store, how to read it at a normal the bake never saw, and
+    what to do about the things the bake could not see.</p>
+  </header>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="split"><span class="sn">12.1</span>What is baked, and what is not</h2>
+  <p>Split the light arriving at a point \(\x\) into what comes straight from a lamp and everything else:</p>
+  $$\qb{L_i}(\x,\omega) = \qy{L_{\text{lamp}}}(\x,\omega) + \qb{L_{\text{rest}}}(\x,\omega). \tag{12.1}$$
+  <p>The first term is small in solid angle, bright, and the part of the frame that most needs to be exact: the
+  edge of a shadow, the falloff of a lamp across a wall. It is computed every frame, with a ray-traced shadow for
+  each lamp (<a href="10-many-lights.html">chapter 10</a>). The second term is everything else: the sky, emissive
+  surfaces, and light that has bounced off walls, including light that left a lamp and bounced. It changes slowly
+  across a surface and is expensive to compute, which makes it the term worth precomputing.</p>
+  <p>A bake is only valid for what holds still. A character who stood in a room while it was baked would leave a
+  permanent shadow on the floor, so the bake's rays pass through everything that can move: the baked light holds
+  the walls, floors and fixed props, and nothing else. What moves then needs two things from the bake: light at
+  places that have no lightmap, which is what probe grids are for (section 12.7), and the shadow it casts on the
+  baked bounce light, which a short traced ray restores (section 12.8). Figure 12.1 is the whole contract in one
+  picture.</p>
+
+  <figure class="wide" id="fig-12-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 372" role="img" aria-label="A cross-section of a room with a window on the left, a lamp under the ceiling, a crate, and a moving figure on the right. A yellow path runs from the lamp to the floor and up to the eye: computed every frame, exactly. Blue paths, from the sky through the window to the floor and then to the eye, and from the lamp to the floor, up to the ceiling and then to the eye, are baked. A dashed blue bake ray passes straight through the moving figure; a probe above the figure lights it; a short orange ray from the floor beside it finds it and restores its shadow on the baked light.">
+      <defs>
+        <marker id="c1y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+        <marker id="c1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+        <marker id="c1o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-o"/></marker>
+      </defs>
+      <rect x="8" y="92" width="62" height="112" class="f-b" opacity=".14"/>
+      <text x="14" y="84" class="lab" font-size="15">the sky</text>
+      <path d="M80 56H690M40 320H730M80 56V112M80 196V320M690 56V320" class="surf" stroke-width="1.8"/>
+      <path d="M80 112V196" class="ax" stroke-width="1" stroke-dasharray="3 4"/>
+      <rect x="92" y="284" width="58" height="36" class="f-m" opacity=".5"/>
+      <text x="121" y="342" class="t-m" font-size="13" text-anchor="middle">still: in the bake</text>
+      <path d="M470 56V76" class="s-m" stroke-width="1.2"/>
+      <circle cx="470" cy="85" r="19" class="f-y" opacity=".18"/>
+      <circle cx="470" cy="85" r="8" class="f-y"/>
+      <text x="494" y="90" class="lab" font-size="15">a lamp</text>
+      <circle cx="380" cy="100" r="11" class="s-g nf" stroke-width="1.6"/>
+      <circle cx="380" cy="100" r="4.5" class="f-g"/>
+      <text x="362" y="88" class="t-g" font-size="15" text-anchor="end">the eye</text>
+      <path d="M22 106L80 130L200 320L371 107" class="s-b nf" stroke-width="2.4" marker-end="url(#c1b)"/>
+      <path d="M472 94L500 320L430 56L389 92" class="s-b nf" stroke-width="2.4" marker-end="url(#c1b)"/>
+      <path d="M465 93L300 320L375 111" class="s-y nf" stroke-width="2.6" marker-end="url(#c1y)"/>
+      <text x="356" y="266" class="t-y" font-size="13">every frame, exact</text>
+      <text x="152" y="236" class="t-b" font-size="14">baked</text>
+      <text x="508" y="252" class="t-b" font-size="14">baked</text>
+      <path d="M540 320L680 56" class="s-b nf" stroke-width="1.3" stroke-dasharray="4 4"/>
+      <text x="684" y="72" class="t-b" font-size="13" text-anchor="end">bake rays pass through it</text>
+      <rect x="560" y="196" width="40" height="124" rx="20" class="f-m" opacity=".3"/>
+      <rect x="560" y="196" width="40" height="124" rx="20" class="s-w nf" stroke-width="1.2" stroke-dasharray="5 4" opacity=".75"/>
+      <circle cx="580" cy="140" r="7" class="f-b"/>
+      <circle cx="580" cy="140" r="11" class="s-b nf" stroke-width="1"/>
+      <path d="M580 151V192" class="s-b" stroke-width="1.2" stroke-dasharray="2 3"/>
+      <text x="564" y="134" class="t-b" font-size="13" text-anchor="end">a probe</text>
+      <text x="564" y="150" class="t-b" font-size="13" text-anchor="end">lights it</text>
+      <text x="580" y="342" class="t-m" font-size="14" text-anchor="middle">what moves</text>
+      <path d="M640 320L604 292" class="s-o nf" stroke-width="2.2" marker-end="url(#c1o)"/>
+      <text x="660" y="364" class="t-o" font-size="13" text-anchor="middle">a short ray finds its shadow</text>
+      <path d="M106 26h28" class="s-y nf" stroke-width="2.6"/>
+      <text x="142" y="31" font-size="15"><tspan class="m">L</tspan><tspan font-size="11" dy="4">lamp</tspan><tspan dy="-4" class="t-m">: every frame, with its ray-traced shadow</tspan></text>
+      <path d="M470 26h28" class="s-b nf" stroke-width="2.4"/>
+      <text x="506" y="31" font-size="15"><tspan class="m">L</tspan><tspan font-size="11" dy="4">rest</tspan><tspan dy="-4" class="t-m">: baked, once</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 12.1</span> The split of (12.1), drawn. A lamp's light that reaches a surface
+    directly is computed every frame; every other path, the sky's and the lamp's once it has bounced, comes from the
+    bake. What moves is invisible to the bake, lit by probes, and given back its shadow by a short traced
+    ray.</figcaption>
+  </figure>
+
+  <p>Light is linear in its sources, so the bake can also be split along them. A lamp that can be switched gets a
+  layer of its own; the frame adds the layers it needs, each scaled by its lamp's current brightness (per colour
+  channel, for a lamp whose colour changes), and the sum is the bake of that combination, exactly up to the
+  clean-up of outliers in section 12.6. A door is different. It adds no light; it changes the paths every other
+  source's light can take, so its states are selected, or blended as an approximation, never summed, and since every
+  lamp's bounce depends on the door, doors and switchable lamps multiply the number of bakes unless each door stores
+  only the change it makes. <a class="cite" href="#r-seyb20">Seyb et al. (2020)</a> published and shipped this pair on top of a
+  static bake: lights switched individually at run time, and precomputed changes for doors that open and close.
+  Both rest on one requirement, that everything stored is linear in the light, and it will decide the choice of
+  representation.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Wherever a scene has a bake, the diffuse light in the frame is every lamp
+    shaded without sampling, with its ray-traced shadow, plus the lightmaps, plus a probe grid for what has no lightmap.
+    Specular light comes from a ray-traced reflection, which reads the bake where it lands
+    (<a href="11-indirect-light.html">chapter 11</a>). A scene without a bake falls back to the run-time ray-traced
+    indirect light of <a href="11-indirect-light.html">chapter 11</a>.</p>
+  </div>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="question"><span class="sn">12.2</span>The question a texel must answer</h2>
+  <p>A lightmap texel is a small patch of surface at \(\x\) with geometric normal \(\n_v\). If the surface were
+  flat and matte, one number would do: its irradiance \(E(\n_v)\). A normal map breaks that. Each pixel's shading
+  normal \(\n\) is tilted away from \(\n_v\) by a texture far finer than the lightmap, and its irradiance depends on
+  where the light comes from. The irradiance the pixel should receive is the light of the texel's hemisphere, seen
+  by the tilted normal:</p>
+  $$E(\n) = \int_{H(\n_v)}\qb{L_i}(\omega)\,\max(0,\,\n\cdot\omega)\,\dd\omega. \tag{12.2}$$
+  <p>The domain is still \(H(\n_v)\): the surface blocks every direction below its geometric horizon, whichever
+  way the normal map tilts the shading normal. This <em>hemispherical occlusion</em> is what makes the problem
+  subtle: the light stops dead at the horizon, a step that a few smooth functions cannot hold, and any
+  representation that lets light leak back below the horizon lights a tilted normal from inside the wall.</p>
+  <p>Equation (12.2) is a convention, not physics. A normal map pretends that one flat facet has many orientations;
+  a real bumpy surface would also shadow and light itself, and the irradiance of a normal that does not exist has
+  no ground truth (<a class="cite" href="#r-roughton24">Roughton et al. 2024</a>, section 4). <a class="cite" href="#r-schussler17">Schüssler et al. (2017)</a> give a microfacet model of
+  normal maps that a path tracer can follow consistently. For a lightmap, (12.2) is the standard idealisation, and a
+  reference judges a read fairly only if it makes the same one.</p>
+
+  <h3>The hemisphere light</h3>
+  <p>Take the simplest light there is, a uniform radiance \(C\) over the whole hemisphere, and tilt the normal by
+  \(t\), so \(\n\cdot\n_v = \cos t\). Split the clamped cosine as \(\max(0,x) = \tfrac12(x + |x|)\):</p>
+  $$E(\n) = \frac{C}{2}\int_{H(\n_v)}\n\cdot\omega\,\dd\omega + \frac{C}{2}\int_{H(\n_v)}|\n\cdot\omega|\,\dd\omega.$$
+  <p>The first integral is \(\n\) dotted with the hemisphere's first moment, \(\pi\n_v\). The second is half of
+  \(\int_{S^2}|\n\cdot\omega|\,\dd\omega = 2\pi\), because the map \(\omega\mapsto-\omega\) carries
+  \(H(\n_v)\) onto the other hemisphere without changing \(|\n\cdot\omega|\). So</p>
+  $$E(\n) = \frac{\pi C}{2}\,(1 + \n\cdot\n_v). \tag{12.3}$$
+  <p>A hemisphere light is not darkened by the cosine of the tilt but by the cosine's average with 1: a normal
+  tilted sideways, \(t = 90°\), keeps half the irradiance it had, where the cosine alone would leave none.</p>
+  <p>The same result prices what (12.2) leaves out. The directions below the geometric horizon that a tilted normal
+  can see look at the surface itself, whose radiance, if it is Lambertian with albedo \(\rho\), is
+  \(\rho E(\n_v)/\pi\). By (12.3) applied to the lower hemisphere, they add</p>
+  $$E_{\text{self}}(\n) = \rho\,E(\n_v)\,\frac{1 - \n\cdot\n_v}{2}, \tag{12.4}$$
+  <p>the <em>self-bounce</em> of <a class="cite" href="#r-roughton24">Roughton et al. (2024</a>, appendix A), derived
+  independently for Enlighten's directional irradiance (<a class="cite" href="#r-martin11">Martin 2011</a>). It needs only \(E(\n_v)\), and it
+  returns the energy that a bright, normal-mapped surface otherwise loses at every tilt.</p>
+
+  <h3>What the stored numbers must do</h3>
+  <div class="result">
+  <p>Three requirements follow from section 12.1 and from (12.2).</p>
+  <p><em>(i) Superposition.</em> The layers of switchable lamps must sum to the bake of their sum, so what is
+  stored must be linear in the light.</p>
+  <p><em>(ii) Filtering.</em> Bilinear reads between texels, the gutters copied around charts, and the stitching of
+  seams all combine stored values linearly. They act on the light itself only if the stored values are linear in
+  it.</p>
+  <p><em>(iii) Exact where it matters most, and never negative.</em> The normals of a normal map cluster around
+  \(\n_v\), so the read must return \(E(\n_v)\) exactly; and no tilt may ever receive negative light.</p>
+  </div>
+  <p>Every representation below is judged against these three.</p>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="bases"><span class="sn">12.3</span>What a texel can store</h2>
+
+  <h3>Spherical harmonics</h3>
+  <p>The classic answer projects the radiance onto spherical harmonics, \(\qb{L}(\omega) \approx \sum_{l,m}
+  L_{lm}Y_{lm}(\omega)\), and convolves with the clamped cosine. Because the clamped cosine is symmetric about
+  \(\n\), the Funk–Hecke theorem makes the convolution a scale per band (<a class="cite" href="#r-ramamoorthi01">Ramamoorthi and Hanrahan 2001</a>):</p>
+  $$E(\n) = \sum_{l}\hat A_l\sum_{m}L_{lm}\,Y_{lm}(\n),\qquad
+  \hat A_l = 2\pi\int_0^1 t\,P_l(t)\,\dd t, \tag{12.5}$$
+  <p>with \(P_l\) the Legendre polynomials, which gives \(\hat A_0 = \pi\), \(\hat A_1 = 2\pi/3\) and
+  \(\hat A_2 = \pi/4\). After that the factors collapse: \(\hat A_3 = 0\), \(\hat A_4 = -\pi/24\),
+  \(\hat A_5 = 0\), \(\hat A_6 = \pi/64\). The convolution is a low-pass filter so steep that nine coefficients per
+  colour, bands 0 to 2, reproduce the irradiance of natural light within a few percent on average (figure 12.2).</p>
+
+  <figure class="wide" id="fig-12-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="Left: the clamped cosine plotted against the angle from the normal, from 0 to 180 degrees: one at 0, falling to zero at 90 degrees and zero beyond. Rebuilt from bands 0 and 1 it is a quarter plus half the cosine, too low at 0 degrees and below zero beyond 120 degrees, shaded red; rebuilt from bands 0 to 2 it follows the clamped cosine closely, 6 percent high at 0, 9 percent of the peak at 90 degrees and 4 percent below zero at 122 degrees. Right: bars of the band factors over pi: 1, two thirds, a quarter, then 0, minus one twenty-fourth, 0 and one sixty-fourth.">
+      <path d="M56 66H386M56 146H386" class="grid" stroke-width="1"/>
+      <path d="M56 50V272M56 226H392" class="ax" stroke-width="1.2"/>
+      <text x="48" y="70" font-size="13" class="t-m" text-anchor="end">1</text>
+      <text x="48" y="150" font-size="13" class="t-m" text-anchor="end">0.5</text>
+      <text x="48" y="230" font-size="13" class="t-m" text-anchor="end">0</text>
+      <text x="56" y="290" font-size="13" class="t-m" text-anchor="middle">0°</text>
+      <text x="138.5" y="290" font-size="13" class="t-m" text-anchor="middle">45°</text>
+      <text x="221" y="290" font-size="13" class="t-m" text-anchor="middle">90°</text>
+      <text x="303.5" y="290" font-size="13" class="t-m" text-anchor="middle">135°</text>
+      <text x="386" y="290" font-size="13" class="t-m" text-anchor="middle">180°</text>
+      <text x="56" y="28" font-size="15" class="t-m">the kernel of (12.5), against the angle from <tspan font-weight="bold">n</tspan></text>
+      <path d="M276.0 226.0L276.0 226.0L277.9 227.2L279.7 228.4L281.6 229.6L283.5 230.8L285.3 232.0L287.2 233.1L289.1 234.3L290.9 235.4L292.8 236.5L294.6 237.6L296.5 238.7L298.4 239.7L300.2 240.8L302.1 241.8L304.0 242.8L305.8 243.8L307.7 244.8L309.6 245.7L311.4 246.7L313.3 247.6L315.2 248.5L317.0 249.4L318.9 250.2L320.7 251.1L322.6 251.9L324.5 252.7L326.3 253.4L328.2 254.2L330.1 254.9L331.9 255.6L333.8 256.3L335.7 257.0L337.5 257.6L339.4 258.3L341.3 258.9L343.1 259.4L345.0 260.0L346.8 260.5L348.7 261.0L350.6 261.5L352.4 262.0L354.3 262.4L356.2 262.8L358.0 263.2L359.9 263.5L361.8 263.9L363.6 264.2L365.5 264.5L367.4 264.7L369.2 265.0L371.1 265.2L372.9 265.4L374.8 265.5L376.7 265.7L378.5 265.8L380.4 265.9L382.3 265.9L384.1 266.0L386.0 266.0L386.0 226.0Z" class="f-r" opacity=".35"/>
+      <path d="M246.8 226.0L246.8 226.0L248.0 226.5L249.3 227.0L250.6 227.5L251.9 227.9L253.2 228.3L254.5 228.7L255.8 229.1L257.1 229.4L258.3 229.8L259.6 230.1L260.9 230.4L262.2 230.6L263.5 230.9L264.8 231.1L266.1 231.3L267.4 231.5L268.6 231.7L269.9 231.8L271.2 231.9L272.5 232.0L273.8 232.1L275.1 232.2L276.4 232.3L277.7 232.3L278.9 232.3L280.2 232.3L281.5 232.3L282.8 232.3L284.1 232.3L285.4 232.2L286.7 232.1L288.0 232.0L289.2 231.9L290.5 231.8L291.8 231.7L293.1 231.6L294.4 231.4L295.7 231.3L297.0 231.1L298.3 230.9L299.5 230.7L300.8 230.5L302.1 230.3L303.4 230.1L304.7 229.9L306.0 229.6L307.3 229.4L308.6 229.1L309.8 228.9L311.1 228.6L312.4 228.3L313.7 228.0L315.0 227.8L316.3 227.5L317.6 227.2L318.9 226.9L320.1 226.6L321.4 226.3L322.7 226.0L322.7 226.0Z" class="f-r" opacity=".6"/>
+      <path d="M56.0 66.0L58.8 66.1L61.5 66.2L64.2 66.5L67.0 66.9L69.8 67.4L72.5 68.0L75.2 68.7L78.0 69.5L80.8 70.4L83.5 71.5L86.2 72.6L89.0 73.8L91.8 75.2L94.5 76.6L97.2 78.2L100.0 79.8L102.8 81.6L105.5 83.4L108.2 85.4L111.0 87.4L113.8 89.6L116.5 91.8L119.2 94.1L122.0 96.6L124.8 99.1L127.5 101.7L130.2 104.3L133.0 107.1L135.8 109.9L138.5 112.9L141.2 115.9L144.0 118.9L146.8 122.1L149.5 125.3L152.2 128.6L155.0 132.0L157.8 135.4L160.5 138.9L163.2 142.4L166.0 146.0L168.8 149.7L171.5 153.4L174.2 157.1L177.0 160.9L179.8 164.8L182.5 168.7L185.2 172.6L188.0 176.6L190.8 180.6L193.5 184.6L196.2 188.6L199.0 192.7L201.8 196.8L204.5 201.0L207.2 205.1L210.0 209.3L212.8 213.4L215.5 217.6L218.2 221.8L221.0 226.0L223.8 226.0L226.5 226.0L229.2 226.0L232.0 226.0L234.8 226.0L237.5 226.0L240.2 226.0L243.0 226.0L245.8 226.0L248.5 226.0L251.2 226.0L254.0 226.0L256.8 226.0L259.5 226.0L262.2 226.0L265.0 226.0L267.8 226.0L270.5 226.0L273.2 226.0L276.0 226.0L278.8 226.0L281.5 226.0L284.2 226.0L287.0 226.0L289.8 226.0L292.5 226.0L295.2 226.0L298.0 226.0L300.8 226.0L303.5 226.0L306.2 226.0L309.0 226.0L311.8 226.0L314.5 226.0L317.2 226.0L320.0 226.0L322.8 226.0L325.5 226.0L328.2 226.0L331.0 226.0L333.8 226.0L336.5 226.0L339.2 226.0L342.0 226.0L344.8 226.0L347.5 226.0L350.2 226.0L353.0 226.0L355.8 226.0L358.5 226.0L361.2 226.0L364.0 226.0L366.8 226.0L369.5 226.0L372.2 226.0L375.0 226.0L377.8 226.0L380.5 226.0L383.2 226.0L386.0 226.0" class="s-w nf" stroke-width="2.6"/>
+      <path d="M56.0 106.0L58.8 106.0L61.5 106.1L64.2 106.2L67.0 106.4L69.8 106.7L72.5 107.0L75.2 107.3L78.0 107.7L80.8 108.2L83.5 108.7L86.2 109.3L89.0 109.9L91.8 110.6L94.5 111.3L97.2 112.1L100.0 112.9L102.8 113.8L105.5 114.7L108.2 115.7L111.0 116.7L113.8 117.8L116.5 118.9L119.2 120.1L122.0 121.3L124.8 122.5L127.5 123.8L130.2 125.2L133.0 126.5L135.8 128.0L138.5 129.4L141.2 130.9L144.0 132.5L146.8 134.0L149.5 135.7L152.2 137.3L155.0 139.0L157.8 140.7L160.5 142.4L163.2 144.2L166.0 146.0L168.8 147.8L171.5 149.7L174.2 151.6L177.0 153.5L179.8 155.4L182.5 157.3L185.2 159.3L188.0 161.3L190.8 163.3L193.5 165.3L196.2 167.3L199.0 169.4L201.8 171.4L204.5 173.5L207.2 175.6L210.0 177.6L212.8 179.7L215.5 181.8L218.2 183.9L221.0 186.0L223.8 188.1L226.5 190.2L229.2 192.3L232.0 194.4L234.8 196.4L237.5 198.5L240.2 200.6L243.0 202.6L245.8 204.7L248.5 206.7L251.2 208.7L254.0 210.7L256.8 212.7L259.5 214.7L262.2 216.6L265.0 218.5L267.8 220.4L270.5 222.3L273.2 224.2L276.0 226.0L278.8 227.8L281.5 229.6L284.2 231.3L287.0 233.0L289.8 234.7L292.5 236.3L295.2 238.0L298.0 239.5L300.8 241.1L303.5 242.6L306.2 244.0L309.0 245.5L311.8 246.8L314.5 248.2L317.2 249.5L320.0 250.7L322.8 251.9L325.5 253.1L328.2 254.2L331.0 255.3L333.8 256.3L336.5 257.3L339.2 258.2L342.0 259.1L344.8 259.9L347.5 260.7L350.2 261.4L353.0 262.1L355.8 262.7L358.5 263.3L361.2 263.8L364.0 264.3L366.8 264.7L369.5 265.0L372.2 265.3L375.0 265.6L377.8 265.8L380.5 265.9L383.2 266.0L386.0 266.0" class="s-v nf" stroke-width="2" stroke-dasharray="6 4"/>
+      <path d="M56.0 56.0L58.8 56.1L61.5 56.3L64.2 56.7L67.0 57.3L69.8 58.0L72.5 58.8L75.2 59.8L78.0 61.0L80.8 62.3L83.5 63.7L86.2 65.3L89.0 67.1L91.8 68.9L94.5 70.9L97.2 73.1L100.0 75.3L102.8 77.7L105.5 80.2L108.2 82.8L111.0 85.5L113.8 88.3L116.5 91.2L119.2 94.1L122.0 97.2L124.8 100.3L127.5 103.5L130.2 106.8L133.0 110.1L135.8 113.5L138.5 116.9L141.2 120.4L144.0 123.9L146.8 127.4L149.5 131.0L152.2 134.5L155.0 138.1L157.8 141.6L160.5 145.2L163.2 148.7L166.0 152.2L168.8 155.8L171.5 159.2L174.2 162.7L177.0 166.1L179.8 169.4L182.5 172.7L185.2 175.9L188.0 179.1L190.8 182.2L193.5 185.3L196.2 188.2L199.0 191.1L201.8 193.9L204.5 196.6L207.2 199.3L210.0 201.8L212.8 204.3L215.5 206.6L218.2 208.9L221.0 211.0L223.8 213.0L226.5 215.0L229.2 216.8L232.0 218.5L234.8 220.2L237.5 221.7L240.2 223.1L243.0 224.4L245.8 225.6L248.5 226.7L251.2 227.7L254.0 228.6L256.8 229.3L259.5 230.0L262.2 230.6L265.0 231.1L267.8 231.5L270.5 231.9L273.2 232.1L276.0 232.2L278.8 232.3L281.5 232.3L284.2 232.3L287.0 232.1L289.8 231.9L292.5 231.6L295.2 231.3L298.0 231.0L300.8 230.5L303.5 230.1L306.2 229.6L309.0 229.0L311.8 228.5L314.5 227.9L317.2 227.3L320.0 226.6L322.8 226.0L325.5 225.3L328.2 224.7L331.0 224.0L333.8 223.4L336.5 222.7L339.2 222.1L342.0 221.5L344.8 220.9L347.5 220.3L350.2 219.8L353.0 219.2L355.8 218.8L358.5 218.3L361.2 217.9L364.0 217.5L366.8 217.2L369.5 216.9L372.2 216.6L375.0 216.4L377.8 216.2L380.5 216.1L383.2 216.0L386.0 216.0" class="s-b nf" stroke-width="2.4"/>
+      <circle cx="56" cy="56" r="3.5" class="f-b"/><text x="66" y="50" font-size="13" class="t-b">6% high</text>
+      <circle cx="221" cy="211" r="3.5" class="f-b"/><path d="M229 196L223 207" class="s-b" stroke-width="1"/><text x="226" y="190" font-size="13" class="t-b">9% of the peak at 90°</text>
+      <circle cx="280.1" cy="232.3" r="3.5" class="f-r"/><path d="M262 252L277 236" class="s-r" stroke-width="1"/><text x="258" y="262" font-size="13" class="t-r" text-anchor="end">−4% at 122°</text>
+      <path d="M56 314h24" class="s-w nf" stroke-width="2.6"/><text x="86" y="319" font-size="14" class="t-m">the clamped cosine</text>
+      <path d="M232 314h24" class="s-v nf" stroke-width="2" stroke-dasharray="6 4"/><text x="262" y="319" font-size="14" class="t-m">from bands 0–1</text>
+      <path d="M56 336h24" class="s-b nf" stroke-width="2.4"/><text x="86" y="341" font-size="14" class="t-m">from bands 0–2</text>
+      <path d="M232 330h24v10h-24z" class="f-r" opacity=".5"/><text x="262" y="341" font-size="14" class="t-m">below zero</text>
+      <path d="M430 240H740" class="ax" stroke-width="1.2"/>
+      <path d="M430 90H740" class="grid" stroke-width="1"/>
+      <text x="424" y="94" font-size="13" class="t-m" text-anchor="end">π</text>
+      <text x="424" y="244" font-size="13" class="t-m" text-anchor="end">0</text>
+      <rect x="446" y="90" width="28" height="150" class="f-b"/>
+      <rect x="488" y="140" width="28" height="100" class="f-b"/>
+      <rect x="530" y="202.5" width="28" height="37.5" class="f-b"/>
+      <rect x="572" y="239" width="28" height="2" class="f-m"/>
+      <rect x="614" y="240" width="28" height="6.25" class="f-m"/>
+      <rect x="656" y="239" width="28" height="2" class="f-m"/>
+      <rect x="698" y="237.7" width="28" height="2.3" class="f-m"/>
+      <text x="460" y="82" font-size="14" text-anchor="middle">π</text>
+      <text x="502" y="132" font-size="14" text-anchor="middle">2π/3</text>
+      <text x="544" y="194" font-size="14" text-anchor="middle">π/4</text>
+      <text x="586" y="230" font-size="14" text-anchor="middle" class="t-m">0</text>
+      <text x="628" y="266" font-size="14" text-anchor="middle" class="t-m">−π/24</text>
+      <text x="670" y="230" font-size="14" text-anchor="middle" class="t-m">0</text>
+      <text x="712" y="228" font-size="14" text-anchor="middle" class="t-m">π/64</text>
+      <text x="430" y="290" font-size="15" text-anchor="end" class="m">l</text><text x="460" y="290" font-size="14" text-anchor="middle" class="t-m">0</text>
+      <text x="502" y="290" font-size="14" text-anchor="middle" class="t-m">1</text>
+      <text x="544" y="290" font-size="14" text-anchor="middle" class="t-m">2</text>
+      <text x="586" y="290" font-size="14" text-anchor="middle" class="t-m">3</text>
+      <text x="628" y="290" font-size="14" text-anchor="middle" class="t-m">4</text>
+      <text x="670" y="290" font-size="14" text-anchor="middle" class="t-m">5</text>
+      <text x="712" y="290" font-size="14" text-anchor="middle" class="t-m">6</text>
+      <text x="432" y="40" font-size="15" class="t-m">the band factors, kept and dropped</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 12.2</span> The clamped cosine is the kernel of (12.5), and its band factors
+    fall away after band 2, so three bands rebuild it closely: irradiance is the light seen through a low-pass
+    filter. Two bands blur it and leave a quarter of its peak below zero behind the normal.</figcaption>
+  </figure>
+
+  <p>A single directional light is the hardest case, and its L2 irradiance is exactly the kernel rebuilt from three
+  bands. With \(t = \n\cdot\mathbf d\) and the light's irradiance at normal incidence as the unit,</p>
+  $$E_{L2}(t) = \frac{3}{32} + \frac{t}{2} + \frac{15}{32}\,t^2, \tag{12.6}$$
+  <p>6% too bright facing the light, 9.4% of the peak where the truth is zero at \(t = 0\), and 4% of the peak below
+  zero at its minimum, 122° from the light: under a tenth of the peak everywhere, in line with the analyses of
+  <a class="cite" href="#r-ramamoorthi01">Ramamoorthi and Hanrahan (2001)</a> and <a class="cite" href="#r-basri03">Basri and Jacobs (2003)</a>. Four coefficients, L1, give \(\tfrac14 + \tfrac t2\): a
+  quarter too dim facing the light, and a quarter of the peak below zero facing away. The radiance itself rings far
+  worse: the L2 projection of one direction is \(\tfrac{1}{4\pi}\big(-\tfrac32 + 3t + \tfrac{15}{2}t^2\big)\), whose
+  negative lobe reaches a fifth of its peak, which matters wherever radiance rather than irradiance is integrated
+  (section 12.8). Windowing the bands trades the overshoot for blur (<a class="cite" href="#r-sloan08">Sloan 2008</a>), and
+  <a class="cite" href="#r-sloan17">Sloan (2017)</a> finds, for each L2 irradiance, the least windowing that a conservative bound
+  shows keeps it non-negative. Radiance and irradiance
+  coefficients hold the same information at these orders: an irradiance coefficient is \(\hat A_l\) times the
+  radiance one, and \(\hat A_l\) is non-zero for \(l \le 2\), so a store can hold either and convert by a scale per
+  band.</p>
+
+  <h3>Bases made for a hemisphere</h3>
+  <p>A lightmap texel only ever sees one hemisphere. A full-sphere basis must then reproduce the step to zero at the
+  horizon too, and the ringing of truncating that step lands in the hemisphere that matters; a full-sphere fit of
+  irradiance at L2 also spends its accuracy on normals inside the wall that are never read. Several bases are built
+  for the hemisphere instead.</p>
+  <ul>
+    <li>Valve's <em>radiosity normal mapping</em> (<a class="cite" href="#r-mctaggart04">McTaggart 2004</a>; <a class="cite" href="#r-mitchell06">Mitchell, McTaggart and Green 2006</a>), shipped in
+    Half-Life 2, stores three colours along three orthonormal tangent-space directions, each tilted
+    \(\arccos(1/\sqrt3) \approx 54.7°\) from the normal, and blends them by weights from the normal's dot product
+    with each: cheap, but coarse between the three.</li>
+    <li>The <em>H-basis</em> (<a class="cite" href="#r-habel10">Habel and Wimmer 2010</a>) is built from spherical harmonics restricted to the
+    hemisphere, the \(z\)-function shifted to \(2\cos\theta - 1\), which leaves them orthogonal there, and then
+    normalised: four or six functions, the six approaching the accuracy of nine spherical harmonics. The
+    hemispherical harmonics of <a class="cite" href="#r-gautron04">Gautron et al. (2004)</a> shift every function instead, which
+    makes all but the zonal ones non-polynomial, so their first four do not span the linear functions.</li>
+    <li><em>HLSH</em> (<a class="cite" href="#r-roughton24">Roughton et al. 2024</a>) takes the four functions \(z\), \(1 - z\), \(x\), \(y\) of
+    the texel's frame and puts the irradiance at \(\n_v\) into the first coefficient, so it is exact there by
+    construction. Its four functions, like the first four of the H-basis, span the same space as SH L1 over the
+    hemisphere: they hold the same information, an invertible linear map apart.</li>
+  </ul>
+
+  <h3>Fitted and non-linear models</h3>
+  <p><em>Spherical Gaussians</em> (<a class="cite" href="#r-neubelt15">Neubelt and Pettineo 2015</a>) store the radiance arriving in each of a fixed
+  set of lobes, commonly nine to twelve; the lobes' axes and widths are fixed and not stored, so a texel holds one
+  HDR colour per lobe. Fitted by projection or least squares they are linear in the light; fitted to be
+  non-negative, they are not. Their selling point is specular: a glossy lobe can be integrated
+  against them. A long line of games has stored an <em>ambient colour and a highlight direction</em> (AHD): a
+  constant term plus one directional light, used for lightmaps in The Last of Us (<a class="cite" href="#r-iwanicki13">Iwanicki 2013</a>).
+  "Unlike spherical harmonics or the variant of spherical Gaussians used in games, AHD is a non-linear model"
+  (<a class="cite" href="#r-sloan18">Sloan and Silvennoinen 2018</a>): two texels' AHD values blended are not the AHD of the blended light, and
+  even without a normal map the blended irradiance overshoots. Their <em>IrradZ</em> parameterisation stores the
+  irradiance at \(\n_v\), \(I_z\), in place of the highlight colour, keeps the highlight direction, and replaces the
+  ambient colour by its ratio to \(I_z\), so \(I_z\) interpolates linearly and is exact; the ratio and the direction can be shared by the colour
+  channels, one HDR colour and three low-precision numbers a texel, 2.5 bytes after block compression
+  (<a class="cite" href="#r-roughton24">Roughton et al. 2024</a>). Roughton et al. then replace AHD's ambient constant with the hemisphere light
+  of (12.3): a <em>hemisphere light plus a highlight direction</em> (HHD), which is exact for any uniform hemisphere
+  plus one direction and has shipped in IrradZ form. Valve's <em>ambient cube</em>, six colours along \(\pm x, \pm
+  y, \pm z\), is a full-sphere basis Source used for probes, not lightmaps (section 12.7).</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 12.1. What a lightmap texel can store. Numbers are per texel for three colour channels, a
+      direction counted as two.</caption>
+      <thead><tr><th>Representation</th><th class="num">Numbers</th><th>Linear in the light</th><th>Weak at</th></tr></thead>
+      <tbody>
+        <tr><td>Irradiance at the normal</td><td class="num">3</td><td>yes</td><td>any normal map</td></tr>
+        <tr><td>Radiosity normal mapping (the Half-Life 2 basis)</td><td class="num">9</td><td>yes</td><td>directions between the three</td></tr>
+        <tr><td>SH L1 / L2</td><td class="num">12 / 27</td><td>yes</td><td>a sharp source: blur, ringing below zero</td></tr>
+        <tr><td>H-basis H4 / H6; HLSH</td><td class="num">12 / 18; 12</td><td>yes</td><td>a sharp source; H4 and HLSH hold what SH L1 holds</td></tr>
+        <tr><td>Spherical Gaussians, fixed lobes</td><td class="num">27–36</td><td>yes for a least-squares fit, no for a non-negative one</td><td>storage, cost of evaluation</td></tr>
+        <tr><td>Ambient and highlight direction</td><td class="num">8</td><td>no</td><td>blending, filtering</td></tr>
+        <tr><td>IrradZ (AHD or HHD)</td><td class="num">6</td><td>only \(I_z\)</td><td>blending all but \(I_z\)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="gather"><span class="sn">12.4</span>Gathering a texel</h2>
+  <p>The linear entries of table 12.1 with four numbers a colour all span the same four functions over the
+  hemisphere, and the most direct way to fill them is with two moments of the radiance over the texel's
+  hemisphere. The bake shoots \(N\) paths
+  from the texel, in directions \(\omega_k\) drawn with a density \(\qv{p}\) over \(H(\n_v)\), and the path tracer
+  returns the radiance \(\qb{L_k}\) each one brings back. The texel keeps</p>
+  $$\begin{aligned}
+  b_c &amp;= \frac{1}{\pi}\int_{H(\n_v)}\qb{L_i}(\omega)\,\dd\omega \;\approx\; \frac{1}{\pi N}\sum_k \frac{\qb{L_k}}{\qv{p}(\omega_k)},\\
+  \mathbf b &amp;= \frac{1}{\pi}\int_{H(\n_v)}\qb{L_i}(\omega)\,\omega\,\dd\omega \;\approx\; \frac{1}{\pi N}\sum_k \frac{\qb{L_k}\,\omega_k}{\qv{p}(\omega_k)},
+  \end{aligned} \tag{12.7}$$
+  <p>which for uniform directions, \(\qv{p} = 1/2\pi\), are \(\tfrac2N\sum_k \qb{L_k}\) and \(\tfrac2N\sum_k
+  \qb{L_k}\,\omega_k\). The scale \(1/\pi\) makes the first moment's component along the normal read as irradiance
+  over \(\pi\), with no approximation at all, because the cosine is a dot product:</p>
+  $$E(\n_v) = \int_{H(\n_v)}\qb{L_i}(\omega)\,(\n_v\cdot\omega)\,\dd\omega = \pi\,\mathbf b\cdot\n_v = \pi\,I_z. \tag{12.8}$$
+  <p>The scalar \(b_c\) is the hemisphere's scalar irradiance over \(\pi\), twice its mean radiance: \(2C\) for a
+  uniform sky whose \(E(\n_v)/\pi\) is \(C\). The first moment cannot be longer than the total, \(|\mathbf b| \le
+  b_c\), and it cannot point into the surface, \(I_z \ge 0\); a pair \((b_c, \mathbf b)\) is the moments of some
+  non-negative light exactly when both hold. These two inequalities, the circle of figure 12.3, are what every read
+  below leans on.</p>
+
+  <figure class="wide" id="fig-12-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="A lightmap texel on a surface gathers radiance from directions spread over its hemisphere; each sample is an arrow whose length is the radiance from that direction, brightest toward a window on the right. The samples, added as vectors, give the first moment b, which always lies inside a dashed circle whose radius is the summed lengths, b sub c. Its component along the surface normal is the irradiance over pi.">
+      <defs><marker id="g1w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker><marker id="g1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker></defs>
+      <path d="M300 280V58" class="s-w" stroke-width="1.4" marker-end="url(#g1w)" opacity=".7"/>
+      <path d="M99.5 280A200.5 200.5 0 0 1 500.5 280" class="s-w nf" stroke-width="1.2" stroke-dasharray="5 5" opacity=".7"/>
+      <text x="92" y="270" class="t-m" font-size="15" text-anchor="end">radius <tspan class="m">b</tspan><tspan font-size="11" dy="4">c</tspan></text>
+      <path d="M400.5 91.0L404.5 93.3L408.5 95.6L412.5 98.0L416.4 100.4L420.3 103.0L424.1 105.6L427.8 108.3L431.5 111.1L435.1 114.0L438.6 117.0L442.1 120.0L445.6 123.1L448.9 126.3L452.2 129.6L455.4 132.9L458.6 136.3L461.6 139.7L464.6 143.3L467.5 146.9L470.4 150.5L473.1 154.2" class="s-y nf" stroke-width="6" stroke-linecap="round" opacity=".9"/>
+      <text x="478" y="112" class="lab" font-size="16">a window</text>
+      <path d="M300 280L221.2 258.9" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L226.7 237.7" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L238.4 218.4" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L255.4 202.8" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L276.6 192.7" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L300 189.2" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L324.4 188.8" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L368.7 161.1" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L416 164" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L387.6 229.4" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L379.3 258.8" class="s-b" stroke-width="2" opacity=".9" marker-end="url(#g1b)"/>
+      <path d="M300 280L317.1 138.5" class="s-w" stroke-width="3.2" marker-end="url(#g1w)"/>
+      <text x="326" y="134" font-size="21" font-weight="bold">b</text>
+      <path d="M317.1 138.5L300 138.5" class="ax" stroke-width="1.2" stroke-dasharray="4 4"/>
+      <path d="M300 280V138.5" class="s-o" stroke-width="5" stroke-linecap="round" opacity=".95"/>
+      <path d="M292 138.5H150" class="s-o" stroke-width="1" stroke-dasharray="2 4" opacity=".8"/>
+      <text x="144" y="144.5" class="t-o" font-size="18" text-anchor="end"><tspan font-weight="bold">b</tspan> · <tspan font-weight="bold">n</tspan><tspan font-size="13" dy="4">v</tspan><tspan dy="-4"> = </tspan><tspan class="m">E</tspan> / π</text>
+      <text x="308" y="68" font-size="19" font-weight="bold">n<tspan font-size="13" dy="4" font-weight="normal">v</tspan></text>
+      <path d="M65 280H535" class="surf" stroke-width="1.6"/>
+      <rect x="291" y="277" width="18" height="6" class="f-w"/>
+      <text x="300" y="310" font-size="16" text-anchor="middle" class="t-m">the texel</text>
+      <text x="548" y="200" font-size="16" class="t-m">each arrow: one sample,</text>
+      <text x="548" y="222" font-size="16" class="t-m">its length the radiance</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 12.3</span> Added as vectors, a texel's samples give the first moment
+    \(\mathbf b\), and its component along the normal is the irradiance over \(\pi\), exactly: nothing about the light
+    was assumed to get it. Added as lengths they give \(b_c\), and \(\mathbf b\) can never leave the circle of that
+    radius.</figcaption>
+  </figure>
+
+  <p>The moments are the texel's SH L1 coefficients. Its radiance is zero below the surface, so projecting it onto
+  \(Y_{00} = 1/(2\sqrt\pi)\) and the three \(Y_{1m} = \sqrt{3/4\pi}\,\omega_m\) integrates over \(H(\n_v)\) alone:</p>
+  $$L_{00} = \frac{\sqrt\pi}{2}\,b_c,\qquad L_{1m} = \frac{\sqrt{3\pi}}{2}\,b_m, \tag{12.9}$$
+  <p>with \(b_m\) the Cartesian component of \(\mathbf b\) that \(Y_{1m}\) is proportional to (<a class="cite" href="#r-roughton24">Roughton et al.
+  2024</a>, equation 8, in their sign convention). Fitted to the texel's radiance, H4 and HLSH are an invertible
+  linear map of the same four numbers. So "hemispherical L1" is not a
+  fourth representation beside them: it is SH L1 of a light known to be zero below the surface. What separates
+  the options of four numbers is not what is stored but how it is read at a tilted normal, which is section 12.5.
+  (Fitted to irradiance instead, as Habel and Wimmer fit the H-basis and Roughton et al. fit HLSH from L2 data, the
+  same four functions take in a little of the higher bands that the moments do not hold, and stay linear in the
+  light.)</p>
+
+  <h3>Which density</h3>
+  <p>The density \(\qv{p}\) is a choice, and the obvious one is wrong. Cosine-weighted directions, as in
+  <a href="02-rendering-equation.html">chapter 2</a>, estimate (12.8) with no noise at all under a uniform sky, but
+  the estimator of \(b_c\) divides each sample by \(\cos\theta_k\), a weight that grows without bound toward the
+  horizon: its second moment is \(\tfrac1\pi\int \qb{L}^2\tan\theta\,\dd\theta\,\dd\phi\), which diverges, so its
+  variance is infinite whenever light arrives near the horizon, and the same holds for the tangential components of
+  \(\mathbf b\). Uniform directions bound both: under a uniform sky \(b_c\) is estimated exactly, and \(E(\n_v)\) with
+  a relative standard deviation of \(1/\sqrt3 \approx 0.58\) per sample. Uniform is the simplest safe choice, not the
+  only one. A <em>defensive mixture</em> (<a class="cite" href="#r-hesterberg95">Hesterberg 1995</a>), half uniform and half cosine, keeps every
+  weight below \(4\pi\), and under a uniform sky gives both estimators the same relative standard deviation,
+  \(\sqrt{\ln 3 - 1} \approx 0.31\): a little noise moved into \(b_c\), which only tilted normals read, for under a
+  third of the variance in \(E(\n_v)\), which nearly every pixel reads. The larger noise in a real bake is that of each
+  \(\qb{L_k}\), and it is reduced by guiding the paths (<a class="cite" href="#r-muller17">Müller, Gross and Novák 2017</a>), not by the density
+  at the texel.</p>
+  <p>Which light the paths count also follows from (12.1). The lamps are exact at run time, so at the texel the bake
+  does not sample them and does not count a lamp it hits on the first segment; the sky and emissive surfaces count
+  from the first segment; and from the second vertex on, every path is the full path-tracing estimator of
+  <a href="08-path-tracing.html">chapter 8</a>, lamps included, because light from a lamp that has bounced once is
+  bounce light.</p>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="tilted"><span class="sn">12.5</span>Reading at a tilted normal</h2>
+  <p>Four numbers do not determine a light, so every read is a model: a guess at the light, constrained by the
+  moments, put through (12.2). Five are in use, and three of them are exact for the hemisphere light of
+  (12.3).</p>
+
+  <h3>Three linear reads</h3>
+  <p>The simplest takes (12.8) at face value and uses the first moment for every normal, \(E(\n)/\pi \approx
+  \max(0, \mathbf b\cdot\n)\). For the hemisphere light, \(\mathbf b = C\n_v\), so it returns \(C\cos t\) against the
+  true \(C(1+\cos t)/2\): a third too dark at a 60° tilt and black at 90°. The <em>SH L1 read</em> treats the
+  moments as bands 0 and 1 of (12.9) and applies (12.5):</p>
+  $$\frac{E(\n)}{\pi} \approx \frac{b_c}{4} + \frac{\mathbf b\cdot\n}{2}. \tag{12.10}$$
+  <p>It is exact for the hemisphere light (\(b_c = 2C\)), but not at \(\n_v\) in general, where it returns
+  \(b_c/4 + I_z/2\) rather than \(I_z\), and it is negative facing away from a strong source, the ringing of a
+  truncated basis. <em>HLSH</em> is the linear read that is exact at \(\n_v\). Its first coefficient is \(I_z\), and
+  its other three can be fitted by least squares over the hemisphere to the SH L1 irradiance of (12.10): the
+  constrained solve of <a class="cite" href="#r-roughton24">Roughton et al. (2024</a>, section 3.2.2), here with SH L1 as its source. The
+  tangential terms carry over unchanged, by symmetry; with \(z = \n\cdot\n_v\), minimising
+  \(\int_{H}\big[(\alpha - \tfrac{b_c}{4})(1-z) + (\tfrac{I_z}{2} - \tfrac{b_c}{4})z\big]^2\dd\omega\), using
+  \(\int_H (1-z)^2\dd\omega = 2\pi/3\) and \(\int_H z(1-z)\,\dd\omega = \pi/3\), gives \(\alpha = 3b_c/8 -
+  I_z/4\):</p>
+  $$\frac{E(\n)}{\pi} \approx I_z\,(\n\cdot\n_v) + \Big(\frac{3b_c}{8} - \frac{I_z}{4}\Big)(1 - \n\cdot\n_v) + \frac{(\mathbf b - I_z\n_v)\cdot\n}{2}. \tag{12.11}$$
+  <p>It is exact at \(\n_v\) and for the hemisphere light, but it is still a linear function of \(\n\), so a steep
+  tilt away from a strong low source can still take it below zero.</p>
+
+  <h3>Two non-linear reads</h3>
+  <p>Geomerics' read (<a class="cite" href="#r-joseph15">Joseph 2015</a>) keeps the mean of the irradiance over all normals, \(b_c/4\), and
+  its range, and bends the profile between them into a power whose exponent grows with how directional the light is.
+  With \(r = |\mathbf b|/b_c\) and \(\hat{\mathbf b}\) the unit first moment,</p>
+  $$\frac{E(\n)}{\pi} \approx \frac{b_c}{4}\Big[a + (1-a)(p+1)\,q^{\,p}\Big],\quad
+  p = 1 + 2r,\quad a = \frac{1-r}{1+r},\quad q = \frac{1 + \n\cdot\hat{\mathbf b}}{2}. \tag{12.12}$$
+  <p>It is never negative, and for a single direction (\(r = 1\)) the bracket becomes the smooth cubic \(4q^3\),
+  with the right peak; but it does not keep the first moment, so it is exact neither at \(\n_v\) nor for the
+  hemisphere light, and it is too bright and flat when \(r\) is low (<a class="cite" href="#r-roughton24zh3">Roughton et al. 2024b</a>).</p>
+  <p>The fifth read is the one this chapter is after. <a class="cite" href="#r-roughton24">Roughton et al. (2024)</a> model the
+  texel's light as a <em>hemisphere light plus a highlight direction</em> (HHD): a uniform hemisphere light whose
+  irradiance at \(\n_v\) is \(\pi C_a\), and one directional light of irradiance \(\pi C_d\) along a unit
+  direction \(\mathbf d\). By (12.3), its irradiance at any normal is</p>
+  $$\frac{E(\n)}{\pi} = C_a\,\frac{1 + \n\cdot\n_v}{2} + C_d\,\max(0,\,\n\cdot\mathbf d). \tag{12.13}$$
+  <p>The model has as many free numbers as the moments, and they determine it. The hemisphere light contributes
+  \(2C_a\) to \(b_c\) and \(C_a\n_v\) to \(\mathbf b\); the directional light contributes \(C_d\) and
+  \(C_d\mathbf d\). So</p>
+  $$b_c = 2C_a + C_d,\qquad \mathbf b = C_a\,\n_v + C_d\,\mathbf d.$$
+  <p>Eliminate the direction with \(|\mathbf d| = 1\): \(|\mathbf b - C_a\n_v|^2 = (b_c - 2C_a)^2\). With
+  \(I_z = \mathbf b\cdot\n_v\), this is the quadratic</p>
+  $$3C_a^2 - 2\,(2b_c - I_z)\,C_a + \big(b_c^2 - |\mathbf b|^2\big) = 0, \tag{12.14}$$
+  $$\begin{aligned}
+  C_a &amp;= \frac{(2b_c - I_z) - \sqrt{(2b_c - I_z)^2 - 3\,(b_c^2 - |\mathbf b|^2)}}{3},\\
+  C_d\,\mathbf d &amp;= \mathbf b - C_a\,\n_v,
+  \end{aligned} \tag{12.15}$$
+  <p>the direct solve of <a class="cite" href="#r-roughton24">Roughton et al. (2024</a>, section 3.1.2 and appendix C). Why the smaller root: call
+  the left side of (12.14) \(q(C_a)\). Since \(|\mathbf b| \le b_c\) and \(I_z \le |\mathbf b|\), we have \(q(0) =
+  b_c^2 - |\mathbf b|^2 \ge 0\) and \(q(b_c/2) = I_z^2 - |\mathbf b|^2 - (b_c/2 - I_z)^2 \le 0\). The parabola
+  therefore has exactly one root in \([0, b_c/2]\), the smaller one, and it is the only root that leaves \(C_d = b_c -
+  2C_a\) non-negative. The discriminant is non-negative for the same reason, so for realisable moments the solve
+  always succeeds.</p>
+  <p>Dot the second line of (12.15) with \(\n_v\): \(I_z = C_a + C_d\,(\mathbf d\cdot\n_v)\), so</p>
+  $$\mathbf d\cdot\n_v = \frac{I_z - C_a}{C_d},$$
+  <p>and the condition \(C_a \le I_z\) is exactly the condition that the highlight lies above the horizon. When the
+  root breaks it, the model as solved would put its light inside the wall; clamping \(C_a\) to \([0, I_z]\) restores
+  it. Put \(\n = \n_v\) into (12.13): the read returns \(C_a + \max(0, I_z - C_a)\), which is \(I_z\), the exact
+  irradiance, whenever \(C_a \le I_z\); so the clamped read is exact at the texel's normal in every case, and since
+  both terms of (12.13) are non-negative it can never go below zero. If the light really is a uniform hemisphere plus
+  one direction, the read is exact at every normal.</p>
+  <p>The clamp has a price. Once \(C_a\) is held at \(I_z\), \(2C_a + C_d\) falls short of \(b_c\), and the model
+  drops light. A ring of light low on the horizon is the hardest kind of light for it. At 10° elevation, with \(b_c = 2\sigma\), its
+  moments ask for \(C_a = 0.78\sigma\), above \(I_z = 0.35\sigma\); clamped, the read at a 90° tilt is \(0.17\sigma\)
+  where the truth is \(0.63\sigma\), 72% short, while SH L1 gives \(0.5\sigma\) and HLSH \(0.66\sigma\). Solved per
+  colour channel, each channel also gets its own highlight direction: each is exact at \(\n_v\), but where the
+  directions diverge a tilted normal can shift colour. ZH3 shares one luminance axis between the channels for that
+  reason (<a class="cite" href="#r-roughton24zh3">Roughton et al. 2024b</a>), and IrradZ can share its direction and its ratio between the
+  channels to save storage (<a class="cite" href="#r-roughton24">Roughton et al. 2024</a>).</p>
+
+  <h3>What four numbers cannot know</h3>
+  <p>Two equal windows facing each other across the texel, each at 30° elevation and each adding \(\sigma\) to
+  \(b_c\), have \(b_c = 2\sigma\) and \(\mathbf b = \sigma\n_v\): exactly the moments of a uniform hemisphere light
+  of radiance \(\sigma\), and of a ring of light at the same elevation. Every read is a function of the four
+  numbers, so it gives one answer for all three. At a normal tilted 90° toward a window the truth is \(0.87\sigma\)
+  for the windows, \(0.55\sigma\) for the ring and \(0.5\sigma\) for the hemisphere. No read can be right for more
+  than one of them; the information is not in the moments, and it is the honest limit of every representation of
+  four numbers a colour.</p>
+
+  <figure class="wide" id="fig-12-4">
+    <div class="plate">
+      <svg id="mx-plot" viewBox="0 0 760 450" role="img" aria-label="An interactive figure. Left: the texel's hemisphere with its light, a sky shown as a band of brightness and a source shown in yellow: a sun, two windows facing each other, or a ring. Inside, the stored first moment b as a white arrow within a dashed circle of radius b sub c, decomposed into the fitted hemisphere light along the normal and the fitted highlight, in blue, and the tilted shading normal in orange. Right: irradiance over pi against the tilt of the shading normal from minus 80 to 80 degrees: the exact value and five reads of the same four numbers: hemisphere and highlight, HLSH, SH L1, Geomerics and the vector read."></svg>
+      <div class="controls">
+        <span role="group" aria-label="The light" class="group">
+          <button type="button" data-kind="sun" aria-pressed="true">A sky and a sun</button>
+          <button type="button" data-kind="two" aria-pressed="false">Two windows</button>
+          <button type="button" data-kind="ring" aria-pressed="false">A ring of light</button>
+        </span>
+        <label>Elevation <input type="range" id="mx-elev" min="5" max="85" step="1" value="40"><output id="mx-elev-out" for="mx-elev"></output></label>
+        <label>Source's share of the light <input type="range" id="mx-share" min="0" max="1" step="0.01" value="0.5"><output id="mx-share-out" for="mx-share"></output></label>
+        <label>Normal's tilt <input type="range" id="mx-tilt" min="-75" max="75" step="1" value="-45"><output id="mx-tilt-out" for="mx-tilt"></output></label>
+      </div>
+      <p class="readout" id="mx-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 12.4</span> Five reads of the same four stored numbers, against the
+    irradiance (12.2) of the light that made them; the sky is brighter toward the zenith, so no model is exact for
+    it. For a sky and a sun the hemisphere-and-highlight read follows the truth most closely over most of the range,
+    and it never goes negative. Lower the sun's share to 10% and HLSH comes close to it; choose the ring and the clamp
+    defeats it; choose two windows and every read that is exact for a uniform sky gives the same wrong answer. No
+    read wins everywhere (compare <a class="cite" href="#r-roughton24">Roughton et al. 2024</a>, figure 5).</figcaption>
+  </figure>
+
+  <p>Roughton et al. ship HHD not as moments but in IrradZ form: \(I_z\) in an HDR colour, the ratio
+  \(C_a/I_z\) and the direction in low precision, shared by the channels. That keeps \(E(\n_v)\) exact under
+  interpolation, meets requirement (iii) by construction, and is the most compact directional form in table 12.1. Its parameters
+  other than \(I_z\) do not blend linearly, and the same paper blends two such lightmaps by projecting them to linear
+  SH, blending there and solving back (their figure 4). Section 12.6 follows that path to its end.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Each texel stores the hemispherical L1 of (12.7), \(b_c\) and \(\mathbf b\),
+    for each colour, and the frame reads it with the hemisphere-and-highlight model, solving (12.15) at the
+    pixel.</p>
+  </div>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="linear"><span class="sn">12.6</span>Storing it linearly</h2>
+  <p>The hemisphere-and-highlight model is non-linear, but it is not what is stored: the texel stores the moments,
+  and the model is solved only when a pixel reads them. Everything the read and the layers do with the moments
+  before that is a linear operation on linear data. A bilinear fetch interpolates the moments, and the moments of
+  the interpolated light are the interpolated moments. Adding a switchable lamp's layer adds its moments. Filling the
+  gutter between charts copies them. The solve then sees the moments of exactly the light the combination describes.
+  Parameters do not compose so: blended AHD overshoots even at \(\n_v\) (<a class="cite" href="#r-sloan18">Sloan and Silvennoinen 2018</a>, figure
+  2), and blended IrradZ keeps \(\n_v\) exact but loses the contrast of diverging highlights (<a class="cite" href="#r-roughton24">Roughton et al.
+  2024</a>, figure 4). Figure 12.5 blends two texels both ways.</p>
+
+  <figure class="wide" id="fig-12-5">
+    <div class="plate">
+      <svg id="bl-plot" viewBox="0 0 760 410" role="img" aria-label="An interactive figure. Top: two texels, A lit by a uniform hemisphere and a sun on the right, B by the same hemisphere and a sun on the left, and between them a fetch that blends them by a fraction t. Bottom: two plots of irradiance over pi against t, one at the texel's normal and one at a tilted normal, for the blended light, for the stored moments blended and then solved, for the model's parameters blended, and for IrradZ's parameters blended."></svg>
+      <div class="controls">
+        <label>Blend <input type="range" id="bl-t" min="0" max="1" step="0.01" value="0.5"><output id="bl-t-out" for="bl-t"></output></label>
+        <label>Suns' elevation <input type="range" id="bl-elev" min="10" max="70" step="1" value="25"><output id="bl-elev-out" for="bl-elev"></output></label>
+        <label>Normal's tilt <input type="range" id="bl-tilt" min="-80" max="80" step="1" value="60"><output id="bl-tilt-out" for="bl-tilt"></output></label>
+      </div>
+      <p class="readout" id="bl-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 12.5</span> Two texels that the model represents exactly, blended as a
+    bilinear fetch between them blends them. Blending the stored moments and then solving keeps the irradiance at the
+    texel's normal exact for every \(t\). Blending the model's parameters overshoots there, by nearly double at the
+    starting elevation and more for lower suns; blending
+    IrradZ's parameters keeps it, but loses the most light at a tilt. In the middle nothing is exact at a tilt: the
+    blend of two opposite suns is the two-window light of section 12.5.</figcaption>
+  </figure>
+
+  <p>Two details make "linear" precise. The moments may be stored in the texel's tangent frame, where \(I_z\) is a
+  single component that interpolates on its own, or in world space, where the read needs \(\n_v\). Either way, a
+  fetch between texels whose \(\n_v\) differ, on a curved chart, blends hemispheres that do not coincide, and the
+  interpolated moments are those of a light on no single hemisphere. On a flat chart the statement is exact; on a
+  curved one it is exact up to the curvature across a texel, the approximation every interpolated normal makes.
+  Compression is the other: rounding to half precision and block compression (<a href="15-bc6h.html">chapter
+  15</a>) act on each component alone, and can leave a texel just outside \(|\mathbf b| \le b_c\), \(I_z \ge 0\), so
+  a read must guard the discriminant of (12.14) and the clamp of \(C_a\) against moments that are slightly
+  unrealisable.</p>
+
+  <h3>Cleaning a bake</h3>
+  <p>A raw bake needs cleaning before it is read. The cleaning runs once per layer, offline, and its duties differ
+  from the frame's: it must keep each layer realisable, and it must not move light where it does not belong.</p>
+  <ul>
+    <li><em>Texels inside geometry</em>, where a chart passes under a wall, see the back of the wall in many of their
+    first hits. A texel that sees back faces in a large share of its first hits is inside geometry and is marked
+    invalid.</li>
+    <li><em>Fireflies</em>, rare paths that found a small bright source, are clamped against a robust statistic of
+    their neighbourhood within the chart, such as its median.</li>
+    <li><em>An edge-aware blur</em> removes the remaining noise: a Gaussian whose weights depend only on geometry,
+    the distance to the texel's plane and the agreement of normals, never on the light.</li>
+    <li><em>Dilation</em> fills a gutter around each chart as wide as the widest filter footprint that reads it, so
+    that a bilinear read at a chart's edge never fetches an empty texel.</li>
+    <li><em>Seams</em> are stitched by least squares, below.</li>
+  </ul>
+  <p>Neither the median nor the blur reads past an invalid texel, and an invalid texel is filled conservatively, never
+  by averaging light across a wall, so a bright room does not bleed under a thin wall into a dark one. The blur, the
+  dilation and the seam solve are linear in the light; a clamp of outliers, and any step that chooses among texels by
+  their brightness, is not, and only such steps can make a sum of cleaned layers differ from the cleaned bake of the
+  sum. The same holds for the learned denoisers that production bakers run on their lightmaps. Open Image Denoise,
+  a convolutional network, has a mode for directional lightmaps whose coefficients are first divided by the constant
+  band (<a class="cite" href="#r-oidn">Intel</a>), a ratio that is itself non-linear: per layer such a denoiser keeps each layer plausible, but
+  superposition is no longer exact.
+  Convex combinations (a bilinear fetch, a Gaussian with non-negative weights, a copy) also keep every texel
+  realisable, since the realisable moments form a convex cone; a per-component clamp does not, and neither does the
+  seam solve, which is linear but not a convex combination, so both need the read's guard.</p>
+
+  <h3>Seams</h3>
+  <p>Where one smooth surface is cut into two charts, the bilinear reads on either side of the shared edge sample
+  different texels, and the light shows a step. Requiring the reads on the two sides to agree at points along each
+  seam edge is a set of linear equations \(C\mathbf x = 0\) in the texel values \(\mathbf x\), one channel of one
+  moment at a time. The smallest change that satisfies them is the orthogonal projection onto their solutions:</p>
+  $$\mathbf x' = \mathbf x - C^{\mathsf T}\big(CC^{\mathsf T}\big)^{+}C\,\mathbf x = P\,\mathbf x. \tag{12.16}$$
+  <p><a class="cite" href="#r-liu17">Liu et al. (2017)</a> minimise a soft version, the squared disagreement integrated along the seams plus a
+  penalty on change, and least-squares fits of baked values under interpolation are older still (<a class="cite" href="#r-kavan11">Kavan, Bargteil
+  and Sloan 2011</a>, for values at vertices). Every such energy is quadratic, so its minimiser is a
+  fixed linear map of the texels, and \(P(\mathbf x_1 + \mathbf x_2) = P\mathbf x_1 + P\mathbf x_2\): layers
+  stitched separately sum to the stitched sum (figure 12.6).</p>
+
+  <figure class="wide" id="fig-12-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 340" role="img" aria-label="Left: two charts in a lightmap atlas. The right edge of the first and the top edge of the second are the same edge of the surface; points along the two copies are paired. Right: the geometry of the fix. A line through the origin holds the texel values that agree along the seam. Two texel vectors, x one and x two, and their sum are drawn with their orthogonal projections onto the line; the projection of the sum is the sum of the projections.">
+      <path d="M36 50H176V210H36Z" class="s-w nf" stroke-width="1.4"/>
+      <path d="M64 50V210M92 50V210M120 50V210M148 50V210M36 82H176M36 114H176M36 146H176M36 178H176" class="grid" stroke-width="1"/>
+      <path d="M176 50V210" class="s-o" stroke-width="3"/>
+      <path d="M214 148H346V262H214Z" class="s-w nf" stroke-width="1.4"/>
+      <path d="M240 148V262M266 148V262M292 148V262M318 148V262M214 176H346M214 204H346M214 232H346" class="grid" stroke-width="1"/>
+      <path d="M214 148H346" class="s-o" stroke-width="3"/>
+      <circle cx="176" cy="70" r="4" class="f-o"/><circle cx="176" cy="110" r="4" class="f-o"/><circle cx="176" cy="150" r="4" class="f-o"/><circle cx="176" cy="190" r="4" class="f-o"/>
+      <circle cx="330" cy="148" r="4" class="f-o"/><circle cx="297" cy="148" r="4" class="f-o"/><circle cx="263" cy="148" r="4" class="f-o"/><circle cx="230" cy="148" r="4" class="f-o"/>
+      <path d="M180 70C260 70 330 110 330 144M180 110C240 110 297 120 297 144M180 150C220 150 263 130 263 144M180 190C210 190 230 170 230 152" class="s-o nf" stroke-width="1" stroke-dasharray="3 4" opacity=".8"/>
+      <text x="106" y="38" font-size="14" class="t-m" text-anchor="middle">chart A</text>
+      <text x="280" y="284" font-size="14" class="t-m" text-anchor="middle">chart B</text>
+      <text x="196" y="36" font-size="14" class="t-o">one edge, twice: the reads</text>
+      <text x="196" y="54" font-size="14" class="t-o">at paired points must agree</text>
+      <path d="M426.3 250.9L741.6 172.1" class="s-w" stroke-width="1.8"/>
+      <text x="432" y="282" font-size="14" class="t-m"><tspan class="m">C</tspan><tspan font-weight="bold">x</tspan> = 0: the two sides agree</text>
+      <path d="M490 130L660 65M640 175L660 65" class="s-m" stroke-width="1" stroke-dasharray="3 4"/>
+      <path d="M470 240L490 130M470 240L640 175M470 240L660 65" class="s-b" stroke-width="2.4"/>
+      <circle cx="470" cy="240" r="3.5" class="f-w"/>
+      <circle cx="490" cy="130" r="4" class="f-b"/><circle cx="640" cy="175" r="4" class="f-b"/><circle cx="660" cy="65" r="4" class="f-b"/>
+      <path d="M490 130L514.7 228.8M640 175L645.3 196.2M660 65L690 185" class="s-w" stroke-width="1" stroke-dasharray="4 3" opacity=".8"/>
+      <circle cx="514.7" cy="228.8" r="4.5" class="f-w"/><circle cx="645.3" cy="196.2" r="4.5" class="f-w"/><circle cx="690" cy="185" r="4.5" class="f-w"/>
+      <text x="480" y="126" font-size="15" class="t-b" text-anchor="end"><tspan font-weight="bold">x</tspan><tspan font-size="11" dy="4">1</tspan></text>
+      <text x="650" y="170" font-size="15" class="t-b"><tspan font-weight="bold">x</tspan><tspan font-size="11" dy="4">2</tspan></text>
+      <text x="670" y="62" font-size="15" class="t-b"><tspan font-weight="bold">x</tspan><tspan font-size="11" dy="4">1</tspan><tspan dy="-4"> + </tspan><tspan font-weight="bold">x</tspan><tspan font-size="11" dy="4">2</tspan></text>
+      <text x="520" y="254" font-size="14"><tspan class="m">P</tspan><tspan font-weight="bold">x</tspan><tspan font-size="10" dy="4">1</tspan></text>
+      <text x="630" y="224" font-size="14" text-anchor="end"><tspan class="m">P</tspan><tspan font-weight="bold">x</tspan><tspan font-size="10" dy="4">2</tspan></text>
+      <text x="746" y="214" font-size="14" text-anchor="end"><tspan class="m">P</tspan>(<tspan font-weight="bold">x</tspan><tspan font-size="10" dy="4">1</tspan><tspan dy="-4"> + </tspan><tspan font-weight="bold">x</tspan><tspan font-size="10" dy="4">2</tspan><tspan dy="-4">)</tspan></text>
+      <text x="432" y="310" font-size="14" class="t-m">the smallest change is an orthogonal projection,</text>
+      <text x="432" y="328" font-size="14" class="t-m">so the stitch of a sum is the sum of the stitches</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 12.6</span> A seam is one edge of the surface stored twice in the atlas.
+    Making the bilinear reads agree along it is a linear constraint, and the least change that meets it is a
+    projection, linear in the texels: two lamps' layers stitched apart add up to their sum stitched.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Judging a bake.</span> A bake is judged against a converged path-traced reference, and the
+    comparison has a trap. A reference with visible noise, once through the display's tone curve, reads darker in
+    block averages than its own mean, because the curve is concave and the mean of a concave function lies below the
+    function of the mean (Jensen's inequality); a smooth, correct bake then looks too bright beside it. Compare block
+    means of linear radiance, before the display transform of <a href="14-display.html">chapter 14</a>.</p>
+  </div>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="probes"><span class="sn">12.7</span>Probe grids</h2>
+  <p>Lightmaps need a unique parameterisation of every surface, which moving objects, small props, particles and
+  transparent meshes do not have. For them the bake also fills a grid of <em>irradiance probes</em> (<a class="cite" href="#r-greger98">Greger et al. 1998</a>): points in space that each store the light arriving from every direction. Each probe here stores SH L2
+  irradiance, nine coefficients per colour, read with (12.5). A point between probes blends the eight probes of its
+  cell with trilinear weights.</p>
+  <p>The field stores probes in several ways. Valve's <em>ambient cube</em> (<a class="cite" href="#r-mitchell06">Mitchell et al. 2006</a>) holds six
+  colours along \(\pm x, \pm y, \pm z\), blended by the squared components of the normal: a full-sphere basis that
+  Source used for the irradiance volume that lit its characters, cheaper than nine coefficients and not rotation
+  invariant. <em>ZH3</em> (<a class="cite" href="#r-roughton24zh3">Roughton et al. 2024b</a>) keeps SH L1 and adds only the zonal band-2 coefficient
+  about the L1 axis, fifteen numbers for RGB instead of twenty-seven, or hallucinates that coefficient from the
+  ratio of the linear band to the constant one and stores nothing extra. Unity's light probes are interpolated over
+  a tetrahedralisation rather than a grid (<a class="cite" href="#r-cupisz12">Cupisz 2012</a>). Call of Duty's volumes are described by
+  <a class="cite" href="#r-hooker16">Hooker (2016)</a> and <a class="cite" href="#r-sloan20">Sloan and Silvennoinen (2020)</a>. Unity's adaptive probe volumes
+  (<a class="cite" href="#r-unityapv">Unity 2024</a>) store bricks of probes sized to the geometry around them, relight the sky at run time
+  through a baked sky occlusion, and blend between baked lighting scenarios. Where probes go matters too
+  (<a class="cite" href="#r-wang19">Wang et al. 2019</a>).</p>
+  <p>A probe's spherical harmonics hold light from every direction, including from below a surface it is read at,
+  and a normal-mapped pixel tilted toward the horizon reads that light through the wall: the hemispherical
+  occlusion of (12.2) again, now for probes (<a class="cite" href="#r-roughton24">Roughton et al. 2024</a>, figure 7). The remedy is a
+  <em>hemisphere multiply</em>, which zeroes the probe's radiance below the geometric normal before the irradiance
+  convolution. In general that needs a rotation into the normal's frame and back; Roughton et al. show that when
+  only SH L1 or HLSH of the result is kept, from SH L2, the rotations fold into one linear map whose entries are
+  polynomials in the normal. The occlusion cone of section 12.8 also confines
+  the light to the open hemisphere, exactly while it stays above the shading normal's horizon.</p>
+
+  <h3>Leaks</h3>
+  <p>Trilinear blending alone leaks: a probe on the far side of a wall lights a point on the near side as readily as
+  its neighbour does. Dynamic Diffuse Global Illumination (DDGI; <a class="cite" href="#r-majercik19">Majercik et al. 2019</a>) added two weights
+  and a bias that make probes usable next to walls, and they apply to baked probes unchanged.</p>
+  <ul>
+    <li><em>Bias.</em> The lookup point is moved off the surface, along the normal and toward the viewer
+    (<a class="cite" href="#r-majercik19">Majercik et al. 2019</a>; in the single self-shadow bias of <a class="cite" href="#r-majercik21">Majercik et al. 2021</a>, \((0.2\,\n +
+    0.8\,\mathbf v)\) scaled by a fraction of the probe spacing), so that a probe level with the surface does not read
+    the surface's own depth.</li>
+    <li><em>Backface.</em> A probe behind the surface counts less: with \(\hat\omega_p\) the direction from \(\x\) to
+    the probe, the weight is \(\big(\tfrac12(1 + \n\cdot\hat\omega_p)\big)^2 + 0.2\), smooth rather than a cut.</li>
+    <li><em>Visibility.</em> Each probe also stores, for each direction, the mean \(\mu\) and mean square \(\mu_2\) of
+    the distance \(D\) to the first surface its rays hit, in a small octahedral map (<a class="cite" href="#r-cigolle14">Cigolle et al. 2014</a>).</li>
+  </ul>
+  <p>The visibility weight is a probability bound. If the point is at distance \(d\) from the probe and the probe's
+  rays in that direction typically stop sooner, the probe probably cannot see it. Cantelli's one-sided form of
+  Chebyshev's inequality bounds that probability by the two stored moments:</p>
+  $$\qv{P}(D \ge d) \le \frac{\sigma^2}{\sigma^2 + (d-\mu)^2}\quad (d \gt \mu),\qquad \sigma^2 = \mu_2 - \mu^2. \tag{12.17}$$
+  <p>DDGI uses the bound as the weight past the mean, cubed to sharpen it, and 1 before the mean. The combined weight
+  then has its smallest values crushed, \(w \leftarrow w^3/0.2^2\) for \(w \lt 0.2\), continuous at 0.2, so that a
+  probe that is almost certainly occluded contributes almost nothing instead of a little.</p>
+  <p>This is the test of variance shadow maps (<a class="cite" href="#r-donnelly06">Donnelly and Lauritzen 2006</a>), applied to a probe's view
+  rather than a light's, and octahedral distance moments in probes come from precomputed light field probes
+  (<a class="cite" href="#r-mcguire17">McGuire et al. 2017</a>). It inherits VSM's failure too. A texel of the distance map averages the rays near
+  its direction; one aimed at the edge of a wall averages the wall's distance with the room beyond it, the mean
+  lands between the two and \(\sigma^2\) grows, and the test errs both ways: where the far distance dominates, the
+  loosened bound lets light bleed through, VSM's light bleeding by another name, and where the near one does, the
+  shortened mean rejects a probe that does see the point. DDGI narrows each texel's kernel to
+  \(\max(0,\omega_{\text{texel}}\cdot\omega_{\text{ray}})^{50}\), so that a texel straddles as little as it can, and
+  the cube is a heuristic tightening of the bound in the spirit of VSM's light-bleeding reduction. The remaining
+  constants answer two things. The eight weights are divided by their sum, and when every weight is small that
+  division would scale up whichever probe keeps a little; so no weight may reach zero, and the backface weight
+  never falls below 0.2 (<a class="cite" href="#r-majercik21">Majercik et al. 2021</a> warn of the same amplification of
+  weights near zero). And a little light is plainly visible in a dark room, so the crush makes a probe that is
+  almost certainly occluded count for almost nothing rather than for a little: DDGI gives it as a perceptual
+  weighting against faint leaks (<a class="cite" href="#r-majercik19">Majercik et al. 2019</a>). The bias is the
+  probe's shadow acne: a point on a surface sits about where the probe's rays toward it stop, \(d \approx \mu\),
+  where the test is a coin toss, so the lookup point moves off the surface first.</p>
+
+  <figure class="wide" id="fig-12-7">
+    <div class="plate">
+      <svg id="pl-plot" viewBox="0 0 760 580" role="img" aria-label="An interactive figure. Top left: a cross-section of one probe cell: a thin floor crossed by a wall, the upper left probe in a bright room, the upper right probe in a dark room, the lower two in the dark space under the floor, and a point on the floor with rays to each probe drawn as wide as that probe's share. Top right: a table of each probe's trilinear, backface and visibility weights and its share, and the Chebyshev visibility curve of the probe across the wall, with its mean distance and the point's distance marked. Bottom: the floor's irradiance along the cell: the light itself, trilinear weights alone, and the result with the chosen weights switched on."></svg>
+      <div class="controls">
+        <label>Point along the floor <input type="range" id="pl-x" min="0" max="1" step="0.005" value="0.3"><output id="pl-x-out" for="pl-x"></output></label>
+        <label>Wall's position <input type="range" id="pl-wall" min="0.3" max="0.7" step="0.01" value="0.55"><output id="pl-wall-out" for="pl-wall"></output></label>
+        <span role="group" aria-label="DDGI's terms" class="group">
+          <button type="button" data-term="backface" aria-pressed="true">Backface</button>
+          <button type="button" data-term="visibility" aria-pressed="true">Visibility</button>
+          <button type="button" data-term="cube" aria-pressed="true">Cube</button>
+          <button type="button" data-term="crush" aria-pressed="true">Crush</button>
+          <button type="button" data-term="bias" aria-pressed="true">Bias</button>
+        </span>
+        <span role="group" aria-label="Kernel of a distance texel" class="group">
+          <button type="button" data-kernel="sharp" aria-pressed="true">Kernel cos<sup>50</sup> (DDGI)</button>
+          <button type="button" data-kernel="wide" aria-pressed="false">Kernel cos<sup>4</sup></button>
+        </span>
+      </div>
+      <p class="readout" id="pl-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 12.7</span> One cell of probes beside a wall, in cross-section. Trilinear
+    weights alone take most of the floor's light from the two probes under it, which see only darkness, and let the
+    bright room's probe light the dark room. No term fixes this alone, and some make it worse: the backface weight
+    lifts the bright side but, once the weights are normalised, doubles the leak into the dark room; the visibility
+    test without its bias, judging a point on the very surface the probes' rays hit, rejects the bright room's own
+    probe near the wall. Together, with DDGI's narrow kernel, they hold the floor within 5% of its light on both
+    sides with the wall where it starts, and within an eighth wherever the wall is moved. Widen the kernel and each distance texel of the probes under the floor averages the short hop to the
+    floor's underside with long rays through the space beneath: their mean passes the point, the bound loosens, and
+    their darkness bleeds up through the floor, VSM's light bleeding in a probe.</figcaption>
+  </figure>
+
+  <p>Probes can also be moved rather than only weighted: <a class="cite" href="#r-majercik21">Majercik et al. (2021)</a> move probes out of static
+  geometry and classify the ones that can never contribute, and both apply to baked probes unchanged. Some leaks
+  survive every weight, when a whole object sits closer to a wall than the probe spacing; a coarser test per object
+  masks the probes that the object's centre cannot reach in the still scene.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The probe grid stores SH L2 irradiance and DDGI's distance moments, and
+    lights whatever has no lightmap.</p>
+  </div>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="ao"><span class="sn">12.8</span>Occlusion by what moves</h2>
+  <p>The bake's rays pass through everything that moves, so a crate pushed against a wall does not darken the wall's
+  bounce light, and a character standing on a floor does not darken the floor around their feet. Ambient occlusion
+  restores that shadow, and the bake decides what it must and must not contain. The baked integral already holds
+  the still scene's visibility: multiplying it by a visibility traced against the still scene would apply that
+  visibility twice. Traced against what moves alone, each occluder is applied once, under one assumption, which is
+  the honest limit: that a mover is not itself hidden behind still geometry within the ray's reach, since a
+  direction the still scene already blocks would then be darkened a second time. The occlusion never touches a
+  lamp's light, whose shadows are exact, and its rays are short and cosine-distributed, accumulated over time like
+  the lamps' shadows (<a href="13-time.html">chapter 13</a>). Two kinds of pixel take it: those lit by a lightmap
+  texel's moments, and those lit by a probe's SH L2 radiance.</p>
+  <p>Its result is a visibility \(V\), the cosine-weighted fraction of the hemisphere left open, and a <em id="def-bent-normal">bent
+  normal</em>, the mean open direction. Together they describe a cone. A cone of half-angle \(\alpha\) whose axis
+  makes the angle \(\theta\) with the normal, entirely above the horizon, has the cosine-weighted solid angle
+  \(\pi\sin^2\alpha\cos\theta\) (<a class="cite" href="#r-snyder96">Snyder 1996</a>, by Nusselt's projection of <a href="01-light.html">chapter 1</a>), so the cone that
+  matches the traced occlusion has</p>
+  $$\sin^2\alpha = \frac{V}{\cos\theta}, \tag{12.18}$$
+  <p>which needs \(V \le \cos\theta\), and stays above the horizon while \(\alpha + \theta \le 90°\). One subtlety
+  in the bent normal: the mean of cosine-distributed escaping rays is the cosine-weighted mean of the open
+  directions, and for a cone tilted from \(\n\) that mean lies between the cone's axis and \(\n\), pulled toward the
+  normal, the more so the wider the cone. A narrow cone barely notices; a wide one can be corrected for it.</p>
+  <p>Multiplying the baked irradiance by \(V\) would be the simplest use of it, and it is wrong whenever the open
+  directions are not where the light comes from: it assumes the occluder is uncorrelated with the light's direction.
+  The better use integrates the light over the cone, as ambient aperture lighting does for area lights
+  (<a class="cite" href="#r-oat07">Oat and Sander 2007</a>) and as <a class="cite" href="#r-roughton24">Roughton et al. (2024)</a> do for SH probe radiance. With L2 radiance
+  this is exact: the radiance is a quadratic polynomial in the direction, the cosine adds one degree, and the
+  integral of a cubic over a spherical cap needs only the cap's moments up to third order, which have closed forms.
+  In the cap's frame \((u, v, w)\), with \(w\) along its axis and \(c = \cos\alpha\),</p>
+  $$\int\!\dd\omega = 2\pi(1-c),\quad \int\! w\,\dd\omega = \pi(1-c^2),\quad \int\! w^2\dd\omega = \tfrac{2\pi}{3}(1-c^3),\quad \int\! w^3\dd\omega = \tfrac{\pi}{2}(1-c^4), \tag{12.19}$$
+  <p>with \(\int u^2 = \int v^2 = \tfrac12\int(1 - w^2)\), \(\int u^2w = \tfrac12\int(w - w^3)\), and every moment odd in
+  \(u\) or \(v\) zero. Roughton et al. multiply by a cone whose axis they take as the hemisphere's normal and
+  solve to HLSH, an approximation that, as they note, does not account for the cone's clipping by the surface;
+  these moments take the cone about the bent normal and the cosine about the shading normal, exactly, while the
+  cone stays above the horizon. When the cone is centred on the normal the result is again a scale per
+  band, the Funk–Hecke factors of (12.5) with the integral cut at the cone's edge, \(t = \cos\alpha\):</p>
+  $$\hat A_l(\alpha) = 2\pi\int_{\cos\alpha}^{1} t\,P_l(t)\,\dd t, \tag{12.20}$$
+  $$\begin{aligned}
+  \hat A_0(\alpha) &amp;= \pi\sin^2\alpha,\\
+  \hat A_1(\alpha) &amp;= \tfrac{2\pi}{3}\big(1-\cos^3\alpha\big),\\
+  \hat A_2(\alpha) &amp;= \tfrac{\pi}{4}\big(1 + 2\cos^2\alpha - 3\cos^4\alpha\big).
+  \end{aligned}$$
+  <p>At \(\alpha = 90°\) these are the hemisphere's \(\pi\), \(2\pi/3\) and \(\pi/4\). As the cone narrows they
+  change at different rates (figure 12.8, right), which is the point: a narrow cone keeps light from its own
+  direction and loses the rest, where a single factor \(V\) would dim every direction alike. Band 2 even rises above
+  its hemisphere value, to \(4/3\) of it at \(\cos^2\alpha = 1/3\), because \(P_2\) is negative near the horizon and
+  the cone leaves that part of the integral out.</p>
+  <p>A lightmapped pixel has no L2 radiance, only its texel's moments, but they determine the best linear fit of the
+  texel's radiance over its hemisphere (section 12.4), and a linear radiance times the cosine needs the cap's
+  moments only to second order. The ratio of its integral over the cone to its integral over the hemisphere is the
+  share of the light the cone keeps, and it scales the hemisphere-and-highlight read.</p>
+
+  <figure class="wide" id="fig-12-8">
+    <div class="plate">
+      <svg id="ao-plot" viewBox="0 0 760 360" role="img" aria-label="An interactive figure. Left: a point on a floor beside a long moving crate, the light drawn as a band over the hemisphere, and the cone of open directions about the bent normal. Below it, three bars of irradiance over pi: the unoccluded value times V, the light integrated over the cone, and the light integrated over the directions the crate really leaves open, with the unoccluded value marked. Right: the factor each spherical-harmonic band takes, over its hemisphere value, as a cone centred on the normal grows from 0 to 90 degrees: band 0 as sine squared, band 1 as one minus cosine cubed, band 2 as one plus two cosine squared minus three cosine to the fourth, which rises to four thirds before settling at one, with markers at the current cone's half-angle.">
+      <path d="M450 40V270H740" class="ax" stroke-width="1.3"/>
+      <path d="M450 191.4H730" class="grid" stroke-width="1"/>
+      <text x="442" y="196.4" font-size="14" class="t-m" text-anchor="end">0.5</text>
+      <path d="M450 112.9H730" class="grid" stroke-width="1"/>
+      <text x="442" y="117.9" font-size="14" class="t-m" text-anchor="end">1</text>
+      <path d="M450 60.5H730" class="grid" stroke-width="1"/>
+      <text x="442" y="65.5" font-size="14" class="t-m" text-anchor="end">4/3</text>
+      <text x="442" y="275" font-size="14" class="t-m" text-anchor="end">0</text>
+      <text x="450" y="292" font-size="14" class="t-m" text-anchor="middle">0°</text>
+      <text x="590" y="292" font-size="14" class="t-m" text-anchor="middle">45°</text>
+      <text x="730" y="292" font-size="14" class="t-m" text-anchor="middle">90°</text>
+      <text x="742" y="275" class="m" font-size="18">α</text>
+      <path d="M450 270L451.6 270L453.1 270L454.7 269.9L456.2 269.8L457.8 269.7L459.3 269.6L460.9 269.4L462.4 269.2L464 269L465.6 268.8L467.1 268.6L468.7 268.3L470.2 268L471.8 267.7L473.3 267.3L474.9 267L476.4 266.6L478 266.2L479.6 265.7L481.1 265.3L482.7 264.8L484.2 264.3L485.8 263.8L487.3 263.2L488.9 262.6L490.4 262L492 261.4L493.6 260.8L495.1 260.1L496.7 259.5L498.2 258.8L499.8 258.1L501.3 257.3L502.9 256.6L504.4 255.8L506 255L507.6 254.2L509.1 253.3L510.7 252.5L512.2 251.6L513.8 250.7L515.3 249.8L516.9 248.9L518.4 247.9L520 247L521.6 246L523.1 245L524.7 244L526.2 243L527.8 241.9L529.3 240.9L530.9 239.8L532.4 238.7L534 237.6L535.6 236.5L537.1 235.4L538.7 234.2L540.2 233.1L541.8 231.9L543.3 230.7L544.9 229.5L546.4 228.3L548 227.1L549.6 225.9L551.1 224.6L552.7 223.4L554.2 222.1L555.8 220.9L557.3 219.6L558.9 218.3L560.4 217L562 215.7L563.6 214.4L565.1 213.1L566.7 211.8L568.2 210.4L569.8 209.1L571.3 207.8L572.9 206.4L574.4 205.1L576 203.7L577.6 202.4L579.1 201L580.7 199.6L582.2 198.3L583.8 196.9L585.3 195.5L586.9 194.2L588.4 192.8L590 191.4L591.6 190.1L593.1 188.7L594.7 187.3L596.2 185.9L597.8 184.6L599.3 183.2L600.9 181.9L602.4 180.5L604 179.1L605.6 177.8L607.1 176.4L608.7 175.1L610.2 173.8L611.8 172.4L613.3 171.1L614.9 169.8L616.4 168.5L618 167.1L619.6 165.8L621.1 164.6L622.7 163.3L624.2 162L625.8 160.7L627.3 159.5L628.9 158.2L630.4 157L632 155.8L633.6 154.5L635.1 153.3L636.7 152.1L638.2 151L639.8 149.8L641.3 148.6L642.9 147.5L644.4 146.4L646 145.2L647.6 144.1L649.1 143.1L650.7 142L652.2 140.9L653.8 139.9L655.3 138.9L656.9 137.8L658.4 136.8L660 135.9L661.6 134.9L663.1 134L664.7 133L666.2 132.1L667.8 131.2L669.3 130.4L670.9 129.5L672.4 128.7L674 127.9L675.6 127.1L677.1 126.3L678.7 125.5L680.2 124.8L681.8 124.1L683.3 123.4L684.9 122.7L686.4 122.1L688 121.4L689.6 120.8L691.1 120.2L692.7 119.6L694.2 119.1L695.8 118.6L697.3 118.1L698.9 117.6L700.4 117.1L702 116.7L703.6 116.3L705.1 115.9L706.7 115.5L708.2 115.2L709.8 114.9L711.3 114.6L712.9 114.3L714.4 114.1L716 113.8L717.6 113.6L719.1 113.4L720.7 113.3L722.2 113.2L723.8 113L725.3 113L726.9 112.9L728.4 112.9L730 112.9" class="s-b nf" stroke-width="2.4"/>
+      <path d="M450 270L451.6 270L453.1 269.9L454.7 269.8L456.2 269.7L457.8 269.6L459.3 269.4L460.9 269.1L462.4 268.9L464 268.6L465.6 268.2L467.1 267.8L468.7 267.4L470.2 267L471.8 266.5L473.3 266L474.9 265.5L476.4 264.9L478 264.3L479.6 263.6L481.1 262.9L482.7 262.2L484.2 261.5L485.8 260.7L487.3 259.9L488.9 259.1L490.4 258.2L492 257.3L493.6 256.4L495.1 255.5L496.7 254.5L498.2 253.5L499.8 252.4L501.3 251.4L502.9 250.3L504.4 249.2L506 248L507.6 246.9L509.1 245.7L510.7 244.5L512.2 243.2L513.8 242L515.3 240.7L516.9 239.4L518.4 238.1L520 236.8L521.6 235.4L523.1 234.1L524.7 232.7L526.2 231.3L527.8 229.8L529.3 228.4L530.9 227L532.4 225.5L534 224L535.6 222.5L537.1 221L538.7 219.5L540.2 218L541.8 216.5L543.3 214.9L544.9 213.4L546.4 211.8L548 210.3L549.6 208.7L551.1 207.1L552.7 205.6L554.2 204L555.8 202.4L557.3 200.8L558.9 199.2L560.4 197.6L562 196.1L563.6 194.5L565.1 192.9L566.7 191.3L568.2 189.8L569.8 188.2L571.3 186.6L572.9 185.1L574.4 183.5L576 181.9L577.6 180.4L579.1 178.9L580.7 177.4L582.2 175.8L583.8 174.3L585.3 172.8L586.9 171.3L588.4 169.9L590 168.4L591.6 167L593.1 165.5L594.7 164.1L596.2 162.7L597.8 161.3L599.3 159.9L600.9 158.6L602.4 157.2L604 155.9L605.6 154.6L607.1 153.3L608.7 152L610.2 150.8L611.8 149.5L613.3 148.3L614.9 147.1L616.4 145.9L618 144.8L619.6 143.6L621.1 142.5L622.7 141.4L624.2 140.3L625.8 139.3L627.3 138.2L628.9 137.2L630.4 136.2L632 135.3L633.6 134.3L635.1 133.4L636.7 132.5L638.2 131.6L639.8 130.8L641.3 129.9L642.9 129.1L644.4 128.3L646 127.6L647.6 126.8L649.1 126.1L650.7 125.4L652.2 124.7L653.8 124.1L655.3 123.4L656.9 122.8L658.4 122.2L660 121.7L661.6 121.1L663.1 120.6L664.7 120.1L666.2 119.6L667.8 119.1L669.3 118.7L670.9 118.3L672.4 117.9L674 117.5L675.6 117.1L677.1 116.8L678.7 116.5L680.2 116.1L681.8 115.9L683.3 115.6L684.9 115.3L686.4 115.1L688 114.9L689.6 114.6L691.1 114.5L692.7 114.3L694.2 114.1L695.8 113.9L697.3 113.8L698.9 113.7L700.4 113.6L702 113.5L703.6 113.4L705.1 113.3L706.7 113.2L708.2 113.1L709.8 113.1L711.3 113L712.9 113L714.4 113L716 112.9L717.6 112.9L719.1 112.9L720.7 112.9L722.2 112.9L723.8 112.9L725.3 112.9L726.9 112.9L728.4 112.9L730 112.9" class="s-b nf" stroke-width="2.4" stroke-dasharray="7 5"/>
+      <path d="M450 270L451.6 270L453.1 269.8L454.7 269.6L456.2 269.2L457.8 268.8L459.3 268.3L460.9 267.7L462.4 267L464 266.1L465.6 265.3L467.1 264.3L468.7 263.2L470.2 262L471.8 260.8L473.3 259.4L474.9 258L476.4 256.5L478 254.9L479.6 253.2L481.1 251.5L482.7 249.6L484.2 247.7L485.8 245.8L487.3 243.7L488.9 241.6L490.4 239.4L492 237.1L493.6 234.8L495.1 232.4L496.7 230L498.2 227.5L499.8 225L501.3 222.4L502.9 219.7L504.4 217L506 214.3L507.6 211.5L509.1 208.7L510.7 205.8L512.2 202.9L513.8 200L515.3 197L516.9 194.1L518.4 191.1L520 188.1L521.6 185L523.1 182L524.7 178.9L526.2 175.8L527.8 172.8L529.3 169.7L530.9 166.6L532.4 163.5L534 160.5L535.6 157.4L537.1 154.4L538.7 151.3L540.2 148.3L541.8 145.3L543.3 142.3L544.9 139.4L546.4 136.4L548 133.5L549.6 130.7L551.1 127.8L552.7 125L554.2 122.3L555.8 119.5L557.3 116.9L558.9 114.2L560.4 111.6L562 109.1L563.6 106.6L565.1 104.2L566.7 101.8L568.2 99.5L569.8 97.2L571.3 95L572.9 92.9L574.4 90.8L576 88.7L577.6 86.8L579.1 84.9L580.7 83.1L582.2 81.3L583.8 79.6L585.3 78L586.9 76.5L588.4 75L590 73.6L591.6 72.2L593.1 71L594.7 69.8L596.2 68.7L597.8 67.6L599.3 66.6L600.9 65.7L602.4 64.9L604 64.2L605.6 63.5L607.1 62.9L608.7 62.3L610.2 61.9L611.8 61.5L613.3 61.1L614.9 60.9L616.4 60.7L618 60.5L619.6 60.5L621.1 60.5L622.7 60.6L624.2 60.7L625.8 60.9L627.3 61.1L628.9 61.4L630.4 61.8L632 62.2L633.6 62.7L635.1 63.2L636.7 63.8L638.2 64.4L639.8 65L641.3 65.7L642.9 66.5L644.4 67.3L646 68.1L647.6 69L649.1 69.9L650.7 70.8L652.2 71.8L653.8 72.8L655.3 73.8L656.9 74.8L658.4 75.9L660 76.9L661.6 78L663.1 79.1L664.7 80.3L666.2 81.4L667.8 82.5L669.3 83.7L670.9 84.8L672.4 86L674 87.1L675.6 88.3L677.1 89.4L678.7 90.6L680.2 91.7L681.8 92.8L683.3 93.9L684.9 95L686.4 96.1L688 97.1L689.6 98.2L691.1 99.2L692.7 100.2L694.2 101.1L695.8 102L697.3 102.9L698.9 103.8L700.4 104.6L702 105.4L703.6 106.2L705.1 106.9L706.7 107.6L708.2 108.3L709.8 108.9L711.3 109.5L712.9 110L714.4 110.5L716 110.9L717.6 111.3L719.1 111.7L720.7 112L722.2 112.3L723.8 112.5L725.3 112.6L726.9 112.8L728.4 112.8L730 112.9" class="s-b nf" stroke-width="2.4" stroke-dasharray="2 4"/>
+      <text x="652.9" y="163.5" font-size="15" class="t-b" text-anchor="start">band 0</text>
+      <text x="564.4" y="179.5" font-size="15" class="t-b" text-anchor="end">band 1</text>
+      <text x="508.4" y="191.1" font-size="15" class="t-b" text-anchor="end">band 2</text>
+      <text x="454" y="20" font-size="14" class="t-m">a cone centred on <tspan font-weight="bold">n</tspan>: each band's factor,</text>
+      <text x="454" y="36" font-size="14" class="t-m">over its hemisphere value, at this α</text>
+      </svg>
+      <div class="controls">
+        <label>Crate's distance <input type="range" id="ao-dist" min="0.15" max="3" step="0.01" value="0.6"><output id="ao-dist-out" for="ao-dist"></output></label>
+        <span role="group" aria-label="Where the light comes from" class="group">
+          <button type="button" data-light="0.9" aria-pressed="true">Light from behind the crate</button>
+          <button type="button" data-light="-0.9" aria-pressed="false">Light from the open side</button>
+          <button type="button" data-light="0" aria-pressed="false">Uniform light</button>
+        </span>
+      </div>
+      <p class="readout" id="ao-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 12.8</span> Left: a long crate beside a point on the floor, the cone of open
+    directions about the bent normal, and three answers for the light that still arrives. One factor \(V\) darkens
+    too little when the crate hides the bright side and too much when it hides the dim one; integrating the light over
+    the cone cuts that error by two to four times while the crate stands within its own height of the point, and by
+    less beyond, where both errors are small; what remains, at most about a tenth here, is the open set not
+    being a cone. Under uniform light all three agree, since the cone is fitted to \(V\). Right: for a cone centred on
+    the normal, each band of the light is scaled differently, so the cone darkens unevenly by direction, as the
+    occluder does.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> A cone is a model of the open directions, not their shape:
+    the open set beside a long crate is a hemisphere with a slice taken off, not a cone, and the error grows as the
+    crate comes near. The integral is exact only while the cone stays above the shading normal's horizon. Occlusion
+    removes light but adds none back: a white crate reflects light onto the floor that the bake never saw, which
+    GTAO's multi-bounce fit returns as a function of albedo (<a class="cite" href="#r-jimenez16">Jimenez et al. 2016</a>), and the light the
+    crate would take from the walls around is not removed either. And a few traced rays need the history of
+    <a href="13-time.html">chapter 13</a> to converge.</p>
+  </div>
+
+  <!-- ============================================================================================================ -->
+  <h2 id="choice"><span class="sn">12.9</span>The state of the art, and OHAO's choice</h2>
+  <p>Section 12.2 asked three things of a texel's stored numbers: that they sum exactly, that they filter exactly,
+  and that their read is exact at \(\n_v\) and never negative. Figure 12.9 sets the representations of this chapter
+  against them.</p>
+
+  <figure class="wide" id="fig-12-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 360" role="img" aria-label="A decision matrix. Rows: SH L1 read linearly; SH L2; HLSH; spherical Gaussians with fixed lobes; ambient and highlight direction; IrradZ hemisphere and highlight; the moments read as hemisphere and highlight. Columns: sums exactly; filters exactly; exact at the texel's normal; never negative; numbers a texel; specular. Only the last row holds all four requirements; it stores twelve numbers and no specular. IrradZ holds two and a half with six numbers.">
+      <text x="342" y="34" font-size="13" text-anchor="middle" class="t-m">(i) sums</text><text x="342" y="50" font-size="13" text-anchor="middle" class="t-m">exactly</text>
+      <text x="410" y="34" font-size="13" text-anchor="middle" class="t-m">(ii) filters</text><text x="410" y="50" font-size="13" text-anchor="middle" class="t-m">exactly</text>
+      <text x="478" y="34" font-size="13" text-anchor="middle" class="t-m">(iii) exact</text><text x="478" y="50" font-size="13" text-anchor="middle" class="t-m">at <tspan font-weight="bold">n</tspan><tspan font-size="10" dy="3">v</tspan></text>
+      <text x="546" y="34" font-size="13" text-anchor="middle" class="t-m">(iii) never</text><text x="546" y="50" font-size="13" text-anchor="middle" class="t-m">negative</text>
+      <text x="626" y="34" font-size="13" text-anchor="middle" class="t-m">numbers a</text><text x="626" y="50" font-size="13" text-anchor="middle" class="t-m">texel, RGB</text>
+      <text x="704" y="42" font-size="13" text-anchor="middle" class="t-m">specular</text>
+      <path d="M20 62H740" class="grid" stroke-width="1"/>
+      <g font-size="14">
+        <text x="24" y="90">SH L1, read linearly (12.10)</text>
+        <text x="24" y="126">SH L2</text>
+        <text x="24" y="162">HLSH (12.11)</text>
+        <text x="24" y="198">Spherical Gaussians, fixed lobes</text>
+        <text x="24" y="234">Ambient and highlight direction</text>
+        <text x="24" y="270">IrradZ, hemisphere and highlight</text>
+        <text x="24" y="306">Moments, read as hemisphere and highlight</text>
+      </g>
+      <g class="f-w">
+        <circle cx="342" cy="85" r="7"/><circle cx="410" cy="85" r="7"/>
+        <circle cx="342" cy="121" r="7"/><circle cx="410" cy="121" r="7"/>
+        <circle cx="342" cy="157" r="7"/><circle cx="410" cy="157" r="7"/><circle cx="478" cy="157" r="7"/>
+        <circle cx="342" cy="193" r="7"/><circle cx="410" cy="193" r="7"/>
+        <circle cx="546" cy="229" r="7"/>
+        <circle cx="478" cy="265" r="7"/><circle cx="546" cy="265" r="7"/>
+        <circle cx="342" cy="301" r="7"/><circle cx="410" cy="301" r="7"/><circle cx="478" cy="301" r="7"/><circle cx="546" cy="301" r="7"/>
+        <circle cx="704" cy="193" r="7"/>
+      </g>
+      <g class="s-m nf" stroke-width="1.4">
+        <circle cx="478" cy="85" r="6.5"/><circle cx="546" cy="85" r="6.5"/><circle cx="704" cy="85" r="6.5"/>
+        <circle cx="478" cy="121" r="6.5"/><circle cx="546" cy="121" r="6.5"/><circle cx="704" cy="121" r="6.5"/>
+        <circle cx="546" cy="157" r="6.5"/><circle cx="704" cy="157" r="6.5"/>
+        <circle cx="478" cy="193" r="6.5"/>
+        <circle cx="342" cy="229" r="6.5"/><circle cx="410" cy="229" r="6.5"/>
+        <circle cx="342" cy="265" r="6.5"/>
+        <circle cx="704" cy="301" r="6.5"/>
+      </g>
+      <g>
+        <circle cx="546" cy="193" r="6.5" class="s-w nf" stroke-width="1.4"/><path d="M546 186.5A6.5 6.5 0 0 1 546 199.5Z" class="f-w"/>
+        <circle cx="478" cy="229" r="6.5" class="s-w nf" stroke-width="1.4"/><path d="M478 222.5A6.5 6.5 0 0 1 478 235.5Z" class="f-w"/>
+        <circle cx="704" cy="229" r="6.5" class="s-w nf" stroke-width="1.4"/><path d="M704 222.5A6.5 6.5 0 0 1 704 235.5Z" class="f-w"/>
+        <circle cx="410" cy="265" r="6.5" class="s-w nf" stroke-width="1.4"/><path d="M410 258.5A6.5 6.5 0 0 1 410 271.5Z" class="f-w"/>
+        <circle cx="704" cy="265" r="6.5" class="s-w nf" stroke-width="1.4"/><path d="M704 258.5A6.5 6.5 0 0 1 704 271.5Z" class="f-w"/>
+      </g>
+      <g font-size="14" text-anchor="middle">
+        <text x="626" y="90">12</text><text x="626" y="126">27</text><text x="626" y="162">12</text><text x="626" y="198">27–36</text>
+        <text x="626" y="234">8</text><text x="626" y="270">6</text><text x="626" y="306">12</text>
+      </g>
+      <rect x="14" y="282" width="732" height="36" rx="5" class="s-b nf" stroke-width="1.8"/>
+      <circle cx="30" cy="342" r="6" class="f-w"/><text x="42" y="347" font-size="13" class="t-m">holds</text>
+      <circle cx="104" cy="342" r="5.5" class="s-w nf" stroke-width="1.4"/><path d="M104 336.5A5.5 5.5 0 0 1 104 347.5Z" class="f-w"/><text x="116" y="347" font-size="13" class="t-m">in part</text>
+      <circle cx="186" cy="342" r="5.5" class="s-m nf" stroke-width="1.4"/><text x="198" y="347" font-size="13" class="t-m">does not</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 12.9</span> The representations of a texel against the requirements of
+    section 12.2. The partial marks: fixed-lobe Gaussians stay non-negative only with a non-negative fit, which costs
+    (i); AHD is exact at \(\n_v\) at texel centres but not between them; IrradZ filters \(I_z\) exactly and nothing
+    else; a highlight direction can drive a glossy lobe, crudely. Only the stored moments, read through the
+    hemisphere and highlight, hold all four.</figcaption>
+  </figure>
+
+  <p><em>What the field does.</em> Baked lightmaps and probes remain the backbone of indirect light in shipped
+  games, with run-time methods (<a href="11-indirect-light.html">chapter 11</a>) where the world changes. Directional lightmaps have stored the three
+  vectors of Half-Life 2 (<a class="cite" href="#r-mctaggart04">McTaggart 2004</a>), spherical harmonics (<a class="cite" href="#r-chen08">Chen 2008</a>), an ambient colour and a
+  highlight direction (<a class="cite" href="#r-iwanicki13">Iwanicki 2013</a>), spherical Gaussians with specular support (<a class="cite" href="#r-neubelt15">Neubelt and Pettineo 2015</a>), and lately IrradZ, read through a hemisphere light (<a class="cite" href="#r-sloan18">Sloan and Silvennoinen 2018</a>; <a class="cite" href="#r-roughton24">Roughton et al. 2024</a>).
+  The bakers are GPU path tracers (<a class="cite" href="#r-odonnell18">O'Donnell 2018</a>), often followed by a learned denoiser
+  (<a class="cite" href="#r-oidn">Intel</a>), and UberBake adds switchable lights and doors to a static bake (<a class="cite" href="#r-seyb20">Seyb et al. 2020</a>). Probes store ambient cubes (<a class="cite" href="#r-mitchell06">Mitchell et al. 2006</a>), SH L2, or ZH3
+  (<a class="cite" href="#r-roughton24zh3">Roughton et al. 2024b</a>), in grids, tetrahedra (<a class="cite" href="#r-cupisz12">Cupisz 2012</a>) or adaptive bricks (<a class="cite" href="#r-unityapv">Unity 2024</a>), and DDGI
+  showed how depth moments stop them leaking and how to update them with rays as the game runs (<a class="cite" href="#r-majercik19">Majercik et al. 2019</a>, <a class="cite" href="#r-majercik21">2021</a>). A second school precomputes transport rather than light, so that
+  moving lamps bounce at run time: precomputed radiance transfer (<a class="cite" href="#r-sloan02">Sloan, Kautz and Snyder 2002</a>), Enlighten's
+  real-time radiosity (<a class="cite" href="#r-martin10">Martin and Einarsson 2010</a>), Far Cry 3's transfer volumes (<a class="cite" href="#r-gilabert12">Gilabert and Stefanov 2012</a>), local reconstruction from sparse probes (<a class="cite" href="#r-silvennoinen17">Silvennoinen and Lehtinen 2017</a>), and its compression
+  (<a class="cite" href="#r-silvennoinen21">Silvennoinen and Sloan 2021</a>). The frontier is learned: the Neural Light Grid gives each probe a learned
+  function that decides where in space it contributes, produced by one pretrained network for scenes of several
+  square kilometres (<a class="cite" href="#r-iwanicki24">Iwanicki et al. 2024</a>), and a neural irradiance volume reports at least ten times the
+  quality of probe methods at the same memory, in 1 to 5 MB for a medium-sized scene (<a class="cite" href="#r-coomans26">Coomans et al. 2026</a>). Occlusion by
+  movers comes from screen-space bent cones (<a class="cite" href="#r-klehm11">Klehm et al. 2011</a>), GTAO's bent normal, cone, multi-bounce and
+  specular occlusion (<a class="cite" href="#r-jimenez16">Jimenez et al. 2016</a>), analytic proxy occluders (<a class="cite" href="#r-iwanicki13">Iwanicki 2013</a>), distance fields (<a class="cite" href="#r-wright15">Wright 2015</a>)
+  and precomputed occlusion fields (<a class="cite" href="#r-kontkanen05">Kontkanen and Laine 2005</a>).</p>
+  <p><em>What OHAO takes.</em> A path-traced bake of everything but the lamps' direct light and what moves; texels
+  that store hemispherical L1, linear in the light, read as a hemisphere light plus a highlight direction; a resolve
+  that cleans the bake without moving light under walls, and seams stitched by least squares; layers for switchable
+  lamps and states for doors, the pair UberBake published; an SH L2 probe grid with DDGI's bias, backface, moment
+  and crush weights and a per-object visibility mask; and a traced occlusion cone against what moves, integrated
+  exactly over the probes' quadratic radiance.</p>
+  <p><em>What it leaves out,</em> each for the requirement that rejects it. Specular light from the bake: the
+  reflection ray reads the bake at its hit (<a href="11-indirect-light.html">chapter 11</a>). Spherical Gaussians: with fitted axes they fail (i) and
+  (ii); with fixed axes they are linear, but they cost 27 to 36 HDR numbers a texel for a specular estimate the ray
+  already provides. ZH3 for the probes, for the reasons below. Run-time updates of the probes and relightable
+  transfer: the price of a static bake is that a lamp that moves keeps its exact direct light while its bounce stays
+  as baked, and relightable transfer would return that bounce at the price of a coarse transfer structure and solves
+  at run time. Learned volumes: they buy memory with a training step and a non-linear decoder, which in general
+  gives up (i).</p>
+  <p><em>Why.</em> Linearity decided the storage: every layer, filter and seam stays exact only if the stored
+  numbers are linear in the light, which rules out storing AHD or lobes with fitted axes and widths. The strongest
+  rival is IrradZ with the hemisphere-and-highlight model. It has shipped, it meets (iii), and it is the most
+  compact entry in the matrix: one HDR colour and three low-precision numbers a texel. It fails (i), and (ii) for
+  all but \(I_z\), and its own paper blends it by projecting to linear SH, blending there and solving back. The choice is that path taken to
+  its end: store the linear-SH pre-image, the moments, and solve at every read. The cost, said plainly, is twelve
+  HDR numbers a texel where IrradZ stores one HDR colour and three small numbers, and a small quadratic solve per
+  pixel. The limit, said as plainly: four numbers cannot tell a uniform sky from two windows facing each other,
+  however they are read (section 12.5). It is accepted because of (12.1). A lightmap texel sees bounce light, which
+  is mostly smooth, while the light that makes sharp directionality, the lamps, is exact at run time and never
+  passes through the bake; the bake only has to be good where being wrong is hard to see.</p>
+  <p>The probes pay for nine coefficients rather than ZH3 for a reason of the same kind. A zonal coefficient about
+  the L1 axis cannot hold band-2 light that is not zonal about that axis, and in a corridor lit from both ends, light
+  common inside buildings, L1 nearly cancels and the axis is undefined. ZH3's coefficient also interpolates
+  non-linearly, since its axis moves with the light, and its own paper advises expanding it to SH L2 before
+  blending sparse probes; nine coefficients keep a trilinear blend linear. ZH3 is a quadratic too, so the cone of section 12.8 would
+  integrate it exactly: the cone is not the reason. DDGI's weights are a cheap, widely shipped way to stop probes
+  leaking, and they cost nothing at run time beyond the lookups. The occlusion cone is traced only against what
+  moves because the bake already holds the rest: the still scene's visibility is inside the baked integral of
+  (12.1), and tracing it again would count it twice.</p>
+  <p><em>Where this choice would be wrong.</em> When the world itself changes, through time of day over open terrain,
+  destruction, or levels that players build, a bake is either stale or multiplied into scenarios. There the right
+  tools are the run-time indirect light of <a href="11-indirect-light.html">chapter 11</a>, a sky visibility baked and relit by a changing sky, or
+  relightable transfer. Where the world holds still, the path tracer's own bake, stored linearly and read
+  non-linearly, gives the frame its diffuse light in a few fetches, exact at every texel's normal and never negative,
+  and the rays are left for what moves.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-basri03">Ronen Basri and David W. Jacobs. 2003. Lambertian reflectance and linear subspaces. <i>IEEE Transactions on Pattern Analysis and Machine Intelligence</i> 25(2).</li>
+      <li id="r-chen08">Hao Chen. 2008. Lighting and materials of Halo 3. <i>Game Developers Conference 2008.</i></li>
+      <li id="r-cigolle14">Zina H. Cigolle, Sam Donow, Daniel Evangelakos, Michael Mara, Morgan McGuire and Quirin Meyer. 2014. A survey of efficient representations for independent unit vectors. <i>Journal of Computer Graphics Techniques</i> 3(2).</li>
+      <li id="r-coomans26">Arno Coomans, Giacomo Nazzaro, Edoardo A. Dominici, Christian Döring, Floor Verhoeven, Konstantinos Vardis and Markus Steinberger. 2026. Real-time rendering with a neural irradiance volume. <i>Eurographics 2026.</i> <a href="https://arxiv.org/abs/2602.12949">arXiv:2602.12949</a>.</li>
+      <li id="r-cupisz12">Robert Cupisz. 2012. Light probe interpolation using tetrahedral tessellations. <i>Game Developers Conference 2012.</i></li>
+      <li id="r-donnelly06">William Donnelly and Andrew Lauritzen. 2006. Variance shadow maps. <i>Proceedings of the 2006 Symposium on Interactive 3D Graphics and Games (I3D).</i></li>
+      <li id="r-gautron04">Pascal Gautron, Jaroslav Křivánek, Sumanta N. Pattanaik and Kadi Bouatouch. 2004. A novel hemispherical basis for accurate and efficient rendering. <i>Rendering Techniques 2004 (Eurographics Symposium on Rendering).</i></li>
+      <li id="r-gilabert12">Mickael Gilabert and Nikolay Stefanov. 2012. Deferred radiance transfer volumes: global illumination in Far Cry 3. <i>Game Developers Conference 2012.</i></li>
+      <li id="r-greger98">Gene Greger, Peter Shirley, Philip M. Hubbard and Donald P. Greenberg. 1998. The irradiance volume. <i>IEEE Computer Graphics and Applications</i> 18(2).</li>
+      <li id="r-habel10">Ralf Habel and Michael Wimmer. 2010. Efficient irradiance normal mapping. <i>Proceedings of the ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D 2010)</i>.</li>
+      <li id="r-hesterberg95">Tim Hesterberg. 1995. Weighted average importance sampling and defensive mixture distributions. <i>Technometrics</i> 37(2).</li>
+      <li id="r-hooker16">JT Hooker. 2016. Volumetric global illumination at Treyarch. <i>SIGGRAPH 2016 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-oidn">Intel. Open Image Denoise: the RTLightmap filter. Documentation, <a href="https://www.openimagedenoise.org/documentation.html">openimagedenoise.org</a>.</li>
+      <li id="r-iwanicki13">Michał Iwanicki. 2013. Lighting technology of The Last of Us. <i>ACM SIGGRAPH 2013 Talks.</i></li>
+      <li id="r-iwanicki24">Michał Iwanicki, Peter-Pike Sloan, Ari Silvennoinen and Peter Shirley. 2024. The Neural Light Grid: a scalable production-ready learned irradiance volume. <i>SIGGRAPH 2024 course: Advances in Real-Time Rendering in Games.</i> <a href="https://research.activision.com/publications/2024/08/Neural_Light_Grid">Publication page</a>.</li>
+      <li id="r-jimenez16">Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo. 2016. Practical real-time strategies for accurate indirect occlusion. <i>SIGGRAPH 2016 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-joseph15">William Joseph. 2015. Reconstructing diffuse lighting from spherical harmonic data. <i>CEDEC 2015</i> (Geomerics).</li>
+      <li id="r-kavan11">Ladislav Kavan, Adam W. Bargteil and Peter-Pike Sloan. 2011. Least squares vertex baking. <i>Computer Graphics Forum</i> 30(4) (EGSR 2011).</li>
+      <li id="r-klehm11">Oliver Klehm, Tobias Ritschel, Elmar Eisemann and Hans-Peter Seidel. 2011. Bent normals and cones in screen-space. <i>Vision, Modeling, and Visualization (VMV 2011).</i></li>
+      <li id="r-kontkanen05">Janne Kontkanen and Samuli Laine. 2005. Ambient occlusion fields. <i>Proceedings of the 2005 Symposium on Interactive 3D Graphics and Games (I3D).</i></li>
+      <li id="r-liu17">Songrun Liu, Zachary Ferguson, Alec Jacobson and Yotam Gingold. 2017. Seamless: seam erasure and seam-aware decoupling of shape from mesh resolution. <i>ACM Transactions on Graphics</i> 36(6).</li>
+      <li id="r-majercik19">Zander Majercik, Jean-Philippe Guertin, Derek Nowrouzezahrai and Morgan McGuire. 2019. Dynamic diffuse global illumination with ray-traced irradiance fields. <i>Journal of Computer Graphics Techniques</i> 8(2). <a href="https://jcgt.org/published/0008/02/01/">jcgt.org</a>.</li>
+      <li id="r-majercik21">Zander Majercik, Adam Marrs, Josef Spjut and Morgan McGuire. 2021. Scaling probe-based real-time dynamic global illumination for production. <i>Journal of Computer Graphics Techniques</i> 10(2). <a href="https://jcgt.org/published/0010/02/01/">jcgt.org</a>.</li>
+      <li id="r-martin10">Sam Martin and Per Einarsson. 2010. A real-time radiosity architecture for video games. <i>SIGGRAPH 2010 course: Advances in Real-Time Rendering in 3D Graphics and Games.</i></li>
+      <li id="r-martin11">Sam Martin. 2011. Directional irradiance. <i>Enlighten SDK documentation</i>, Geomerics.</li>
+      <li id="r-mcguire17">Morgan McGuire, Michael Mara, Derek Nowrouzezahrai and David Luebke. 2017. Real-time global illumination using precomputed light field probes. <i>Proceedings of the 21st ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D 2017).</i></li>
+      <li id="r-mctaggart04">Gary McTaggart. 2004. Half-Life 2 / Valve Source shading. <i>Game Developers Conference 2004.</i></li>
+      <li id="r-mitchell06">Jason Mitchell, Gary McTaggart and Chris Green. 2006. Shading in Valve's Source engine. <i>SIGGRAPH 2006 course: Advanced Real-Time Rendering in 3D Graphics and Games.</i></li>
+      <li id="r-muller17">Thomas Müller, Markus Gross and Jan Novák. 2017. Practical path guiding for efficient light-transport simulation. <i>Computer Graphics Forum</i> 36(4) (EGSR 2017).</li>
+      <li id="r-neubelt15">David Neubelt and Matt Pettineo. 2015. Advanced lighting R&amp;D at Ready At Dawn Studios. <i>SIGGRAPH 2015 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2015-shading-course/">Course page</a>.</li>
+      <li id="r-oat07">Christopher Oat and Pedro V. Sander. 2007. Ambient aperture lighting. <i>Proceedings of the 2007 Symposium on Interactive 3D Graphics and Games (I3D 2007)</i>.</li>
+      <li id="r-odonnell18">Yuriy O'Donnell. 2018. Precomputed global illumination in Frostbite. <i>Game Developers Conference 2018.</i></li>
+      <li id="r-ramamoorthi01">Ravi Ramamoorthi and Pat Hanrahan. 2001. An efficient representation for irradiance environment maps. <i>Proceedings of SIGGRAPH 2001</i>.</li>
+      <li id="r-roughton24">Thomas Roughton, Peter-Pike Sloan, Ari Silvennoinen and Peter Shirley. 2024. Hemispherical lighting insights. Activision technical memo ATVI-TR-24-01. <a href="https://research.activision.com/publications/2024/05/hemispherical-lighting-insights">Publication page</a>.</li>
+      <li id="r-roughton24zh3">Thomas Roughton, Peter-Pike Sloan, Ari Silvennoinen, Michał Iwanicki and Peter Shirley. 2024b. ZH3: quadratic zonal harmonics. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1) (I3D 2024).</li>
+      <li id="r-schussler17">Vincent Schüssler, Eric Heitz, Johannes Hanika and Carsten Dachsbacher. 2017. Microfacet-based normal mapping for robust Monte Carlo path tracing. <i>ACM Transactions on Graphics</i> 36(6).</li>
+      <li id="r-seyb20">Dario Seyb, Peter-Pike Sloan, Ari Silvennoinen, Michał Iwanicki and Wojciech Jarosz. 2020. The design and evolution of the UberBake light baking system. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020).</li>
+      <li id="r-silvennoinen17">Ari Silvennoinen and Jaakko Lehtinen. 2017. Real-time global illumination by precomputed local reconstruction from sparse radiance probes. <i>ACM Transactions on Graphics</i> 36(6) (SIGGRAPH Asia 2017).</li>
+      <li id="r-silvennoinen21">Ari Silvennoinen and Peter-Pike Sloan. 2021. Moving basis decomposition for precomputed light transport. <i>Computer Graphics Forum</i> 40(4) (EGSR 2021).</li>
+      <li id="r-sloan02">Peter-Pike Sloan, Jan Kautz and John Snyder. 2002. Precomputed radiance transfer for real-time rendering in dynamic, low-frequency lighting environments. <i>ACM Transactions on Graphics</i> 21(3) (SIGGRAPH 2002).</li>
+      <li id="r-sloan08">Peter-Pike Sloan. 2008. Stupid spherical harmonics (SH) tricks. <i>Game Developers Conference 2008.</i></li>
+      <li id="r-sloan17">Peter-Pike Sloan. 2017. Deringing spherical harmonics. <i>SIGGRAPH Asia 2017 Technical Briefs.</i></li>
+      <li id="r-sloan18">Peter-Pike Sloan and Ari Silvennoinen. 2018. Directional lightmap encoding insights. <i>SIGGRAPH Asia 2018 Technical Briefs</i>.</li>
+      <li id="r-sloan20">Peter-Pike Sloan and Ari Silvennoinen. 2020. Precomputed lighting advances in Call of Duty: Modern Warfare. <i>SIGGRAPH 2020 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-snyder96">John M. Snyder. 1996. Area light sources for real-time graphics. Microsoft Research technical report MSR-TR-96-11.</li>
+      <li id="r-unityapv">Unity Technologies. 2024. Adaptive Probe Volumes. <i>Unity 6 manual.</i></li>
+      <li id="r-wang19">Yue Wang, Soufiane Khiat, Paul G. Kry and Derek Nowrouzezahrai. 2019. Fast non-uniform radiance probe placement and tracing. <i>Proceedings of the ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D 2019).</i></li>
+      <li id="r-wright15">Daniel Wright. 2015. Dynamic occlusion with signed distance fields. <i>SIGGRAPH 2015 course: Advances in Real-Time Rendering in Games.</i></li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="11-indirect-light.html"><span>Chapter 11</span>Indirect light in real time</a>
+    <a class="next" href="13-time.html"><span>Chapter 13</span>Time</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

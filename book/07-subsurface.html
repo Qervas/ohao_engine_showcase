@@ -1,0 +1,1186 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Light beneath the surface | Drawing Light</title>
+<meta name="description" content="Subsurface scattering: radiative transfer and the similarity relation, the BSSRDF, the diffusion dipole derived, Burley's normalised profile and its exact inverse, screen-space scattering and why it cannot be separable, the random walk with van de Hulst's inversion and spectral MIS, and thin translucent sheets.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch07.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 7</p>
+    <h1>Light beneath the surface</h1>
+    <p class="lede">Skin, marble, jade, milk and wax are lit partly from inside. Light enters them, wanders among the
+    particles beneath the surface, and leaves somewhere else, softened and coloured by the trip. This chapter builds the
+    physics of that wandering, from the transport equation through the diffusion dipole to Burley's profile, then the
+    two ways OHAO renders it: a fitted profile spread across the screen, and a random walk through the volume, and
+    what makes the two agree on what a material is.</p>
+  </header>
+
+  <h2 id="medium"><span class="sn">7.1</span>Light in a medium</h2>
+  <p>Inside a translucent material light meets particles, and each meeting either absorbs it or scatters it into a new
+  direction. Per unit length travelled, absorption happens with coefficient \(\sigma_a\) and scattering with
+  coefficient \(\sigma_s\); together they make the <em id="def-extinction">extinction</em> coefficient \(\sigma_t = \sigma_a + \sigma_s\),
+  in inverse metres. Two quantities, with the phase function below, describe a medium completely enough for rendering.
+  The <em id="def-single-scattering-albedo">single-scattering albedo</em> \(\alpha = \sigma_s/\sigma_t\) is the chance that a meeting scatters rather than
+  absorbs (in this chapter \(\alpha\) is never the roughness of <a href="03-microfacets.html">chapter 3</a>). The <em id="def-mean-free-path">mean free path</em>
+  \(\ell = 1/\sigma_t\) is the average distance between meetings.</p>
+  <p>Over a short step \(\dd t\) along a ray, the radiance lost to absorption and out-scattering is
+  \(\sigma_t\,\qb{L}\,\dd t\), so in a medium that adds nothing,
+  \(\dd \qb{L}/\dd t = -\sigma_t \qb{L}\) and the radiance that survives a distance \(t\) is</p>
+  $$T(t) = e^{-\sigma_t t}, \tag{7.1}$$
+  <p>the Beer–Lambert law (figure 7.1). The same exponential is the probability density of the distance to the next
+  meeting, \(\qv{p}(t) = \sigma_t e^{-\sigma_t t}\), whose cumulative distribution \(1 - e^{-\sigma_t t}\) inverts to the
+  free-flight sample \(t = -\ln(1-u)/\sigma_t\). Light also arrives along the ray, scattered into it from every other
+  direction. For a medium that emits nothing, the complete balance is the <em id="def-radiative-transfer-equation">radiative transfer equation</em>,</p>
+  $$(\omega\cdot\nabla)\,\qb{L}(\x,\omega) = -\sigma_t\,\qb{L}(\x,\omega)
+    + \sigma_s\int_{S^2} \qp{f_p}(\omega'\!\to\omega)\,\qb{L}(\x,\omega')\,\dd\omega', \tag{7.2}$$
+  <p>where \(\qb{L}(\x,\omega)\) is the radiance travelling in direction \(\omega\). The <em id="def-phase-function">phase function</em>
+  \(\qp{f_p}\) is the BSDF of a particle: a probability density over the new direction \(\omega\) given the old one
+  \(\omega'\), which for randomly oriented particles depends only on the angle \(\theta\) between them. The usual
+  choice is <a class="cite" href="#r-hg41">Henyey and Greenstein's (1941)</a>,</p>
+  $$\qp{f_p}(\cos\theta) = \frac{1}{4\pi}\,\frac{1-g^2}{\big(1 + g^2 - 2g\cos\theta\big)^{3/2}}, \tag{7.3}$$
+  <p>whose single parameter \(g\in(-1,1)\) is the mean cosine of the scattering angle: zero for isotropic scattering,
+  positive when light tends to keep going forward. Biological tissue scatters strongly forward;
+  <a class="cite" href="#r-jensen01">Jensen et al. (2001)</a> used \(g = 0.85\) for skin.</p>
+
+  <h3>The similarity relation</h3>
+  <p>Strong forward scattering is expensive to simulate and hard to reason about, but after many scatterings most of
+  its detail is forgotten. Replace the phase function by a mixture with the same mean cosine: with probability \(g\) the
+  light carries straight on, and otherwise it scatters isotropically,</p>
+  $$\qp{f_p}(\omega'\!\to\omega) \approx g\,\delta(\omega - \omega') + \frac{1-g}{4\pi}.$$
+  <p>Its mean cosine is \(g\cdot 1 + (1-g)\cdot 0 = g\). A scattering that keeps the direction is no scattering at all:
+  it can be removed from the medium without changing any light. What remains scatters isotropically, with the
+  <em>reduced</em> coefficients</p>
+  $$\sigma_s' = (1-g)\,\sigma_s,\qquad \sigma_t' = \sigma_a + \sigma_s',\qquad
+    \alpha' = \frac{\sigma_s'}{\sigma_t'} = \frac{(1-g)\,\alpha}{1-g\,\alpha}. \tag{7.4}$$
+  <p>The <em id="def-transport-mean-free-path">transport mean free path</em> \(\ell' = 1/\sigma_t'\) is the distance over which light forgets its
+  direction. This <em id="def-similarity-relation">similarity relation</em> is exact for the mixture, and accurate for a real phase function once the
+  light has scattered many times; for single and low-order scattering it is not, and higher-order relations exist
+  (<a class="cite" href="#r-zhao14">Zhao, Ramamoorthi and Bala 2014</a>). It returns three times in this chapter: in the
+  dipole's coefficients, in the inversion that gives a walk its colour, and in the split of a thin sheet.</p>
+
+  <figure class="wide" id="fig-7-1">
+    <div class="plate"><!--FIG fig-7-1-->
+<svg viewBox="0 0 760 300" role="img" aria-label="Left: a ray crossing a cloud of particles. Some particles absorb light, some scatter light out of the ray, and some scatter light from elsewhere into it. Right: a plot of transmittance against distance, an exponential that falls to one over e at one mean free path.">
+<defs><marker id="a71b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker><marker id="a71y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker></defs>
+<circle cx="120.9" cy="158.8" r="2.1" class="f-m" fill-opacity=".45"/>
+<circle cx="245.3" cy="175.1" r="1.6" class="f-m" fill-opacity=".45"/>
+<circle cx="44.5" cy="217.5" r="1.9" class="f-m" fill-opacity=".45"/>
+<circle cx="119.7" cy="249.1" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="324.4" cy="145.3" r="2.5" class="f-m" fill-opacity=".45"/>
+<circle cx="91.2" cy="177.0" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="217.9" cy="198.3" r="2.5" class="f-m" fill-opacity=".45"/>
+<circle cx="61.8" cy="201.6" r="2.4" class="f-m" fill-opacity=".45"/>
+<circle cx="142.4" cy="56.2" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="200.7" cy="193.8" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="282.8" cy="234.2" r="2.1" class="f-m" fill-opacity=".45"/>
+<circle cx="312.3" cy="138.9" r="2.9" class="f-m" fill-opacity=".45"/>
+<circle cx="338.8" cy="69.5" r="1.7" class="f-m" fill-opacity=".45"/>
+<circle cx="113.8" cy="243.1" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="253.1" cy="110.2" r="2.3" class="f-m" fill-opacity=".45"/>
+<circle cx="171.2" cy="120.2" r="2.4" class="f-m" fill-opacity=".45"/>
+<circle cx="238.6" cy="230.8" r="2.5" class="f-m" fill-opacity=".45"/>
+<circle cx="355.8" cy="221.3" r="3.0" class="f-m" fill-opacity=".45"/>
+<circle cx="268.2" cy="82.6" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="368.0" cy="230.9" r="2.4" class="f-m" fill-opacity=".45"/>
+<circle cx="282.7" cy="92.2" r="2.7" class="f-m" fill-opacity=".45"/>
+<circle cx="235.0" cy="107.0" r="1.6" class="f-m" fill-opacity=".45"/>
+<circle cx="330.3" cy="248.0" r="1.6" class="f-m" fill-opacity=".45"/>
+<circle cx="312.2" cy="132.1" r="1.7" class="f-m" fill-opacity=".45"/>
+<circle cx="139.9" cy="203.8" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="55.0" cy="172.9" r="1.6" class="f-m" fill-opacity=".45"/>
+<circle cx="284.3" cy="116.2" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="373.4" cy="151.1" r="3.0" class="f-m" fill-opacity=".45"/>
+<circle cx="145.3" cy="65.4" r="2.4" class="f-m" fill-opacity=".45"/>
+<circle cx="50.7" cy="89.5" r="2.1" class="f-m" fill-opacity=".45"/>
+<circle cx="247.6" cy="81.2" r="1.6" class="f-m" fill-opacity=".45"/>
+<circle cx="335.0" cy="112.8" r="2.9" class="f-m" fill-opacity=".45"/>
+<circle cx="344.9" cy="125.6" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="216.8" cy="178.8" r="2.4" class="f-m" fill-opacity=".45"/>
+<circle cx="230.1" cy="174.0" r="2.9" class="f-m" fill-opacity=".45"/>
+<circle cx="212.4" cy="136.2" r="2.6" class="f-m" fill-opacity=".45"/>
+<circle cx="120.8" cy="110.2" r="3.0" class="f-m" fill-opacity=".45"/>
+<circle cx="217.2" cy="159.7" r="1.5" class="f-m" fill-opacity=".45"/>
+<circle cx="181.2" cy="166.0" r="1.5" class="f-m" fill-opacity=".45"/>
+<circle cx="249.4" cy="176.4" r="1.6" class="f-m" fill-opacity=".45"/>
+<circle cx="253.3" cy="143.3" r="2.5" class="f-m" fill-opacity=".45"/>
+<circle cx="159.9" cy="191.4" r="2.6" class="f-m" fill-opacity=".45"/>
+<circle cx="47.5" cy="62.1" r="2.5" class="f-m" fill-opacity=".45"/>
+<circle cx="367.5" cy="100.2" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="241.5" cy="114.0" r="2.0" class="f-m" fill-opacity=".45"/>
+<circle cx="146.3" cy="123.8" r="2.4" class="f-m" fill-opacity=".45"/>
+<circle cx="142.1" cy="125.4" r="2.7" class="f-m" fill-opacity=".45"/>
+<circle cx="49.2" cy="163.9" r="2.6" class="f-m" fill-opacity=".45"/>
+<circle cx="145.4" cy="94.5" r="2.7" class="f-m" fill-opacity=".45"/>
+<circle cx="121.2" cy="87.5" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="277.3" cy="70.4" r="2.0" class="f-m" fill-opacity=".45"/>
+<circle cx="153.5" cy="216.7" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="330.9" cy="83.9" r="2.0" class="f-m" fill-opacity=".45"/>
+<circle cx="261.1" cy="227.0" r="2.2" class="f-m" fill-opacity=".45"/>
+<circle cx="116.5" cy="74.2" r="2.3" class="f-m" fill-opacity=".45"/>
+<circle cx="104.9" cy="211.4" r="2.8" class="f-m" fill-opacity=".45"/>
+<circle cx="102.4" cy="105.7" r="2.7" class="f-m" fill-opacity=".45"/>
+<circle cx="258.3" cy="211.3" r="2.0" class="f-m" fill-opacity=".45"/>
+<circle cx="84.1" cy="108.4" r="2.7" class="f-m" fill-opacity=".45"/>
+<circle cx="132.2" cy="119.3" r="2.1" class="f-m" fill-opacity=".45"/>
+<path d="M30 150H390" class="s-b" stroke-width="2.6" marker-end="url(#a71b)"/>
+<circle cx="120" cy="150" r="7" class="f-o"/>
+<text x="120" y="182" font-size="14" text-anchor="middle" class="t-o">absorbed, <tspan class="m">σ</tspan><tspan font-size="11" dy="4">a</tspan></text>
+<circle cx="220" cy="150" r="6" class="f-w"/>
+<path d="M220 150L262 96" class="s-b" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a71b)"/>
+<text x="236" y="182" font-size="14" text-anchor="middle" class="t-m">scattered out, <tspan class="m">σ</tspan><tspan font-size="11" dy="4">s</tspan></text>
+<circle cx="320" cy="150" r="6" class="f-w"/>
+<path d="M290 70L316 145" class="s-y" stroke-width="1.6" marker-end="url(#a71y)"/>
+<text x="300" y="58" font-size="14" text-anchor="middle" class="t-m">scattered in</text>
+<path d="M460 250H730M460 250V40" class="ax" stroke-width="1.2"/>
+<path d="M460.0 50.0L462.2 56.6L464.5 62.9L466.8 69.0L469.0 75.0L471.2 80.7L473.5 86.3L475.8 91.6L478.0 96.8L480.2 101.8L482.5 106.7L484.8 111.4L487.0 115.9L489.2 120.3L491.5 124.6L493.8 128.7L496.0 132.7L498.2 136.5L500.5 140.2L502.8 143.8L505.0 147.3L507.2 150.7L509.5 153.9L511.8 157.1L514.0 160.1L516.2 163.1L518.5 165.9L520.8 168.7L523.0 171.4L525.2 173.9L527.5 176.4L529.8 178.8L532.0 181.2L534.2 183.4L536.5 185.6L538.8 187.7L541.0 189.8L543.2 191.7L545.5 193.6L547.8 195.5L550.0 197.3L552.2 199.0L554.5 200.7L556.8 202.3L559.0 203.9L561.2 205.4L563.5 206.8L565.8 208.3L568.0 209.6L570.2 210.9L572.5 212.2L574.8 213.5L577.0 214.7L579.2 215.8L581.5 216.9L583.8 218.0L586.0 219.1L588.2 220.1L590.5 221.1L592.8 222.0L595.0 222.9L597.2 223.8L599.5 224.7L601.8 225.5L604.0 226.3L606.2 227.1L608.5 227.8L610.8 228.6L613.0 229.3L615.2 229.9L617.5 230.6L619.8 231.2L622.0 231.9L624.2 232.5L626.5 233.0L628.8 233.6L631.0 234.1L633.2 234.6L635.5 235.1L637.8 235.6L640.0 236.1L642.2 236.6L644.5 237.0L646.8 237.4L649.0 237.8L651.2 238.2L653.5 238.6L655.8 239.0L658.0 239.4L660.2 239.7L662.5 240.0L664.8 240.4L667.0 240.7L669.2 241.0L671.5 241.3L673.8 241.6L676.0 241.8L678.2 242.1L680.5 242.4L682.8 242.6L685.0 242.9L687.2 243.1L689.5 243.3L691.8 243.5L694.0 243.8L696.2 244.0L698.5 244.2L700.8 244.4L703.0 244.5L705.2 244.7L707.5 244.9L709.8 245.1L712.0 245.2L714.2 245.4L716.5 245.5L718.8 245.7L721.0 245.8L723.2 246.0L725.5 246.1L727.8 246.2L730.0 246.3" class="s-b nf" stroke-width="2.4"/>
+<path d="M527.5 250V176.4H460" class="ax" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="527.5" y="272" font-size="14" text-anchor="middle" class="t-m">1/<tspan class="m">σ</tspan><tspan font-size="11" dy="4">t</tspan></text>
+<text x="452" y="181.4" font-size="14" text-anchor="end" class="t-m">1/<tspan class="m">e</tspan></text>
+<text x="452" y="55" font-size="14" text-anchor="end" class="t-m">1</text>
+<text x="730" y="272" font-size="14" text-anchor="end" class="t-m">distance <tspan class="m">t</tspan></text>
+<text x="547.5" y="90" font-size="16" class="t-b"><tspan class="m">T</tspan>(<tspan class="m">t</tspan>) = <tspan class="m">e</tspan><tspan font-size="12" dy="-8">−<tspan class="m">σ</tspan></tspan><tspan font-size="9" dy="3">t</tspan><tspan font-size="12" dy="-3" class="m"> t</tspan></text>
+</svg>
+<!--/FIG--></div>
+    <figcaption><span class="fn">Figure 7.1</span> Along a ray in a medium, radiance is removed by absorption and by
+    scattering out of the ray and fed by light scattered into it; with nothing fed in, it decays as
+    \(e^{-\sigma_t t}\), to \(1/e\) at one mean free path.</figcaption>
+  </figure>
+
+  <h2 id="bssrdf"><span class="sn">7.2</span>The BSSRDF</h2>
+  <p>A BRDF assumes light leaves where it arrives. Under the surface of skin it does not: it leaves millimetres away
+  (figure 7.2). The <em>bidirectional scattering-surface reflectance distribution function</em> \(\qp{S}\) relates the
+  radiance leaving at \(\x_o\) toward \(\wo\) to the flux arriving at \(\x_i\) from \(\wi\)
+  (<a class="cite" href="#r-nicodemus77">Nicodemus et al. 1977</a>), and the outgoing radiance becomes an integral over
+  the surface \(\mathcal M\) as well as over directions,</p>
+  $$\qb{L_o}(\x_o,\wo) = \int_{\mathcal M}\!\int_{H^2} \qp{S}(\x_i,\wi;\x_o,\wo)\,\qb{L_i}(\x_i,\wi)\,\qo{\cos\theta_i}\,\dd\wi\,\dd A(\x_i). \tag{7.5}$$
+  <p>A BRDF is the special case \(\qp{S} = \qp{f}\,\delta(\x_i - \x_o)\). For a thick, strongly scattering material,
+  the light that has wandered far has forgotten its direction of entry, and the BSSRDF separates into a transmission
+  through the boundary at each end and a profile in the distance between them
+  (<a class="cite" href="#r-jensen01">Jensen et al. 2001</a>):</p>
+  $$\qp{S}(\x_i,\wi;\x_o,\wo) \approx \frac{1}{c\,\pi}\,\qp{F_t}(\wi)\,R\big(\lVert\x_o - \x_i\rVert\big)\,\qp{F_t}(\wo),
+    \qquad c = 1 - 2\!\int_0^1 \qp{F_r}(\mu)\,\mu\,\dd\mu. \tag{7.6}$$
+  <p>Here \(\qp{F_t} = 1 - \qp{F_r}\) is the Fresnel transmittance of the boundary, and the radial <em>profile</em>
+  \(R(r)\) says how much of the light that enters at a point leaves at distance \(r\), per unit area. The constant
+  \(c\), one minus twice the first moment of the Fresnel reflectance, makes the entry factor
+  \(\qp{F_t}(\wi)/(c\pi)\) integrate to one against the cosine
+  (<a class="cite" href="#r-pharr16">Pharr, Jakob and Humphreys 2016</a>). The integral of the profile over the plane,</p>
+  $$A = \int_0^\infty R(r)\,2\pi r\,\dd r,$$
+  <p>then has a plain meaning. Under uniform radiance \(\qb{L}\), the flux that crosses into the material is
+  \(c\pi \qb{L}\) per unit area and the flux that comes back out is \(A\,c\pi \qb{L}\): of the light that enters, the
+  fraction \(A\) returns. This is how OpenPBR defines its subsurface colour
+  (<a class="cite" href="#r-aswf">Academy Software Foundation 2026</a>); under uniform light the surface as a whole
+  shows \(E_{\text{spec}} + (1 - E_{\text{spec}})\,A\), the specular reflection off the boundary taking its share
+  \(E_{\text{spec}}\) first.
+  All the rest of the material's character sits in the profile's shape.</p>
+
+  <figure class="wide" id="fig-7-2">
+    <div class="plate"><!--FIG fig-7-2-->
+<svg viewBox="0 0 760 320" role="img" aria-label="Left, a BRDF: light enters and leaves a surface at the same point. Right, subsurface scattering: light enters at one point, is transmitted through the boundary, wanders through the material in a random walk of straight steps, and leaves at another point a distance r away, transmitted through the boundary again. Short ticks along the surface mark where a few hundred other walks left, crowded near the entry and thinning with distance; one dashed walk leaves far away.">
+<defs><marker id="a72y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker><marker id="a72b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker></defs>
+<rect x="30" y="120" width="230" height="170" class="f-w" fill-opacity=".05"/>
+<path d="M30 120H260" class="surf" stroke-width="1.6"/>
+<path d="M80 40L143 117" class="s-y" stroke-width="2" marker-end="url(#a72y)"/>
+<path d="M145 120L210 44" class="s-b" stroke-width="2" marker-end="url(#a72b)"/>
+<circle cx="145" cy="120" r="4.5" class="f-w"/>
+<text x="145" y="150" font-size="15" text-anchor="middle" class="t-m">a BRDF: in and out at one point</text>
+<rect x="320" y="120" width="420" height="170" class="f-r" fill-opacity=".08"/>
+<path d="M398.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M361.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M379.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M404.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M455.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M357.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M440.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M386.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M368.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M418.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M362.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M374.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M405.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M407.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M375.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M392.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M391.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M408.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M389.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M387.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M409.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M410.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M349.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M407.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M368.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M329.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M390.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M386.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M428.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M470.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M405.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M482.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M378.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M404.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M416.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M386.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M356.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M412.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M379.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M381.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M412.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M446.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M390.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M354.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M414.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M423.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M471.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M383.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M419.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M430.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M343.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M434.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M409.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M407.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M410.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M481.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M413.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M436.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M361.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M391.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M394.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M420.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M354.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M423.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M376.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M446.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M413.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M329.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M362.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M385.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M357.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M466.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M379.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M430.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M357.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M418.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M406.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M432.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M354.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M405.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M416.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M414.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M359.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M358.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M448.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M414.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M415.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M380.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M389.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M392.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M384.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M415.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M470.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M394.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M417.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M411.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M386.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M379.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M389.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M380.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M435.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M407.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M408.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M405.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M429.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M420.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M387.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M368.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M344.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M378.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M432.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M385.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M406.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M419.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M411.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M383.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M439.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M409.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M404.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M556.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M389.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M390.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M362.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M387.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M363.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M389.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M408.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M391.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M404.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M404.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M410.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M406.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M370.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M391.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M405.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M413.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M411.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M385.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M378.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M424.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M388.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M428.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M502.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M359.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M350.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M473.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M403.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M388.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M448.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M412.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M395.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M391.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M419.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M408.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M527.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M419.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M481.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M506.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M408.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M404.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M367.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M388.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M397.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M419.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M411.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M391.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M396.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M405.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M410.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M460.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M456.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M352.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M447.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M394.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M399.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M402.5 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M421.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M406.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M394.7 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M416.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M436.6 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M398.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M426.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M417.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M485.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M416.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M383.9 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M385.1 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M383.0 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M393.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M346.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M412.2 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M439.4 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M401.3 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M364.8 123V131" class="s-v" stroke-width="1" opacity=".22"/>
+<path d="M400.0 120.0L379.9 124.3L379.5 124.3L379.4 126.2L380.6 131.4L371.0 151.1L378.9 148.4L373.9 148.6L373.7 152.3L374.0 147.1L369.7 152.3L361.9 151.2L379.8 157.7L380.4 157.2L386.2 153.1L404.0 172.2L407.3 171.4L413.4 168.7L429.7 162.0L412.8 163.0L423.5 158.3L425.3 156.3L416.9 153.1L415.3 148.4L416.2 139.3L423.2 126.7L421.7 124.8L431.9 129.9L430.7 131.7L422.9 135.6L418.0 137.5L434.2 160.2L452.4 173.5L452.5 173.6L481.6 176.5L503.5 162.4L511.1 153.7L515.4 154.6L511.2 145.7L506.1 130.3L513.2 160.5L513.4 160.2L554.9 178.3L563.6 183.3L550.5 179.4L534.7 196.2L510.7 208.1L510.6 208.3L508.3 207.7L529.1 198.3L530.5 197.6L525.9 199.2L551.8 198.6L552.1 201.8L567.9 157.6L567.4 158.0L565.2 154.3L576.6 152.1L601.0 161.6L620.4 156.5L633.4 151.7L633.6 147.3L630.0 145.6L633.6 133.7L632.9 135.7L635.7 136.4L624.6 145.3L629.0 143.4L629.7 141.6L633.6 137.1L635.9 138.7L634.7 139.3L665.3 126.4L678.7 131.9L682.6 132.2L688.1 159.7L687.4 164.1L672.1 165.9L672.6 168.5L672.0 171.1L682.5 165.7L693.6 156.7L696.5 157.6L692.3 151.7L689.3 148.2L692.4 146.9L700.4 142.5L694.9 142.4L698.9 143.3L699.2 157.5L698.1 156.4L697.5 153.1L696.9 154.3L713.5 154.7L714.4 154.4L718.0 155.8L717.9 155.8L707.7 148.6L703.7 151.3L692.8 123.3L691.0 124.8L689.2 123.8L691.7 120.0" class="s-v nf" stroke-width="1.1" opacity=".55" stroke-dasharray="3 3"/>
+<path d="M400.0 120.0L399.6 120.7L393.8 130.2L396.4 130.7L393.7 133.5L385.3 125.6L383.5 126.2L442.8 148.0L446.3 153.0L473.1 164.1L478.1 159.5L476.2 160.6L485.3 181.2L506.7 165.5L515.4 146.8L524.9 144.5L534.9 130.5L538.1 126.1L542.8 126.2L546.9 139.3L546.8 139.6L561.5 139.6L558.4 133.6L566.3 120.0" class="s-v nf" stroke-width="1.8" opacity="1"/>
+<circle cx="399.6" cy="120.7" r="2.2" class="f-v"/>
+<circle cx="393.8" cy="130.2" r="2.2" class="f-v"/>
+<circle cx="396.4" cy="130.7" r="2.2" class="f-v"/>
+<circle cx="393.7" cy="133.5" r="2.2" class="f-v"/>
+<circle cx="385.3" cy="125.6" r="2.2" class="f-v"/>
+<circle cx="383.5" cy="126.2" r="2.2" class="f-v"/>
+<circle cx="442.8" cy="148.0" r="2.2" class="f-v"/>
+<circle cx="446.3" cy="153.0" r="2.2" class="f-v"/>
+<circle cx="473.1" cy="164.1" r="2.2" class="f-v"/>
+<circle cx="478.1" cy="159.5" r="2.2" class="f-v"/>
+<circle cx="476.2" cy="160.6" r="2.2" class="f-v"/>
+<circle cx="485.3" cy="181.2" r="2.2" class="f-v"/>
+<circle cx="506.7" cy="165.5" r="2.2" class="f-v"/>
+<circle cx="515.4" cy="146.8" r="2.2" class="f-v"/>
+<circle cx="524.9" cy="144.5" r="2.2" class="f-v"/>
+<circle cx="534.9" cy="130.5" r="2.2" class="f-v"/>
+<circle cx="538.1" cy="126.1" r="2.2" class="f-v"/>
+<circle cx="542.8" cy="126.2" r="2.2" class="f-v"/>
+<circle cx="546.9" cy="139.3" r="2.2" class="f-v"/>
+<circle cx="546.8" cy="139.6" r="2.2" class="f-v"/>
+<circle cx="561.5" cy="139.6" r="2.2" class="f-v"/>
+<circle cx="558.4" cy="133.6" r="2.2" class="f-v"/>
+<path d="M320 120H740" class="surf" stroke-width="1.6"/>
+<path d="M350 40L397 117" class="s-y" stroke-width="2" marker-end="url(#a72y)"/>
+<path d="M566.3 120L616.3 44" class="s-b" stroke-width="2" marker-end="url(#a72b)"/>
+<circle cx="400" cy="120" r="4.5" class="f-w"/>
+<circle cx="566.3" cy="120" r="4.5" class="f-w"/>
+<text x="372" y="96" font-size="16" text-anchor="end" class="t-p"><tspan class="m">F</tspan><tspan font-size="11" dy="4">t</tspan><tspan dy="-4">(</tspan><tspan class="m">ω</tspan><tspan font-size="11" dy="4">i</tspan><tspan dy="-4">)</tspan></text>
+<text x="553" y="90" font-size="16" text-anchor="end" class="t-p"><tspan class="m">F</tspan><tspan font-size="11" dy="4">t</tspan><tspan dy="-4">(</tspan><tspan class="m">ω</tspan><tspan font-size="11" dy="4">o</tspan><tspan dy="-4">)</tspan></text>
+<text x="408" y="110" font-size="17" font-weight="bold">x<tspan font-size="12" dy="4" font-weight="normal">i</tspan></text>
+<text x="557" y="110" font-size="17" text-anchor="end" font-weight="bold">x<tspan font-size="12" dy="4" font-weight="normal">o</tspan></text>
+<path d="M400 302H566.3M400 296V308M566.3 296V308" class="ax" stroke-width="1.2"/>
+<text x="483.2" y="300" font-size="16" text-anchor="middle" class="m">r</text>
+<text x="736" y="112" font-size="13" text-anchor="end" class="t-m">ticks: where other walks left</text>
+</svg>
+<!--/FIG--></div>
+    <figcaption><span class="fn">Figure 7.2</span> A BRDF returns light where it arrived; a translucent material returns
+    it a distance \(r\) away, after a random walk among the particles below the surface, and the boundary filters it
+    twice, by \(\qp{F_t}\) on the way in and on the way out. The ticks along the surface mark where a few hundred
+    other walks left: crowded near the entry, thinning with distance, with a long tail like the dashed walk.</figcaption>
+  </figure>
+
+  <h2 id="dipole"><span class="sn">7.3</span>Diffusion and the dipole</h2>
+  <p>When scattering dominates absorption and the light has scattered many times, its radiance is nearly the same in
+  every direction. Keep only the first two terms of its expansion over directions, a constant and a cosine:</p>
+  $$\qb{L}(\x,\omega) \approx \frac{1}{4\pi}\,\phi(\x) + \frac{3}{4\pi}\,\vec E(\x)\cdot\omega,$$
+  <p>with \(\phi\) the <em id="def-fluence">fluence</em>, the radiance integrated over all directions, and \(\vec E\) the vector
+  irradiance, the net flow of light. Add an isotropic source \(Q\) to (7.2) and integrate it over all directions: the
+  balance \(\nabla\cdot\vec E = -\sigma_a\phi + Q\) follows. Multiply it by \(\omega\) and integrate again: the phase
+  function enters only through its mean cosine, and the result is <em>Fick's law</em> with the reduced coefficient of
+  (7.4),</p>
+  $$\vec E = -D\,\nabla\phi, \qquad D = \frac{1}{3\sigma_t'},$$
+  <p>light flows down the gradient of the fluence (<a class="cite" href="#r-jensen01">Jensen et al. 2001</a> give the
+  algebra). Together the two make the diffusion equation \(D\nabla^2\phi = \sigma_a\phi - Q\). For a point source of
+  unit power in an infinite medium its solution, at distance \(\rho\), is</p>
+  $$\phi = \frac{e^{-\sigma_{tr}\,\rho}}{4\pi D\,\rho}, \qquad \sigma_{tr} = \sqrt{\sigma_a/D} = \sqrt{3\sigma_a\sigma_t'}:$$
+  <p>light spreads out and dies exponentially, and \(1/\sigma_{tr}\) is the <em>diffusion length</em> over which it
+  dies.</p>
+  <p>A surface adds a boundary condition: no diffuse light comes in from outside. In the diffusion approximation it says
+  that the fluence, extrapolated linearly beyond the surface, reaches zero at a height \(2\mathcal{A}D\) above it, where
+  \(\mathcal{A} = (1 + F_{dr})/(1 - F_{dr})\) accounts for the light the boundary reflects back inside and \(F_{dr}\) is
+  its diffuse Fresnel reflectance. An index-matched boundary has \(\mathcal{A} = 1\); for a relative index \(\eta\),
+  Jensen et al. use the fit \(F_{dr} \approx -1.440/\eta^2 + 0.710/\eta + 0.668 + 0.0636\,\eta\), which gives
+  \(\mathcal{A} \approx 2.6\) at \(\eta = 1.3\). The method of images satisfies the condition. It came from medical
+  physics (<a class="cite" href="#r-eason78">Eason et al. 1978</a>;
+  <a class="cite" href="#r-farrell92">Farrell, Patterson and Wilson 1992</a>), and
+  <a class="cite" href="#r-jensen01">Jensen et al. (2001)</a> brought it to graphics. Replace the light that enters by a
+  positive point source one transport mean free path deep, \(z_r = 1/\sigma_t'\), where it first scatters on average,
+  and add a negative image mirrored about the extrapolated boundary, at height \(z_v = z_r + 4\mathcal{A}D\) above the
+  surface (figure 7.3). On the boundary the two sources are equally far away and cancel.</p>
+  <p>The light that leaves the surface is the flux out through it, \(D\,\partial\phi/\partial z\), with \(z\) the depth.
+  The derivative of \(e^{-\sigma\rho}/\rho\) along \(z\), at the surface, is \(z_s(1+\sigma\rho)\,e^{-\sigma\rho}/\rho^3\)
+  for a source a distance \(z_s\) from it, so each source contributes one term of the <em id="def-dipole">dipole</em> profile:</p>
+  $$R_d(r) = \frac{\alpha'}{4\pi}\left[z_r\,(1+\sigma_{tr}\rho_r)\,\frac{e^{-\sigma_{tr}\rho_r}}{\rho_r^3}
+    + z_v\,(1+\sigma_{tr}\rho_v)\,\frac{e^{-\sigma_{tr}\rho_v}}{\rho_v^3}\right], \tag{7.7}$$
+  <p>with \(\rho_r = \sqrt{r^2+z_r^2}\) and \(\rho_v = \sqrt{r^2+z_v^2}\) the distances from the exit point to the two
+  sources, and the reduced albedo \(\alpha'\) of (7.4) as the real source's strength: the share of the entering light
+  that scatters at the first event rather than being absorbed.</p>
+
+  <figure class="wide" id="fig-7-3">
+    <div class="plate">
+<svg viewBox="0 0 760 320" role="img" aria-label="The dipole. Light enters a surface. Below the surface, at depth z r, a positive point source replaces it; above the surface, at height z v, a negative image source. A dashed line between them, slightly above the surface, is the extrapolated boundary. Two orange lines, rho r and rho v, join the sources to an exit point x o a distance r away. On the right, the fluence along the vertical through x o, plotted against height: positive in the medium, decreasing toward the surface, and crossing zero on the extrapolated boundary.">
+<defs><marker id="a73y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker></defs>
+<rect x="40" y="170.0" width="440" height="130.0" class="f-w" fill-opacity=".05"/>
+<path d="M40 170.0H730" class="surf" stroke-width="1.6"/>
+<path d="M40 140.7H730" class="ax" stroke-width="1.2" stroke-dasharray="6 5"/>
+<path d="M112 32L197.0 166.0" class="s-y" stroke-width="2.2" marker-end="url(#a73y)"/>
+<text x="106" y="24" font-size="14" class="t-y" text-anchor="middle">light in</text>
+<path d="M200.0 214.0L270.4 170.0" class="s-o" stroke-width="1.6"/>
+<path d="M200.0 67.3L270.4 170.0" class="s-o" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="240" y="208" font-size="16" class="t-o"><tspan class="m">ρ</tspan><tspan font-size="11" dy="4">r</tspan></text>
+<text x="249.2" y="114.7" font-size="16" class="t-o"><tspan class="m">ρ</tspan><tspan font-size="11" dy="4">v</tspan></text>
+<circle cx="200.0" cy="214.0" r="8" class="f-y"/>
+<path d="M196.0 214.0H204.0M200.0 210.0V218.0" stroke="#1c2230" stroke-width="1.8"/>
+<circle cx="200.0" cy="67.3" r="8" class="s-y f-plate" stroke-width="1.8"/>
+<path d="M196.0 67.3H204.0" class="s-y" stroke-width="1.8"/>
+<circle cx="200.0" cy="170.0" r="4" class="f-w"/>
+<circle cx="270.4" cy="170.0" r="4.5" class="f-w"/>
+<text x="278.4" y="162.0" font-size="16" font-weight="bold">x<tspan font-size="11" dy="4" font-weight="normal">o</tspan></text>
+<text x="216" y="224" font-size="14" class="t-m">source at depth <tspan class="m">z</tspan><tspan font-size="10" dy="3">r</tspan></text>
+<text x="216" y="72.3" font-size="14" class="t-m">negative image at height <tspan class="m">z</tspan><tspan font-size="10" dy="3">v</tspan></text>
+<text x="300" y="133.7" font-size="13" class="t-m">extrapolated boundary, 2<tspan font-family="KaTeX_Caligraphic, serif">A</tspan><tspan class="m">D</tspan> above</text>
+<text x="420" y="163.0" font-size="13" class="t-m">surface</text>
+<path d="M200.0 284H270.4M200.0 278V290M270.4 278V290" class="ax" stroke-width="1.2"/>
+<text x="235.2" y="276" font-size="15" text-anchor="middle" class="m">r</text>
+<path d="M560.0 40V292" class="ax" stroke-width="1.2"/>
+<path d="M636.1 170.5L637.4 171.1L638.7 171.6L640.0 172.1L641.3 172.7L642.5 173.2L643.8 173.8L645.1 174.3L646.4 174.8L647.6 175.4L648.9 175.9L650.1 176.4L651.4 177.0L652.6 177.5L653.8 178.0L655.0 178.6L656.2 179.1L657.5 179.7L658.6 180.2L659.8 180.7L661.0 181.3L662.2 181.8L663.4 182.3L664.5 182.9L665.7 183.4L666.8 184.0L667.9 184.5L669.0 185.0L670.1 185.6L671.2 186.1L672.3 186.6L673.4 187.2L674.5 187.7L675.5 188.3L676.6 188.8L677.6 189.3L678.6 189.9L679.6 190.4L680.6 190.9L681.6 191.5L682.6 192.0L683.5 192.6L684.4 193.1L685.4 193.6L686.3 194.2L687.2 194.7L688.1 195.2L688.9 195.8L689.8 196.3L690.6 196.8L691.4 197.4L692.3 197.9L693.0 198.5L693.8 199.0L694.6 199.5L695.3 200.1L696.0 200.6L696.8 201.1L697.4 201.7L698.1 202.2L698.8 202.8L699.4 203.3L700.0 203.8L700.6 204.4L701.2 204.9L701.8 205.4L702.3 206.0L702.9 206.5L703.4 207.1L703.9 207.6L704.4 208.1L704.8 208.7L705.2 209.2L705.7 209.7L706.1 210.3L706.4 210.8L706.8 211.4L707.1 211.9L707.5 212.4L707.8 213.0L708.0 213.5L708.3 214.0L708.6 214.6L708.8 215.1L709.0 215.6L709.2 216.2L709.3 216.7L709.5 217.3L709.6 217.8L709.7 218.3L709.8 218.9L709.9 219.4L709.9 219.9L710.0 220.5L710.0 221.0L710.0 221.6L710.0 222.1L709.9 222.6L709.9 223.2L709.8 223.7L709.7 224.2L709.6 224.8L709.5 225.3L709.4 225.9L709.2 226.4L709.0 226.9L708.8 227.5L708.6 228.0L708.4 228.5L708.2 229.1L707.9 229.6L707.6 230.2L707.4 230.7L707.1 231.2L706.7 231.8L706.4 232.3L706.1 232.8L705.7 233.4L705.3 233.9L705.0 234.4L704.6 235.0L704.2 235.5L703.7 236.1L703.3 236.6L702.9 237.1L702.4 237.7L702.0 238.2L701.5 238.7L701.0 239.3L700.5 239.8L700.0 240.4L699.5 240.9L699.0 241.4L698.4 242.0L697.9 242.5L697.3 243.0L696.8 243.6L696.2 244.1L695.6 244.7L695.0 245.2L694.4 245.7L693.8 246.3L693.2 246.8L692.6 247.3L692.0 247.9L691.4 248.4L690.8 248.9L690.1 249.5L689.5 250.0L688.8 250.6L688.2 251.1L687.5 251.6L686.9 252.2L686.2 252.7L685.6 253.2L684.9 253.8L684.2 254.3L683.5 254.9L682.9 255.4L682.2 255.9L681.5 256.5L680.8 257.0L680.1 257.5L679.4 258.1L678.7 258.6L678.1 259.2L677.4 259.7L676.7 260.2L676.0 260.8L675.3 261.3L674.6 261.8L673.9 262.4L673.2 262.9L672.5 263.5L671.8 264.0L671.1 264.5L670.4 265.1L669.7 265.6L669.0 266.1L668.3 266.7L667.6 267.2L666.9 267.7L666.2 268.3L665.5 268.8L664.8 269.4L664.1 269.9L663.4 270.4L662.7 271.0L662.1 271.5L661.4 272.0L660.7 272.6L660.0 273.1L659.3 273.7L658.7 274.2L658.0 274.7L657.3 275.3L656.6 275.8L656.0 276.3L655.3 276.9L654.6 277.4L654.0 278.0L653.3 278.5L652.7 279.0L652.0 279.6L651.4 280.1L650.7 280.6L650.1 281.2L649.4 281.7L648.8 282.3L648.2 282.8L647.5 283.3L646.9 283.9L646.3 284.4" class="s-b nf" stroke-width="2.4"/>
+<path d="M516.4 123.8L517.8 124.3L519.2 124.9L520.5 125.4L521.9 125.9L523.3 126.5L524.7 127.0L526.1 127.6L527.5 128.1L528.8 128.6L530.2 129.2L531.6 129.7L533.0 130.2L534.4 130.8L535.8 131.3L537.2 131.9L538.5 132.4L539.9 132.9L541.3 133.5L542.7 134.0L544.1 134.5L545.5 135.1L546.9 135.6L548.3 136.2L549.7 136.7L551.1 137.2L552.5 137.8L553.9 138.3L555.3 138.8L556.7 139.4L558.0 139.9L559.4 140.5L560.8 141.0L562.2 141.5L563.6 142.1L565.0 142.6L566.4 143.1L567.8 143.7L569.2 144.2L570.6 144.7L572.0 145.3L573.4 145.8L574.8 146.4L576.2 146.9L577.6 147.4L578.9 148.0L580.3 148.5L581.7 149.0L583.1 149.6L584.5 150.1L585.9 150.7L587.3 151.2L588.7 151.7L590.1 152.3L591.4 152.8L592.8 153.3L594.2 153.9L595.6 154.4L597.0 155.0L598.3 155.5L599.7 156.0L601.1 156.6L602.5 157.1L603.8 157.6L605.2 158.2L606.6 158.7L608.0 159.3L609.3 159.8L610.7 160.3L612.0 160.9L613.4 161.4L614.8 161.9L616.1 162.5L617.5 163.0L618.8 163.5L620.2 164.1L621.5 164.6L622.9 165.2L624.2 165.7L625.5 166.2L626.9 166.8L628.2 167.3L629.5 167.8L630.8 168.4L632.2 168.9L633.5 169.5L634.8 170.0" class="s-b nf" stroke-width="1.6" stroke-dasharray="4 4" opacity=".7"/>
+<circle cx="560.0" cy="140.7" r="4" class="f-b"/>
+<text x="740" y="30" font-size="13" class="t-m" text-anchor="end">fluence <tspan class="m">φ</tspan> on the vertical through x<tspan font-size="10" dy="3">o</tspan></text>
+<text x="554.0" y="56" font-size="13" class="t-m" text-anchor="end">0</text>
+<text x="570.0" y="132.7" font-size="13" class="t-b"><tspan class="m">φ</tspan> = 0</text>
+</svg>
+</div>
+    <figcaption><span class="fn">Figure 7.3</span> The dipole, drawn for an index-matched boundary
+    (\(\mathcal{A} = 1\)). The light that enters is replaced by a source at depth \(z_r\), and a negative image at
+    height \(z_v\) makes the fluence vanish on the extrapolated boundary, \(2\mathcal{A}D\) above the surface. Right:
+    the fluence on the vertical through the exit point \(\x_o\), computed from the two sources; dashed where it is
+    extended above the surface, it crosses zero on the boundary. The light that leaves at \(\x_o\) is \(D\) times its
+    slope there, (7.7).</figcaption>
+  </figure>
+
+  <p>Integrated over the plane, each term of (7.7) is elementary. Since \(\rho\,\dd\rho = r\,\dd r\) and
+  \((1+\sigma\rho)\,e^{-\sigma\rho}/\rho^2\) is the derivative of \(-e^{-\sigma\rho}/\rho\),</p>
+  $$\int_0^\infty z_s\,(1+\sigma\rho)\,\frac{e^{-\sigma\rho}}{\rho^3}\,2\pi r\,\dd r
+    = 2\pi z_s\int_{z_s}^\infty (1+\sigma\rho)\,\frac{e^{-\sigma\rho}}{\rho^2}\,\dd\rho = 2\pi\,e^{-\sigma z_s},$$
+  <p>and with \(\sigma_{tr} z_r = \sqrt{3(1-\alpha')}\) the dipole's albedo is
+  (<a class="cite" href="#r-jensen01">Jensen et al. 2001</a>)</p>
+  $$A_d = \frac{\alpha'}{2}\Big(1 + e^{-\frac43\mathcal{A}\sqrt{3(1-\alpha')}}\Big)\,e^{-\sqrt{3(1-\alpha')}}. \tag{7.8}$$
+  <p>Two things in it matter for rendering. The colour is an output: an artist who wants a given \(A_d\) must invert
+  (7.8) numerically for \(\alpha'\) (<a class="cite" href="#r-jensen02">Jensen and Buhler 2002</a>). And diffusion
+  forgets the first few scatterings, which carry much of the light near the entry. For an index-matched boundary and light
+  entering perpendicularly at \(\alpha = 0.686\), the dipole returns 0.17 where the transport equation returns 0.20
+  (<a class="cite" href="#r-christensen15">Christensen and Burley 2015</a>, figure 6;
+  <a class="cite" href="#r-prahl02">Prahl 2002</a>); Jensen et al. add single scattering as a term of its own.</p>
+  <p>Better models followed: the multipole for layered and thin materials
+  (<a class="cite" href="#r-donner05">Donner and Jensen 2005</a>), quantized diffusion
+  (<a class="cite" href="#r-deon11">d'Eon and Irving 2011</a>), the better dipole
+  (<a class="cite" href="#r-deon12">d'Eon 2012</a>), photon beam diffusion
+  (<a class="cite" href="#r-habel13">Habel, Christensen and Jarosz 2013</a>) and the directional dipole for oblique
+  light (<a class="cite" href="#r-frisvad14">Frisvad, Hachisuka and Kjeldsen 2014</a>). Each is still an approximation
+  of the transport equation, the more accurate ones costly to evaluate, all awkward to sample, and none exact near the
+  point of entry.</p>
+
+  <h2 id="burley"><span class="sn">7.4</span>Burley's normalised diffusion</h2>
+  <p><a class="cite" href="#r-burley15">Burley (2015)</a> noticed that profiles simulated by brute-force Monte Carlo
+  have the shape of a sum of two exponentials divided by distance, and
+  <a class="cite" href="#r-christensen15">Christensen and Burley (2015)</a> fitted its width to such simulations of the
+  transport equation for many albedos. The profile is</p>
+  $$R(r) = A\,\frac{e^{-r/d} + e^{-r/3d}}{8\pi\,d\,r}. \tag{7.9}$$
+  <p>It is infinite at \(r = 0\), like \(1/r\), but what matters is finite: the ring between \(r\) and \(r + \dd r\) has
+  area \(2\pi r\,\dd r\), so the light leaving through it is \(2\pi r R(r)\,\dd r\), and that, divided by \(A\), is what figure 7.4
+  plots.
+  The profile is <em>normalised</em>: its integral over the plane is exactly \(A\),</p>
+  $$\begin{aligned}\int_0^\infty R(r)\,2\pi r\,\dd r &amp;= \frac{A}{4d}\int_0^\infty\big(e^{-r/d} + e^{-r/3d}\big)\,\dd r\\
+    &amp;= \frac{A}{4d}\,(d + 3d) = A,\end{aligned}$$
+  <p>so \(A\) is the albedo of (7.6), the colour the material shows under uniform light: an artist paints the colour
+  they want to see, and the width \(d\) only spreads it. For a given mean free path the width depends on the albedo,
+  since a more absorbing material loses the light that would have travelled far. Christensen and Burley simulated a flat
+  half-space with isotropic scattering, its albedo computed without Fresnel terms. For light entering perpendicularly, the
+  <em>searchlight</em> configuration, they fitted</p>
+  $$d = \frac{\ell}{\kappa},\qquad \kappa = 1.85 - A + 7\,\lvert A - 0.8\rvert^3, \tag{7.10}$$
+  <p>with a relative error against the simulations of 5.5% on average. For light entering through a diffuse boundary,
+  which also models light whose direction is ignored or unknown, their fit is
+  \(\kappa = 1.9 - A + 3.5\,(A - 0.8)^2\), with 3.9%. Back in the searchlight configuration but measured from the diffuse mean free path \(\ell_d\), a
+  diffusion length \(1/\sigma_{tr}\) computed with \(D = (\sigma_t + \sigma_a)/(3\sigma_t^2)\), the width is
+  \(d = \ell_d/\kappa\) with \(\kappa = 3.5 + 100\,(A - 0.33)^4\), with 7.7%. They found little visible difference
+  between the first two in practice.</p>
+  <p>Against the dipole, the profile answers each failure in turn. Its albedo is an input, not something to invert. It
+  was fitted to simulations of every order of scattering, so the first few are in it. It is one formula, with no
+  tables. And it is a gift to a sampler. The density of the exit distance is the ring's share of the light:</p>
+  $$\qv{p}(r) = \frac{2\pi r\,R(r)}{A} = \frac14\cdot\frac{e^{-r/d}}{d} + \frac34\cdot\frac{e^{-r/3d}}{3d}, \tag{7.11}$$
+  <p>a mixture of two exponential distributions with weights \(\tfrac14\) and \(\tfrac34\). It is sampled exactly:
+  with probability \(\tfrac14\) draw \(r = -d\ln(1-u)\), otherwise \(r = -3d\ln(1-u)\). Its cumulative distribution,</p>
+  $$\qv{P}(r) = 1 - \tfrac14\,e^{-r/d} - \tfrac34\,e^{-r/3d},$$
+  <p>gives the radius that holds any fraction of the light, which bounds how far a renderer must look. Much of the
+  light leaves close to the entry, and the tail is long: at \(A = 0.8\), 38% leaves within one mean free path, 60%
+  within two, 90% within 5.8 and 99% within 12.3.</p>
+
+  <figure class="wide" id="fig-7-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 348" role="img" aria-label="Interactive. Top left: Burley's profile as a density of the exit distance, in mean free paths, with its narrow and wide exponential parts, and a faint copy at albedo 0.8. Below it, the cumulative distribution with the radii that hold half, 90 per cent and 99 per cent of the light. Ticks mark 64 sampled exit distances. Right: a disk showing where the 64 samples fall around the entry point. Controls change the albedo, the vertical scale, and the sampler."></svg>
+      <div class="controls">
+        <label for="a74">Albedo \(A\) <output id="a74o">0.80</output><input type="range" id="a74" min="0.2" max="0.99" step="0.01" value="0.8"></label>
+        <span role="group" aria-label="Vertical scale" class="group">
+          <button type="button" id="b74lin" aria-pressed="true">Linear</button>
+          <button type="button" id="b74log" aria-pressed="false">Logarithmic</button>
+        </span>
+        <span role="group" aria-label="Sampler" class="group">
+          <button type="button" id="b74mix" aria-pressed="true">Pick an exponential</button>
+          <button type="button" id="b74inv" aria-pressed="false">Invert \(\qv{P}\), stratified</button>
+        </span>
+        <button type="button" id="b74new">New samples</button>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 7.4</span> Burley's profile as a density of the exit distance. A quarter of the
+    light leaves by the narrow exponential of width \(d\) and three quarters by the wide one of width \(3d\); a lower
+    albedo shortens both, and on a logarithmic scale each becomes a straight line. Below, the cumulative distribution
+    \(\qv{P}(r)\). The ticks and the disk show 64 sampled exits: by picking an exponential, or by inverting \(\qv{P}\) at
+    64 evenly spaced numbers (7.12), with angles on a Fibonacci spiral, which keeps them evenly spread. The faint curve
+    is the profile at \(A = 0.8\).</figcaption>
+  </figure>
+
+  <h3>Inverting the profile in one step</h3>
+  <p>Picking one of two exponentials spends two random numbers on one distance and breaks any structure in them: a
+  stratified or low-discrepancy pattern, laid out so that its points cover the unit interval evenly, does not stay even
+  through the coin flip. A monotone map from one number needs the inverse of \(\qv{P}\), which Christensen and Burley
+  wrote has no closed form; it has one (<a class="cite" href="#r-golubev19">Golubev 2019</a>). Put
+  \(y = e^{-r/3d}\), so that \(e^{-r/d} = y^3\). Then \(\qv{P}(r) = u\) becomes</p>
+  $$y^3 + 3y - 4(1-u) = 0,$$
+  <p>a cubic whose left side increases with \(y\), so it has one real root. Cardano's formula gives it: with
+  \(v = 1 - u\),</p>
+  $$r = 3d\,\ln\frac{1}{a - a^{-1}},\qquad a = \Big(2v + \sqrt{1 + 4v^2}\Big)^{1/3}. \tag{7.12}$$
+  <p>The same function has a second use. Read the profile as a function of distance in three dimensions, as real-time
+  methods do for light passing through thin parts (<a class="cite" href="#r-jimenez10">Jimenez et al. 2010</a>;
+  <a class="cite" href="#r-golubev18">Golubev 2018</a>). A uniformly
+  lit plane at depth \(t\) then sends to the point above it, substituting \(\rho^2 = r^2 + t^2\),</p>
+  $$\int_0^\infty R\big(\sqrt{r^2+t^2}\big)\,2\pi r\,\dd r = \int_t^\infty R(\rho)\,2\pi\rho\,\dd\rho = A\,\big(1 - \qv{P}(t)\big),$$
+  <p>a heuristic transmittance for a slab of thickness \(t\), with the profile's long tail.</p>
+  <p>Each colour channel has its own profile. In the measurements of skin by
+  <a class="cite" href="#r-jensen01">Jensen et al. (2001)</a>, taken on an arm, the diffusion length
+  \(1/\sigma_{tr}\) is 3.7 mm for red, 1.4 mm for green and 0.7 mm for blue: red light travels five times farther
+  than blue before it dies. By the slab heuristic above, a back-lit ear passes mostly red light. And where light meets
+  shadow, red light carries farthest into the shadow, so skin glows red there (figure 7.5).</p>
+
+  <h2 id="screen-space"><span class="sn">7.5</span>Subsurface scattering on the screen</h2>
+  <p>A rasterised frame cannot integrate (7.5) over the surface around every pixel, but it holds something close: the
+  lit image itself. The surface points near a pixel are, for the most part, the pixels near it. Screen-space subsurface
+  scattering (<a class="cite" href="#r-jimenez09">Jimenez, Sundstedt and Gutierrez 2009</a>) therefore renders the
+  diffuse light as usual and then blurs it across the screen with a skin profile: the sum of Gaussians of
+  <a class="cite" href="#r-deon07egsr">d'Eon, Luebke and Enderton (2007)</a>, or a jittered 2D kernel. Its width is
+  scaled by the pixel's distance, so that the blur covers the right number of millimetres on the surface, and narrowed
+  where the depth changes steeply, so that light does not bleed across a silhouette onto the background. Later, each
+  tap was also weighted by how far its depth lies from the centre's (<a class="cite" href="#r-jimenez15">Jimenez et al.
+  2015</a>), or the profile was evaluated at the true distance between the two points
+  (<a class="cite" href="#r-golubev18">Golubev 2018</a>).</p>
+  <p>The scale is plain perspective. A length \(r\) on a surface at depth \(z\), facing a camera whose vertical field
+  of view is \(\varphi\), on a screen \(H\) pixels tall, covers</p>
+  $$n = \frac{r\,H}{2z\tan(\varphi/2)}$$
+  <p>pixels. Read at the radius that holds 99% of the light, it says how far the blur must reach. Read at the pixel's
+  own radius, it gives the share of the profile that falls inside the centre pixel, \(\qv{P}(r_{\text{px}})\); when that
+  approaches one, the whole profile fits in one pixel, the blur has nothing left to do, and subsurface scattering
+  becomes the diffuse BRDF it looks like from afar.</p>
+  <p>The factorisation (7.6) says where each part of the work belongs. The light and the entry factor
+  \(\qp{F_t}(\wi)\) belong to the tap, so they are applied where the irradiance is computed, before the blur; the exit
+  factor \(\qp{F_t}(\wo)/c\) belongs to the pixel being shaded, after it. (Golubev applies both before the blur, to
+  spare the blur a read of the normals, and calls that conceptually wrong though visually close.) Only the diffuse light should spread, not the specular reflection off the
+  skin's oily surface, which happens at the boundary and stays sharp. With \(E\) the irradiance that crossed the
+  boundary and \(\hat R = R/A\) the profile normalised to one, the frame keeps the two apart and replaces only the
+  diffuse term:</p>
+  $$\qb{L} = \qb{L_{\text{lit}}} + w\,\frac{A}{\pi}\,\frac{\qp{F_t}(\wo)}{c}\,\big(\tilde E - E\big),\qquad
+    \tilde E = \hat R * E, \tag{7.13}$$
+  <p>where \(\qb{L_{\text{lit}}}\) is the frame lit as if the material were diffuse, and \(w\) the material's subsurface
+  weight. Under uniform light \(\tilde E = E\) and the pixel is untouched: the blur moves light, it adds none. That
+  stays true when taps on another surface are rejected or reweighted, provided the weights are renormalised to sum to
+  one (<a class="cite" href="#r-golubev18">Golubev 2018</a>).</p>
+  <p>The albedo \(A\) in (7.13) is usually a texture, and where it is applied matters. Multiplying by \(A(\x_o)\) after
+  the blur, <em>post-scatter</em> texturing, keeps pores and freckles sharp, and is right for an albedo map scanned
+  from a real face, which already holds the bleed (Golubev 2018). Multiplying by \(A(\x_i)\) at each tap, before, blurs
+  the texture with the light. Between them, \(\sqrt{A}\) before and \(\sqrt{A}\) after models an infinitely thin
+  absorbing layer on top of the scattering material, which filters the light once on the way in and once on the way
+  out; <a class="cite" href="#r-deon07">d'Eon and Luebke (2007)</a> call it probably the most physically plausible of
+  the three.</p>
+
+  <h3>Two passes for a disk</h3>
+  <p>A kernel that reaches \(n\) pixels from its centre covers about \(\pi n^2\) of them, too many taps for every pixel
+  of a frame. A Gaussian kernel is separable, \(e^{-(x^2+y^2)/2\sigma^2} = e^{-x^2/2\sigma^2}\,e^{-y^2/2\sigma^2}\), so
+  it can be applied as a horizontal pass followed by a vertical one, \(2(2n+1) \approx 4n\) taps in all. It is also
+  the only radial kernel that is. If \(f(x)f(y) = h(x^2+y^2)\) for all \(x\) and \(y\), then \(y = 0\) gives
+  \(h(x^2) = f(x)f(0)\), and \(\psi(t) = \ln\big(f(\sqrt t)/f(0)\big)\) satisfies
+  \(\psi(x^2) + \psi(y^2) = \psi(x^2 + y^2)\): Cauchy's equation, whose only continuous solutions are linear,
+  \(\psi(t) = -t/2\sigma^2\). So \(f\) is a Gaussian (Herschel and Maxwell's argument). A sum of six Gaussians, which
+  <a class="cite" href="#r-deon07">d'Eon and Luebke (2007)</a> fitted to the multipole profile of skin, is separable
+  term by term, at twelve 1D passes; Burley's profile is not separable at all.</p>
+  <p><a class="cite" href="#r-jimenez15">Jimenez et al. (2015)</a> use a single separable kernel anyway, two 1D passes
+  where six Gaussians need twelve. Their <em>pre-integrated</em> kernel is the profile integrated across one axis,
+  \(a(x) = \int \hat R\big(\sqrt{x^2+y^2}\big)\,\dd y\), used for both passes. For Burley's profile the integral is a
+  pair of Bessel functions: since \(\int e^{-\beta\sqrt{x^2+y^2}}/\sqrt{x^2+y^2}\;\dd y = 2K_0(\beta\lvert x\rvert)\),</p>
+  $$a(x) = \frac{K_0\big(\lvert x\rvert/d\big) + K_0\big(\lvert x\rvert/3d\big)}{4\pi d}. \tag{7.14}$$
+  <p>The product \(a(x)\,a(y)\) is exact wherever the irradiance is a sum of a function of \(x\) and a function of
+  \(y\), such as a shadow edge along a screen axis: blurring \(E_1(x)\) across \(y\) changes nothing, since \(a\)
+  integrates to one, and blurring it across \(x\) is exactly what the 2D profile does, by the definition of \(a\).
+  Elsewhere it is an approximation, and its error is star-shaped: a point of light spreads into a cross along the
+  screen's axes (figure 7.5). Jimenez et al. hide the cross by rotating the axes at random from pixel to pixel.</p>
+  <p>The other road keeps the kernel whole: sample Burley's profile in 2D with a few dozen taps whose radii follow its
+  density and whose angles follow a Fibonacci spiral, rotate the pattern at random per pixel, and let temporal
+  anti-aliasing average the noise (<a class="cite" href="#r-golubev18">Golubev 2018</a>), with as many taps as an
+  estimate of the variance asks for (<a class="cite" href="#r-xie20">Xie et al. 2020</a>).</p>
+
+  <figure class="wide" id="fig-7-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 430" role="img" aria-label="Interactive. Three swatches of skin-coloured surface lit by a hard light: a shadow edge along the vertical axis, a shadow edge on the diagonal, and a small spot of light in shadow. Red light carries farthest into the shadow, giving a red fringe and a red halo. Below, the three colour channels of the light across the first edge. Buttons switch between the exact 2D profile, two 1D passes, and their difference."></svg>
+      <div class="controls">
+        <span role="group" aria-label="Blur" class="group">
+          <button type="button" data-mode="exact" aria-pressed="true">The 2D profile</button>
+          <button type="button" data-mode="sep" aria-pressed="false">Two 1D passes</button>
+          <button type="button" data-mode="diff" aria-pressed="false">Difference ×10</button>
+        </span>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 7.5</span> Hard light on a skin-coloured surface, blurred under the surface by
+    Burley's profile in each colour channel, the widths set in the ratio 1 : 0.5 : 0.25 of OpenPBR's default mean free
+    paths, leaving out the albedo's own effect on the width (7.10) for clarity (here red, green and blue are colour
+    channels, not the book's quantities). Red light carries farthest into the shadow, so the
+    edge glows red; the plot follows the first edge. Two 1D passes with the pre-integrated kernel (7.14) are exact for
+    the edge along the axis, off by up to 6% of the lit level at the diagonal one, and turn a spot of light into a
+    cross.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Burley's profile is not separable, so two 1D passes are exact
+    on irradiance of the form \(E_1(x) + E_2(y)\) and approximate elsewhere. The screen holds only what the camera sees: light that enters at
+    the back of an ear and leaves at the front, or enters a surface hidden by another, is missing. The profile assumes a
+    flat half-space, so thin and sharply curved regions are approximate too; and on the screen the distance it is
+    evaluated at runs between pixels, across the screen or through space, not along the surface the light travels
+    under.</p>
+  </div>
+
+  <h2 id="walk"><span class="sn">7.6</span>The random walk</h2>
+  <p>A path tracer need not approximate. It can simulate the volume directly
+  (<a class="cite" href="#r-chiang16">Chiang, Kutz and Burley 2016</a>, who enter through a diffuse interface and
+  scatter isotropically): cross into the surface, by refraction or by diffuse transmission; draw a free flight from
+  (7.1); scatter with the phase function, isotropic or (7.3) in general; and repeat until the path crosses the boundary
+  again, where it leaves and continues as an ordinary path. This is the radiative transfer equation solved by Monte
+  Carlo, exact for the medium it simulates, with every curve, thin part and shadow the profile ignores.</p>
+  <p>Before walks, production renderers sampled the profile itself: <a class="cite" href="#r-king13">King et al.
+  (2013)</a> draw a radius from \(R\) and cast a probe ray through the object, along the normal or one of two tangents,
+  to find where the light leaves. A probe finds real surface points but weighs them by a profile computed for a flat
+  half-space, so it inherits the profile's assumption. A walk does not, which is why it can serve as the reference that
+  measures what the profile gets wrong.</p>
+  <p>The difficulty is control. An artist sets a colour and a distance, not \(\sigma_a\) and \(\sigma_s\), and the
+  colour a walk produces is the result of many scatterings: an albedo \(A\) that depends nonlinearly on the
+  single-scattering albedo \(\alpha\) (figure 7.6). Multiple scattering amplifies absorption. A walk that loses 1% at
+  each event returns only 79% of its light, because a path that finds its way back has scattered many times; and each
+  scattering is a step to trace. Zero-variance sampling, which steers walks back toward the surface, attacks that cost
+  (<a class="cite" href="#r-krivanek14">Křivánek and d'Eon 2014</a>;
+  <a class="cite" href="#r-meng16">Meng, Hanika and Dachsbacher 2016</a>).</p>
+
+  <figure class="wide" id="fig-7-6">
+    <div class="plate">
+<svg viewBox="0 0 760 320" role="img" aria-label="The colour a half-space shows under uniform light, against the fraction of the light absorbed at each scattering on a logarithmic axis, for anisotropy 0, 0.5 and 0.8. The colour stays near one until the absorption per event falls below about one per cent, then drops; forward scattering makes it darker. Dashed lines invert the curve for a colour of 0.8: a single-scattering albedo of 0.9906 for isotropic scattering, 0.9981 for g equal to 0.8.">
+<defs><marker id="a76m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-m"/></marker></defs>
+<path d="M90 270H700M90 270V36" class="ax" stroke-width="1.2"/>
+<path d="M90.0 270V276" class="ax" stroke-width="1"/>
+<text x="90.0" y="292" font-size="13" text-anchor="middle" class="t-m">0.0001</text>
+<path d="M242.5 270V276" class="ax" stroke-width="1"/>
+<text x="242.5" y="292" font-size="13" text-anchor="middle" class="t-m">0.001</text>
+<path d="M395.0 270V276" class="ax" stroke-width="1"/>
+<text x="395.0" y="292" font-size="13" text-anchor="middle" class="t-m">0.01</text>
+<path d="M547.5 270V276" class="ax" stroke-width="1"/>
+<text x="547.5" y="292" font-size="13" text-anchor="middle" class="t-m">0.1</text>
+<path d="M700.0 270V276" class="ax" stroke-width="1"/>
+<text x="700.0" y="292" font-size="13" text-anchor="middle" class="t-m">1</text>
+<path d="M90 224.0H700" class="grid" stroke-width="1"/>
+<text x="82" y="228.0" font-size="13" text-anchor="end" class="t-m">0.2</text>
+<path d="M90 178.0H700" class="grid" stroke-width="1"/>
+<text x="82" y="182.0" font-size="13" text-anchor="end" class="t-m">0.4</text>
+<path d="M90 132.0H700" class="grid" stroke-width="1"/>
+<text x="82" y="136.0" font-size="13" text-anchor="end" class="t-m">0.6</text>
+<path d="M90 86.0H700" class="grid" stroke-width="1"/>
+<text x="82" y="90.0" font-size="13" text-anchor="end" class="t-m">0.8</text>
+<path d="M90 40.0H700" class="grid" stroke-width="1"/>
+<text x="82" y="44.0" font-size="13" text-anchor="end" class="t-m">1.0</text>
+<text x="82" y="274" font-size="13" text-anchor="end" class="t-m">0</text>
+<text x="700" y="314" font-size="14" text-anchor="end" class="t-m">absorbed at each scattering, 1 − <tspan class="m">α</tspan> (log scale)</text>
+<text x="98" y="30" font-size="14" class="t-m">the colour that comes out, <tspan class="m">A</tspan></text>
+<path d="M90.0 45.2L92.0 45.3L94.1 45.4L96.1 45.5L98.1 45.6L100.2 45.7L102.2 45.7L104.2 45.8L106.3 45.9L108.3 46.0L110.3 46.1L112.4 46.2L114.4 46.3L116.4 46.4L118.5 46.5L120.5 46.6L122.5 46.7L124.6 46.8L126.6 46.9L128.6 47.0L130.7 47.1L132.7 47.2L134.7 47.3L136.8 47.4L138.8 47.5L140.8 47.7L142.9 47.8L144.9 47.9L146.9 48.0L149.0 48.1L151.0 48.3L153.0 48.4L155.1 48.5L157.1 48.6L159.1 48.8L161.2 48.9L163.2 49.0L165.2 49.2L167.3 49.3L169.3 49.5L171.3 49.6L173.4 49.7L175.4 49.9L177.4 50.0L179.5 50.2L181.5 50.3L183.5 50.5L185.6 50.7L187.6 50.8L189.6 51.0L191.7 51.1L193.7 51.3L195.7 51.5L197.8 51.7L199.8 51.8L201.8 52.0L203.9 52.2L205.9 52.4L207.9 52.6L210.0 52.7L212.0 52.9L214.0 53.1L216.1 53.3L218.1 53.5L220.1 53.7L222.2 53.9L224.2 54.1L226.2 54.4L228.3 54.6L230.3 54.8L232.3 55.0L234.4 55.2L236.4 55.5L238.4 55.7L240.5 55.9L242.5 56.2L244.5 56.4L246.6 56.6L248.6 56.9L250.6 57.1L252.7 57.4L254.7 57.7L256.7 57.9L258.8 58.2L260.8 58.5L262.8 58.7L264.9 59.0L266.9 59.3L268.9 59.6L271.0 59.9L273.0 60.2L275.0 60.4L277.1 60.8L279.1 61.1L281.1 61.4L283.2 61.7L285.2 62.0L287.2 62.3L289.3 62.6L291.3 63.0L293.3 63.3L295.4 63.7L297.4 64.0L299.4 64.4L301.5 64.7L303.5 65.1L305.5 65.4L307.6 65.8L309.6 66.2L311.6 66.6L313.7 66.9L315.7 67.3L317.7 67.7L319.8 68.1L321.8 68.5L323.8 68.9L325.9 69.4L327.9 69.8L329.9 70.2L332.0 70.6L334.0 71.1L336.0 71.5L338.1 72.0L340.1 72.4L342.1 72.9L344.2 73.4L346.2 73.8L348.2 74.3L350.3 74.8L352.3 75.3L354.3 75.8L356.4 76.3L358.4 76.8L360.4 77.4L362.5 77.9L364.5 78.4L366.5 79.0L368.6 79.5L370.6 80.1L372.6 80.6L374.7 81.2L376.7 81.8L378.7 82.3L380.8 82.9L382.8 83.5L384.8 84.1L386.9 84.7L388.9 85.4L390.9 86.0L393.0 86.6L395.0 87.3L397.0 87.9L399.1 88.6L401.1 89.2L403.1 89.9L405.2 90.6L407.2 91.3L409.2 92.0L411.3 92.7L413.3 93.4L415.3 94.1L417.4 94.8L419.4 95.6L421.4 96.3L423.5 97.1L425.5 97.8L427.5 98.6L429.6 99.4L431.6 100.2L433.6 101.0L435.7 101.8L437.7 102.6L439.7 103.4L441.8 104.2L443.8 105.1L445.8 105.9L447.9 106.8L449.9 107.7L451.9 108.5L454.0 109.4L456.0 110.3L458.0 111.2L460.1 112.1L462.1 113.1L464.1 114.0L466.2 114.9L468.2 115.9L470.2 116.9L472.3 117.8L474.3 118.8L476.3 119.8L478.4 120.8L480.4 121.8L482.4 122.8L484.5 123.8L486.5 124.9L488.5 125.9L490.6 127.0L492.6 128.0L494.6 129.1L496.7 130.2L498.7 131.3L500.7 132.4L502.8 133.5L504.8 134.6L506.8 135.8L508.9 136.9L510.9 138.0L512.9 139.2L515.0 140.4L517.0 141.5L519.0 142.7L521.1 143.9L523.1 145.1L525.1 146.3L527.2 147.6L529.2 148.8L531.2 150.0L533.3 151.3L535.3 152.5L537.3 153.8L539.4 155.1L541.4 156.4L543.4 157.6L545.5 158.9L547.5 160.3L549.5 161.6L551.6 162.9L553.6 164.2L555.6 165.6L557.7 166.9L559.7 168.3L561.7 169.6L563.8 171.0L565.8 172.4L567.8 173.8L569.9 175.1L571.9 176.5L573.9 178.0L576.0 179.4L578.0 180.8L580.0 182.2L582.1 183.6L584.1 185.1L586.1 186.5L588.2 188.0L590.2 189.4L592.2 190.9L594.3 192.3L596.3 193.8L598.3 195.3L600.4 196.8L602.4 198.2L604.4 199.7L606.5 201.2L608.5 202.7L610.5 204.2L612.6 205.7L614.6 207.2L616.6 208.7L618.7 210.2L620.7 211.8L622.7 213.3L624.8 214.8L626.8 216.3L628.8 217.8L630.9 219.4L632.9 220.9L634.9 222.4L637.0 223.9L639.0 225.5L641.0 227.0L643.1 228.5L645.1 230.0L647.1 231.6L649.2 233.1L651.2 234.6L653.2 236.1L655.3 237.6L657.3 239.2L659.3 240.7L661.4 242.2L663.4 243.7L665.4 245.2L667.5 246.7L669.5 248.2L671.5 249.7L673.6 251.2L675.6 252.7L677.6 254.1L679.7 255.6L681.7 257.1L683.7 258.5L685.8 260.0L687.8 261.5L689.8 262.9L691.9 264.3L693.9 265.8L695.9 267.2L698.0 268.6L700.0 270.0" class="s-p nf" stroke-width="2.6" opacity="1"/>
+<path d="M90.0 47.4L92.0 47.5L94.1 47.6L96.1 47.7L98.1 47.8L100.2 48.0L102.2 48.1L104.2 48.2L106.3 48.3L108.3 48.5L110.3 48.6L112.4 48.7L114.4 48.8L116.4 49.0L118.5 49.1L120.5 49.3L122.5 49.4L124.6 49.5L126.6 49.7L128.6 49.8L130.7 50.0L132.7 50.1L134.7 50.3L136.8 50.4L138.8 50.6L140.8 50.7L142.9 50.9L144.9 51.1L146.9 51.2L149.0 51.4L151.0 51.6L153.0 51.8L155.1 51.9L157.1 52.1L159.1 52.3L161.2 52.5L163.2 52.7L165.2 52.9L167.3 53.0L169.3 53.2L171.3 53.4L173.4 53.6L175.4 53.8L177.4 54.1L179.5 54.3L181.5 54.5L183.5 54.7L185.6 54.9L187.6 55.1L189.6 55.4L191.7 55.6L193.7 55.8L195.7 56.1L197.8 56.3L199.8 56.5L201.8 56.8L203.9 57.0L205.9 57.3L207.9 57.5L210.0 57.8L212.0 58.1L214.0 58.3L216.1 58.6L218.1 58.9L220.1 59.2L222.2 59.4L224.2 59.7L226.2 60.0L228.3 60.3L230.3 60.6L232.3 60.9L234.4 61.2L236.4 61.5L238.4 61.9L240.5 62.2L242.5 62.5L244.5 62.8L246.6 63.2L248.6 63.5L250.6 63.8L252.7 64.2L254.7 64.5L256.7 64.9L258.8 65.3L260.8 65.6L262.8 66.0L264.9 66.4L266.9 66.8L268.9 67.1L271.0 67.5L273.0 67.9L275.0 68.3L277.1 68.7L279.1 69.2L281.1 69.6L283.2 70.0L285.2 70.4L287.2 70.9L289.3 71.3L291.3 71.8L293.3 72.2L295.4 72.7L297.4 73.1L299.4 73.6L301.5 74.1L303.5 74.6L305.5 75.1L307.6 75.6L309.6 76.1L311.6 76.6L313.7 77.1L315.7 77.6L317.7 78.1L319.8 78.7L321.8 79.2L323.8 79.8L325.9 80.3L327.9 80.9L329.9 81.4L332.0 82.0L334.0 82.6L336.0 83.2L338.1 83.8L340.1 84.4L342.1 85.0L344.2 85.6L346.2 86.2L348.2 86.9L350.3 87.5L352.3 88.2L354.3 88.8L356.4 89.5L358.4 90.2L360.4 90.8L362.5 91.5L364.5 92.2L366.5 92.9L368.6 93.6L370.6 94.4L372.6 95.1L374.7 95.8L376.7 96.6L378.7 97.3L380.8 98.1L382.8 98.8L384.8 99.6L386.9 100.4L388.9 101.2L390.9 102.0L393.0 102.8L395.0 103.6L397.0 104.4L399.1 105.3L401.1 106.1L403.1 107.0L405.2 107.8L407.2 108.7L409.2 109.6L411.3 110.5L413.3 111.4L415.3 112.3L417.4 113.2L419.4 114.1L421.4 115.0L423.5 116.0L425.5 116.9L427.5 117.9L429.6 118.8L431.6 119.8L433.6 120.8L435.7 121.8L437.7 122.8L439.7 123.8L441.8 124.8L443.8 125.8L445.8 126.9L447.9 127.9L449.9 128.9L451.9 130.0L454.0 131.1L456.0 132.1L458.0 133.2L460.1 134.3L462.1 135.4L464.1 136.5L466.2 137.6L468.2 138.7L470.2 139.9L472.3 141.0L474.3 142.2L476.3 143.3L478.4 144.5L480.4 145.6L482.4 146.8L484.5 148.0L486.5 149.2L488.5 150.4L490.6 151.6L492.6 152.8L494.6 154.0L496.7 155.2L498.7 156.4L500.7 157.7L502.8 158.9L504.8 160.1L506.8 161.4L508.9 162.6L510.9 163.9L512.9 165.2L515.0 166.4L517.0 167.7L519.0 169.0L521.1 170.3L523.1 171.5L525.1 172.8L527.2 174.1L529.2 175.4L531.2 176.7L533.3 178.0L535.3 179.3L537.3 180.6L539.4 181.9L541.4 183.3L543.4 184.6L545.5 185.9L547.5 187.2L549.5 188.5L551.6 189.8L553.6 191.2L555.6 192.5L557.7 193.8L559.7 195.1L561.7 196.4L563.8 197.7L565.8 199.1L567.8 200.4L569.9 201.7L571.9 203.0L573.9 204.3L576.0 205.6L578.0 206.9L580.0 208.2L582.1 209.5L584.1 210.8L586.1 212.1L588.2 213.4L590.2 214.6L592.2 215.9L594.3 217.2L596.3 218.4L598.3 219.7L600.4 220.9L602.4 222.2L604.4 223.4L606.5 224.7L608.5 225.9L610.5 227.1L612.6 228.3L614.6 229.5L616.6 230.7L618.7 231.9L620.7 233.0L622.7 234.2L624.8 235.4L626.8 236.5L628.8 237.6L630.9 238.8L632.9 239.9L634.9 241.0L637.0 242.1L639.0 243.2L641.0 244.2L643.1 245.3L645.1 246.4L647.1 247.4L649.2 248.4L651.2 249.4L653.2 250.4L655.3 251.4L657.3 252.4L659.3 253.4L661.4 254.3L663.4 255.3L665.4 256.2L667.5 257.1L669.5 258.0L671.5 258.9L673.6 259.8L675.6 260.7L677.6 261.5L679.7 262.3L681.7 263.2L683.7 264.0L685.8 264.8L687.8 265.6L689.8 266.3L691.9 267.1L693.9 267.8L695.9 268.6L698.0 269.3L700.0 270.0" class="s-p nf" stroke-width="2" stroke-dasharray="7 4" opacity=".85"/>
+<path d="M90.0 51.6L92.0 51.7L94.1 51.9L96.1 52.1L98.1 52.3L100.2 52.4L102.2 52.6L104.2 52.8L106.3 53.0L108.3 53.2L110.3 53.4L112.4 53.6L114.4 53.8L116.4 54.0L118.5 54.2L120.5 54.4L122.5 54.7L124.6 54.9L126.6 55.1L128.6 55.3L130.7 55.6L132.7 55.8L134.7 56.0L136.8 56.3L138.8 56.5L140.8 56.7L142.9 57.0L144.9 57.2L146.9 57.5L149.0 57.8L151.0 58.0L153.0 58.3L155.1 58.6L157.1 58.8L159.1 59.1L161.2 59.4L163.2 59.7L165.2 60.0L167.3 60.3L169.3 60.6L171.3 60.9L173.4 61.2L175.4 61.5L177.4 61.8L179.5 62.1L181.5 62.4L183.5 62.8L185.6 63.1L187.6 63.4L189.6 63.8L191.7 64.1L193.7 64.5L195.7 64.8L197.8 65.2L199.8 65.6L201.8 65.9L203.9 66.3L205.9 66.7L207.9 67.1L210.0 67.5L212.0 67.9L214.0 68.3L216.1 68.7L218.1 69.1L220.1 69.5L222.2 69.9L224.2 70.4L226.2 70.8L228.3 71.2L230.3 71.7L232.3 72.1L234.4 72.6L236.4 73.0L238.4 73.5L240.5 74.0L242.5 74.5L244.5 75.0L246.6 75.5L248.6 76.0L250.6 76.5L252.7 77.0L254.7 77.5L256.7 78.0L258.8 78.6L260.8 79.1L262.8 79.6L264.9 80.2L266.9 80.7L268.9 81.3L271.0 81.9L273.0 82.5L275.0 83.1L277.1 83.6L279.1 84.2L281.1 84.9L283.2 85.5L285.2 86.1L287.2 86.7L289.3 87.4L291.3 88.0L293.3 88.7L295.4 89.3L297.4 90.0L299.4 90.7L301.5 91.3L303.5 92.0L305.5 92.7L307.6 93.4L309.6 94.2L311.6 94.9L313.7 95.6L315.7 96.3L317.7 97.1L319.8 97.8L321.8 98.6L323.8 99.4L325.9 100.1L327.9 100.9L329.9 101.7L332.0 102.5L334.0 103.3L336.0 104.2L338.1 105.0L340.1 105.8L342.1 106.7L344.2 107.5L346.2 108.4L348.2 109.2L350.3 110.1L352.3 111.0L354.3 111.9L356.4 112.8L358.4 113.7L360.4 114.6L362.5 115.5L364.5 116.5L366.5 117.4L368.6 118.4L370.6 119.3L372.6 120.3L374.7 121.3L376.7 122.3L378.7 123.2L380.8 124.2L382.8 125.2L384.8 126.3L386.9 127.3L388.9 128.3L390.9 129.4L393.0 130.4L395.0 131.4L397.0 132.5L399.1 133.6L401.1 134.6L403.1 135.7L405.2 136.8L407.2 137.9L409.2 139.0L411.3 140.1L413.3 141.2L415.3 142.4L417.4 143.5L419.4 144.6L421.4 145.8L423.5 146.9L425.5 148.1L427.5 149.2L429.6 150.4L431.6 151.6L433.6 152.7L435.7 153.9L437.7 155.1L439.7 156.3L441.8 157.5L443.8 158.7L445.8 159.9L447.9 161.1L449.9 162.3L451.9 163.5L454.0 164.7L456.0 166.0L458.0 167.2L460.1 168.4L462.1 169.7L464.1 170.9L466.2 172.1L468.2 173.4L470.2 174.6L472.3 175.8L474.3 177.1L476.3 178.3L478.4 179.5L480.4 180.8L482.4 182.0L484.5 183.3L486.5 184.5L488.5 185.8L490.6 187.0L492.6 188.2L494.6 189.5L496.7 190.7L498.7 191.9L500.7 193.2L502.8 194.4L504.8 195.6L506.8 196.8L508.9 198.0L510.9 199.2L512.9 200.5L515.0 201.7L517.0 202.9L519.0 204.0L521.1 205.2L523.1 206.4L525.1 207.6L527.2 208.8L529.2 209.9L531.2 211.1L533.3 212.2L535.3 213.4L537.3 214.5L539.4 215.6L541.4 216.8L543.4 217.9L545.5 219.0L547.5 220.1L549.5 221.1L551.6 222.2L553.6 223.3L555.6 224.3L557.7 225.4L559.7 226.4L561.7 227.4L563.8 228.5L565.8 229.5L567.8 230.5L569.9 231.4L571.9 232.4L573.9 233.4L576.0 234.3L578.0 235.2L580.0 236.2L582.1 237.1L584.1 238.0L586.1 238.9L588.2 239.8L590.2 240.6L592.2 241.5L594.3 242.3L596.3 243.1L598.3 244.0L600.4 244.8L602.4 245.5L604.4 246.3L606.5 247.1L608.5 247.8L610.5 248.6L612.6 249.3L614.6 250.0L616.6 250.7L618.7 251.4L620.7 252.1L622.7 252.8L624.8 253.4L626.8 254.1L628.8 254.7L630.9 255.3L632.9 255.9L634.9 256.5L637.0 257.1L639.0 257.7L641.0 258.2L643.1 258.8L645.1 259.3L647.1 259.8L649.2 260.3L651.2 260.8L653.2 261.3L655.3 261.8L657.3 262.3L659.3 262.7L661.4 263.2L663.4 263.6L665.4 264.1L667.5 264.5L669.5 264.9L671.5 265.3L673.6 265.7L675.6 266.1L677.6 266.4L679.7 266.8L681.7 267.2L683.7 267.5L685.8 267.9L687.8 268.2L689.8 268.5L691.9 268.8L693.9 269.1L695.9 269.4L698.0 269.7L700.0 270.0" class="s-p nf" stroke-width="2" stroke-dasharray="2 4" opacity=".85"/>
+<path d="M560 52H590" class="s-p" stroke-width="2.6"/>
+<text x="598" y="57" font-size="14" class="t-p">isotropic, <tspan class="m">g</tspan> = 0</text>
+<path d="M560 74H590" class="s-p" stroke-width="2" stroke-dasharray="7 4" opacity=".85"/>
+<text x="598" y="79" font-size="14" class="t-p"><tspan class="m">g</tspan> = 0.5</text>
+<path d="M560 96H590" class="s-p" stroke-width="2" stroke-dasharray="2 4" opacity=".85"/>
+<text x="598" y="101" font-size="14" class="t-p"><tspan class="m">g</tspan> = 0.8</text>
+<path d="M90 86.0H391.0V266" class="s-m nf" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#a76m)"/>
+<path d="M284.9 86.0V266" class="s-m nf" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#a76m)"/>
+<circle cx="391.0" cy="86.0" r="3.5" class="f-w"/>
+<circle cx="284.9" cy="86.0" r="3.5" class="f-w"/>
+<text x="278.9" y="250" font-size="13" text-anchor="end" class="t-m"><tspan class="m">α</tspan> = 0.9981</text>
+<text x="397.0" y="250" font-size="13" class="t-m"><tspan class="m">α</tspan> = 0.9906</text>
+</svg>
+</div>
+    <figcaption><span class="fn">Figure 7.6</span> Multiple scattering amplifies absorption. The colour a half-space
+    shows under uniform light, by van de Hulst's formula (7.15), against the fraction \(1 - \alpha\) lost at each
+    scattering. The dashed lines invert the formula for \(A = 0.8\): for isotropic scattering it takes
+    \(\alpha = 0.9906\), so losing under 1% per event already costs a fifth of the light. Forward scattering drives the
+    light deeper, so it scatters more often before it returns and the same \(\alpha\) looks darker: \(g = 0.8\) needs
+    \(\alpha = 0.9981\).</figcaption>
+  </figure>
+
+  <p>The walk needs the inverse. <a class="cite" href="#r-vandehulst80">Van de Hulst (1980)</a> gave an accurate
+  approximation of the albedo of a semi-infinite, index-matched medium under uniform illumination, in terms of the
+  <em>similarity parameter</em> \(s\):</p>
+  $$A \approx \frac{(1-s)(1-0.139\,s)}{1+1.17\,s},\qquad s = \sqrt{\frac{1-\alpha}{1-g\,\alpha}} = \sqrt{1-\alpha'}. \tag{7.15}$$
+  <p>The last form is (7.4): \(s\) depends on the medium only through its reduced albedo, as the similarity relation
+  says it should, and for isotropic scattering \(s = \sqrt{1-\alpha}\). <a class="cite" href="#r-prahl02">Prahl
+  (2002)</a> reports its error as below 0.003 for any albedo and any Henyey–Greenstein anisotropy (see also
+  <a class="cite" href="#r-deon16">d'Eon 2016</a>). The formula is a quadratic in \(s\),
+  \(0.139\,s^2 - (1.139 + 1.17A)\,s + (1 - A) = 0\), and its root in \([0,1]\) gives</p>
+  $$\begin{aligned} s &amp;= 4.09712 + 4.20863\,A - \sqrt{9.59217 + 41.6808\,A + 17.7126\,A^2},\\
+    \alpha &amp;= \frac{1 - s^2}{1 - g\,s^2}, \end{aligned} \tag{7.16}$$
+  <p>which is the inversion <a class="cite" href="#r-kulla17">Kulla and Conty (2017)</a> publish and OpenPBR adopts. (The
+  constants are \((1.139 + 1.17A)/0.278\) and the discriminant over \(0.278^2\); the second line solves
+  \(\alpha' = 1 - s^2\) for \(\alpha\) through (7.4).) For isotropic scattering it is \(\alpha = 1 - s^2\).
+  <a class="cite" href="#r-chiang16">Chiang et al. (2016)</a> reached the same goal by another route: they fit
+  \(\alpha = 1 - \exp(-5.09406A + 2.61188A^2 - 4.31805A^3)\) to rendered slabs, which agrees with (7.16) at \(g = 0\)
+  to within 0.002.</p>
+  <p>Every term matters. Ignore \(g\), and a forward-scattering material comes out dark: asked for \(A = 0.8\) at
+  \(g = 0.8\), the isotropic inversion gives \(\alpha = 0.9906\), which shows 0.61; asked for 0.5, it shows 0.24.
+  Kulla and Conty show in renders how much darker a material comes out when \(\alpha\) is set to the colour itself,
+  and plot how the inversion bends with \(g\). With \(\sigma_t = 1/\ell\) from the artist's distance and \(\alpha\)
+  from (7.16) per colour channel, the walk shows, to within the formula's assumptions (a flat, index-matched boundary), the colour that
+  was asked for. OpenPBR notes that the mapping ignores the dielectric boundary, and that fits which include it exist.
+  Figure 7.7 runs the experiment.</p>
+
+  <figure class="wide" id="fig-7-7">
+    <div class="plate">
+      <svg viewBox="0 0 760 450" role="img" aria-label="Interactive. Top: random walks in cross-section below a flat surface, entering at one point; each wanders in straight steps and either leaves through the surface or is absorbed. Bottom: a histogram of where thousands of walks left, as a density over the exit distance, filling in as the walks run, drawn against Burley's profile and the dipole for the same medium. Controls set the colour asked for, the anisotropy, and whether the inversion accounts for anisotropy."></svg>
+      <div class="controls">
+        <label for="a77">Colour asked for, \(A\) <output id="a77o">0.80</output><input type="range" id="a77" min="0.1" max="0.95" step="0.01" value="0.8"></label>
+        <label for="g77">Anisotropy \(g\) <output id="g77o">0.00</output><input type="range" id="g77" min="0" max="0.9" step="0.05" value="0"></label>
+        <span role="group" aria-label="Inversion" class="group">
+          <button type="button" id="b77iso" aria-pressed="false">\(\alpha = 1 - s^2\)</button>
+          <button type="button" id="b77g" aria-pressed="true">\(\alpha = (1-s^2)/(1-g s^2)\)</button>
+        </span>
+        <button type="button" id="b77new">New walks</button>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 7.7</span> The walk becomes the profile. Random walks in a half-space with an
+    index-matched boundary, entering through a diffuse interface, with \(\alpha\) from the inversion (7.16) for the
+    colour asked for. Top: the first walks of the run, in cross-section; orange ends were absorbed. Bottom: where the
+    walks left, as a density over the exit distance (violet), against Burley's profile with the diffuse-entry width (pink)
+    and the dipole (7.7) of the same medium (white). Distances are in transport mean free paths \(\ell'\), which equal
+    \(\ell\) when \(g = 0\). With the isotropic inversion and \(g \gt 0\) the walk comes out darker than asked; near the
+    entry, where few scatterings dominate, a forward-scattering walk departs from the profile, as the similarity
+    relation warns.</figcaption>
+  </figure>
+
+  <h3>One walk for three colours</h3>
+  <p>Skin's red light travels five times farther than its blue, so each channel gets its own mean free path,
+  \(\sigma_t\) differs per channel, and a single free-flight distance cannot suit all three. Tracing one walk per channel triples the cost; the alternative is one
+  walk that carries all three channels, with one distance per step. A distance drawn from channel \(c\)'s density, at
+  which the walk scatters, gives channel \(k\) the weight</p>
+  $$\frac{\sigma_{t,k}\,e^{-\sigma_{t,k}t}}{\sigma_{t,c}\,e^{-\sigma_{t,c}t}}
+    = \frac{\sigma_{t,k}}{\sigma_{t,c}}\,e^{(\sigma_{t,c}-\sigma_{t,k})\,t},$$
+  <p>which grows without bound when channel \(k\) reaches farther than \(c\). Draw from blue, and a long flight gives
+  red an enormous weight: a firefly. The weight's variance is infinite as soon as \(\sigma_{t,c} \ge 2\sigma_{t,k}\),
+  as it is for red, drawing from blue, with OpenPBR's default mean free paths in the ratio 1 : 0.5 : 0.25.</p>
+  <p>The cure is one-sample multiple importance sampling with the balance heuristic
+  (<a class="cite" href="#r-veach97">Veach 1997</a>; <a href="08-path-tracing.html#mis">chapter 8</a>): pick channel
+  \(c\) with probability \(\qv{P_c}\), draw \(t\) from it, and divide by the density of the whole procedure, the mixture
+  \(\sum_c \qv{P_c}\,\sigma_{t,c}e^{-\sigma_{t,c}t}\). If the walk scatters at \(t\), each channel's throughput
+  becomes</p>
+  $$\beta_k \leftarrow \beta_k\,\frac{\sigma_{s,k}\,e^{-\sigma_{t,k}t}}{\sum_c \qv{P_c}\,\sigma_{t,c}\,e^{-\sigma_{t,c}t}}, \tag{7.17}$$
+  <p>and if it reaches the boundary first, at distance \(t_b\), the probability of that event is
+  \(\sum_c \qv{P_c} e^{-\sigma_{t,c}t_b}\) and each channel is weighted by \(e^{-\sigma_{t,k}t_b}\) over it. Every
+  weight is now bounded, since the denominator holds \(\qv{P_k}\) times channel \(k\)'s own density: the factor in
+  (7.17) is at most \(\alpha_k/\qv{P_k}\) (figure 7.8). With \(\qv{P_c} = \beta_c/\sum_j\beta_j\) the summed throughput
+  is unchanged by leaving, and scattering multiplies it by a weighted mean of the single-scattering albedos, never more
+  than the largest, so no channel's weight runs away into a firefly. Chiang et al. weigh the channels by
+  \(\beta_c\alpha_c\) instead, which also favours the channels whose light survives the next event; hero-wavelength
+  sampling (<a class="cite" href="#r-wilkie14">Wilkie et al. 2014</a>) is the same idea across a spectrum.</p>
+
+  <figure class="wide" id="fig-7-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: the free-flight densities of three colour channels with different mean free paths, and the density the shared distance is drawn from. Right: the weight each channel's throughput is multiplied by, against the distance drawn. Drawing from blue makes red's weight grow without bound; drawing from the mixture keeps every weight below three."></svg>
+      <div class="controls">
+        <span role="group" aria-label="Draw the distance from" class="group">
+          <button type="button" data-from="b" aria-pressed="false">Draw from blue</button>
+          <button type="button" data-from="r" aria-pressed="false">Draw from red</button>
+          <button type="button" data-from="mix" aria-pressed="true">Draw from the mixture</button>
+        </span>
+        <label for="k78">Red : blue <output id="k78o">4.0 : 1</output><input type="range" id="k78" min="1.5" max="8" step="0.1" value="4"></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 7.8</span> One distance for three colours. Left: each channel's free-flight
+    density, red reaching the chosen multiple of blue's mean free path and green between them, and the density the
+    distance is actually drawn from (violet). Right: the weight each channel's throughput is multiplied by, against the
+    distance drawn. Drawn from blue, red's weight grows without bound; drawn from red, every weight stays bounded but
+    blue's grows with the ratio; drawn from the mixture (7.17) with equal probabilities, none exceeds 3. The readout gives
+    each weight's largest value and its variance.</figcaption>
+  </figure>
+
+  <h2 id="sheet"><span class="sn">7.7</span>Thin sheets</h2>
+  <p>A lamp shade, a leaf or a paper screen is modelled as a single sheet with no inside, so there is no volume to walk.
+  <a class="cite" href="#r-aswf">OpenPBR's thin-walled mode</a> turns its subsurface scattering into a diffuse sheet
+  instead: of the light that reaches it, a fraction \(C(1-g)/2\) is reflected and \(C(1+g)/2\) transmitted to the other
+  side, each as a diffuse lobe, where \(C\) is the subsurface colour and \(g\) the anisotropy (figure 7.9). Their sum is
+  \(C\), so a white sheet loses nothing; at \(g = 0\) the light divides evenly, and forward scattering, \(g \gt 0\),
+  sends more of it through.</p>
+  <p>The specification justifies the split by energy conservation. The similarity relation explains its form: under
+  its mixture phase function, one scattering sends the fraction \(g\) straight on and splits the rest evenly, so
+  \((1+g)/2\) goes forward and \((1-g)/2\) back, exactly OpenPBR's split. One Henyey–Greenstein scattering is more
+  forward. Integrating (7.3) over the forward hemisphere,</p>
+  $$2\pi\int_0^1 \qp{f_p}(\mu)\,\dd\mu = \frac{1+g}{2g} - \frac{1-g^2}{2g\sqrt{1+g^2}},$$
+  <p>which is 0.775 at \(g = 0.4\), not 0.70. The split is a model, not a solution of transport through a sheet.
+  Because light can arrive from either side, the sheet's shading takes the light of both hemispheres: a shade lit from
+  inside glows outside.</p>
+
+  <figure class="wide" id="fig-7-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Interactive. A thin sheet lit from one side. On the lit side a diffuse lobe reflects C times one minus g over two; on the far side a diffuse lobe transmits C times one plus g over two. Bars below compare this split with the forward fraction of one Henyey-Greenstein scattering. A slider sets g."></svg>
+      <div class="controls">
+        <label for="g79">Anisotropy \(g\) <output id="g79o">0.40</output><input type="range" id="g79" min="-0.8" max="0.9" step="0.05" value="0.4"></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 7.9</span> A thin sheet splits the light that reaches it into a diffuse reflection
+    and a diffuse transmission that add up to its colour, drawn here for a white sheet; the lobes' sizes are the two
+    fractions. The bars compare OpenPBR's split with the forward and backward shares of one Henyey–Greenstein
+    scattering.</figcaption>
+  </figure>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> In the rasterised frame, a subsurface material's diffuse irradiance is blurred
+    by Burley's profile, at the material's mean free path, in two separable passes; the
+    specular reflection is never blurred. The path tracer walks the volume: free flights from a channel chosen by
+    throughput, Henyey–Greenstein scattering, and single-scattering albedos from van de Hulst's inversion; the walk
+    leaves through the boundary as an ordinary path. A thin-walled sheet is lit from both sides in both renderers.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">7.8</span>The state of the art, and OHAO's choice</h2>
+
+  <figure class="wide" id="fig-7-10">
+    <div class="plate"><img src="images/subsurface.jpg" alt="Four spheres on a grey floor under soft studio light: a skin-like material, white marble, green jade, and a plain diffuse reference. The translucent spheres are softer in their shading and lighter in their shadows." width="1280" height="720" loading="lazy"></div>
+    <figcaption><span class="fn">Figure 7.10</span> Skin-like, marble and jade materials beside a diffuse reference:
+    light carried under the surface softens their shading and lifts their shadows. Under light this soft, subsurface
+    transport has little to move; subsurface scattering shows most where the light changes quickly, at a shadow's edge
+    (figure 7.5) or through a thin part.</figcaption>
+  </figure>
+
+  <p><em>What the field does.</em> Texture-space diffusion came from film: <a class="cite" href="#r-borshukov03">Borshukov
+  and Lewis (2003)</a> blurred a face's light, unwrapped into its texture, and <a class="cite" href="#r-green04">Green (2004)</a> and
+  <a class="cite" href="#r-deon07egsr">d'Eon, Luebke and Enderton (2007)</a> made it real-time, the latter with sums
+  of Gaussians fitted to the multipole (<a class="cite" href="#r-deon07">d'Eon and Luebke 2007</a>).
+  <a class="cite" href="#r-penner11">Penner and Borshukov (2011)</a> pre-integrate skin's response to direct light over
+  the surface's curvature into a lookup. Screen-space methods began with separable Gaussians
+  (<a class="cite" href="#r-jimenez09">Jimenez et al. 2009</a>), reduced them to one separable kernel
+  (<a class="cite" href="#r-jimenez15">Jimenez et al. 2015</a>), and now also sample Burley's profile in 2D and
+  accumulate over time (<a class="cite" href="#r-golubev18">Golubev 2018</a>;
+  <a class="cite" href="#r-xie20">Xie et al. 2020</a>). Light through thin parts is estimated by integrating the
+  profile over a uniformly lit slab behind the surface, its thickness found in a shadow map
+  (<a class="cite" href="#r-jimenez10">Jimenez et al. 2010</a>) or also read from an authored map (Golubev 2018). Ray tracing is bringing real time closer to film: ReSTIR's reuse applied to subsurface
+  scattering (<a class="cite" href="#r-werner24">Werner, Schüßler and Dachsbacher 2024</a>), single scattering path
+  traced with ReSTIR beside a diffusion profile for the rest (<a class="cite" href="#r-zhang25">Zhang 2025</a>), and
+  NVIDIA's character rendering SDK, which extends Burley's profile with a single-scattering term
+  (<a class="cite" href="#r-nvidia25">NVIDIA 2025</a>). Film moved from profiles to random walks
+  (<a class="cite" href="#r-chiang16">Chiang et al. 2016</a>; <a class="cite" href="#r-kulla17">Kulla and Conty
+  2017</a>; <a class="cite" href="#r-wrenninge17">Wrenninge, Villemin and Hery 2017</a>, with anisotropic phase
+  functions and non-exponential free flights; <a class="cite" href="#r-burley18">Burley et al. 2018</a>), and research
+  makes walks cheaper with zero-variance guiding (Křivánek and d'Eon 2014; Meng et al. 2016;
+  <a class="cite" href="#r-herholz19">Herholz et al. 2019</a>) or replaces them with learned shape-adaptive models
+  (<a class="cite" href="#r-vicini19">Vicini, Koltun and Jakob 2019</a>).</p>
+  <p><em>What OHAO takes.</em> Burley's normalised profile, applied on the screen to the diffuse irradiance alone with
+  post-scatter albedo; a chromatic random walk with spectral MIS and van de Hulst's inversion in the path tracer; and
+  OpenPBR's thin-walled sheets in both.</p>
+  <p><em>What it leaves out.</em> Dipole and multipole diffusion: their colour is an output that must be inverted
+  numerically, and they miss the first scatterings near the entry (section 7.3). Texture-space diffusion: it costs a
+  pass per object and carries the seams of its texture layout, so its cost grows with the number of characters, where
+  the screen's grows with the number of pixels. Pre-integration over curvature: it covers skin under direct light and
+  needs the curvature; it is not a material model. Transmission through thin parts in the screen-space pass: the screen
+  holds only what the camera sees (section 7.5). And random walks in the real-time frame: their cost and noise; the
+  field's real-time answers of 2024 and 2025 still lean on reuse across pixels and frames, or on diffusion for the
+  higher orders.</p>
+  <p><em>Why.</em> Both renderers must show the same colour for the same material, or the path tracer could not
+  referee the frame (<a href="02-rendering-equation.html#referee">chapter 2</a>). So both are normalised to one
+  quantity: the share of the light entering a flat half-space under uniform light that comes back out. Burley's profile
+  meets it by construction, since \(R\) integrates to \(A\); the walk meets it through the inversion (7.16). In that
+  configuration \(\tilde E = E\), (7.13) is the identity, and the two must agree;
+  <a class="cite" href="#r-chiang16">Chiang et al. (2016)</a>, whose walk takes its coefficients from colour and
+  distance through their own fit, report results identical to the profile's on a semi-infinite slab. Anywhere else, a difference between the renderers comes from transport, from curvature, thin
+  parts, light from behind or from off screen, never from two definitions of the material. The agreement has
+  conditions, and they are worth stating: the inversion must match the phase function (isotropic scattering, or the
+  form of (7.16) with \(g\)); van de Hulst's formula assumes an index-matched boundary, which a refracting walk does not
+  have; and the profile's width matches the walk's only to within the fits' few percent. The walk, unbiased and blind
+  to no geometry, is the reference; a reference that probed with the same profile would weigh its samples by the same
+  flat half-space, and could not see the error it exists to measure.</p>
+  <p>The rival to the separable pass is Burley's profile sampled in 2D (Golubev 2018; Xie et al. 2020), and the trade
+  is plain. Two separable passes are deterministic, free of noise and need nothing from earlier frames, but they
+  approximate a kernel that cannot be separated, and their error is the cross of figure 7.5, which can be computed and
+  seen. A 2D estimate converges to the true kernel, but with a few dozen taps its error is noise, which only
+  accumulation over frames removes. In cost, the profile is two exponentials to evaluate, it is sampled exactly, by the
+  mixture or by (7.12), and the separable blur takes about \(4n\) taps where the 2D kernel covers \(\pi n^2\).</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-aswf">Academy Software Foundation. 2026. OpenPBR Surface specification, version 1.1.2, 2026-10-28. <a href="https://academysoftwarefoundation.github.io/OpenPBR/">Specification</a>.</li>
+      <li id="r-borshukov03">George Borshukov and J. P. Lewis. 2003. Realistic human face rendering for The Matrix Reloaded. <i>SIGGRAPH 2003 Sketches.</i></li>
+      <li id="r-burley15">Brent Burley. 2015. Extending the Disney BRDF to a BSDF with integrated subsurface scattering. <i>SIGGRAPH 2015 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-burley18">Brent Burley, David Adler, Matt Jen-Yuan Chiang, Hank Driskill, Ralf Habel, Patrick Kelly, Peter Kutz, Yining Karl Li and Daniel Teece. 2018. The design and evolution of Disney's Hyperion renderer. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-chiang16">Matt Jen-Yuan Chiang, Peter Kutz and Brent Burley. 2016. Practical and controllable subsurface scattering for production path tracing. <i>SIGGRAPH 2016 Talks.</i></li>
+      <li id="r-christensen15">Per H. Christensen and Brent Burley. 2015. Approximate reflectance profiles for efficient subsurface scattering. Pixar Technical Memo 15-04.</li>
+      <li id="r-deon07egsr">Eugene d'Eon, David Luebke and Eric Enderton. 2007. Efficient rendering of human skin. <i>Rendering Techniques 2007</i> (EGSR), 147–158.</li>
+      <li id="r-deon07">Eugene d'Eon and David Luebke. 2007. Advanced techniques for realistic real-time skin rendering. In <i>GPU Gems 3</i>, chapter 14. Addison-Wesley.</li>
+      <li id="r-deon11">Eugene d'Eon and Geoffrey Irving. 2011. A quantized-diffusion model for rendering translucent materials. <i>ACM Transactions on Graphics</i> 30(4) (SIGGRAPH 2011).</li>
+      <li id="r-deon12">Eugene d'Eon. 2012. A better dipole. Technical note.</li>
+      <li id="r-deon16">Eugene d'Eon. 2016. <i>A Hitchhiker's Guide to Multiple Scattering.</i> Self-published.</li>
+      <li id="r-donner05">Craig Donner and Henrik Wann Jensen. 2005. Light diffusion in multi-layered translucent materials. <i>ACM Transactions on Graphics</i> 24(3) (SIGGRAPH 2005).</li>
+      <li id="r-eason78">G. Eason, A. Veitch, R. Nisbet and F. Turnbull. 1978. The theory of the back-scattering of light by blood. <i>Journal of Physics D: Applied Physics</i> 11, 1463–1479.</li>
+      <li id="r-farrell92">Thomas J. Farrell, Michael S. Patterson and Brian Wilson. 1992. A diffusion theory model of spatially resolved, steady-state diffuse reflectance for the noninvasive determination of tissue optical properties in vivo. <i>Medical Physics</i> 19(4), 879–888.</li>
+      <li id="r-frisvad14">Jeppe Revall Frisvad, Toshiya Hachisuka and Thomas Kim Kjeldsen. 2014. Directional dipole model for subsurface scattering. <i>ACM Transactions on Graphics</i> 34(1).</li>
+      <li id="r-golubev18">Evgenii Golubev. 2018. Efficient screen-space subsurface scattering using Burley's normalized diffusion in real-time. <i>SIGGRAPH 2018 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-golubev19">Evgenii Golubev. 2019. Sampling Burley's normalized diffusion profiles. <i>Zero Radiance</i> (blog), 16 December 2019. <a href="https://zero-radiance.github.io/post/sampling-diffusion/">zero-radiance.github.io</a>.</li>
+      <li id="r-green04">Simon Green. 2004. Real-time approximations to subsurface scattering. In <i>GPU Gems</i>, chapter 16. Addison-Wesley.</li>
+      <li id="r-habel13">Ralf Habel, Per H. Christensen and Wojciech Jarosz. 2013. Photon beam diffusion: a hybrid Monte Carlo method for subsurface scattering. <i>Computer Graphics Forum</i> 32(4) (EGSR 2013).</li>
+      <li id="r-herholz19">Sebastian Herholz, Yangyang Zhao, Oskar Elek, Derek Nowrouzezahrai, Hendrik P. A. Lensch and Jaroslav Křivánek. 2019. Volume path guiding based on zero-variance random walk theory. <i>ACM Transactions on Graphics</i> 38(3).</li>
+      <li id="r-hg41">Louis G. Henyey and Jesse L. Greenstein. 1941. Diffuse radiation in the galaxy. <i>The Astrophysical Journal</i> 93, 70–83.</li>
+      <li id="r-jensen01">Henrik Wann Jensen, Stephen R. Marschner, Marc Levoy and Pat Hanrahan. 2001. A practical model for subsurface light transport. <i>Proceedings of SIGGRAPH 2001</i>, 511–518.</li>
+      <li id="r-jensen02">Henrik Wann Jensen and Juan Buhler. 2002. A rapid hierarchical rendering technique for translucent materials. <i>ACM Transactions on Graphics</i> 21(3) (SIGGRAPH 2002), 576–581.</li>
+      <li id="r-jimenez09">Jorge Jimenez, Veronica Sundstedt and Diego Gutierrez. 2009. Screen-space perceptual rendering of human skin. <i>ACM Transactions on Applied Perception</i> 6(4), article 23.</li>
+      <li id="r-jimenez10">Jorge Jimenez, David Whelan, Veronica Sundstedt and Diego Gutierrez. 2010. Real-time realistic skin translucency. <i>IEEE Computer Graphics and Applications</i> 30(4), 32–41.</li>
+      <li id="r-jimenez15">Jorge Jimenez, Károly Zsolnai, Adrian Jarabo, Christian Freude, Thomas Auzinger, Xian-Chun Wu, Javier von der Pahlen, Michael Wimmer and Diego Gutierrez. 2015. Separable subsurface scattering. <i>Computer Graphics Forum</i> 34(6).</li>
+      <li id="r-king13">Alan King, Christopher Kulla, Alejandro Conty and Marcos Fajardo. 2013. BSSRDF importance sampling. <i>SIGGRAPH 2013 Talks.</i></li>
+      <li id="r-krivanek14">Jaroslav Křivánek and Eugene d'Eon. 2014. A zero-variance-based sampling scheme for Monte Carlo subsurface scattering. <i>SIGGRAPH 2014 Talks.</i></li>
+      <li id="r-kulla17">Christopher Kulla and Alejandro Conty. 2017. Revisiting physically based shading at Imageworks. <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-meng16">Johannes Meng, Johannes Hanika and Carsten Dachsbacher. 2016. Improving the Dwivedi sampling scheme. <i>Computer Graphics Forum</i> 35(4) (EGSR 2016).</li>
+      <li id="r-nicodemus77">Fred E. Nicodemus, Joseph C. Richmond, Jack J. Hsia, Irving W. Ginsberg and Thomas Limperis. 1977. <i>Geometrical Considerations and Nomenclature for Reflectance.</i> NBS Monograph 160.</li>
+      <li id="r-nvidia25">NVIDIA. 2025. <i>RTX Character Rendering SDK.</i> <a href="https://github.com/NVIDIA-RTX/RTXCR">github.com/NVIDIA-RTX/RTXCR</a>.</li>
+      <li id="r-penner11">Eric Penner and George Borshukov. 2011. Pre-integrated skin shading. In <i>GPU Pro 2</i>. A K Peters.</li>
+      <li id="r-pharr16">Matt Pharr, Wenzel Jakob and Greg Humphreys. 2016. <i>Physically Based Rendering: From Theory to Implementation</i>, 3rd edition, section 11.4. Morgan Kaufmann. <a href="https://pbr-book.org/3ed-2018/Volume_Scattering/The_BSSRDF">pbr-book.org</a>.</li>
+      <li id="r-prahl02">Scott A. Prahl. 2002. Simple and accurate approximations for reflectance from a semi-infinite turbid medium. <i>OSA Biomedical Topical Meetings</i>, Optical Society of America, 613–614.</li>
+      <li id="r-vandehulst80">Hendrik C. van de Hulst. 1980. <i>Multiple Light Scattering: Tables, Formulas, and Applications.</i> Academic Press.</li>
+      <li id="r-veach97">Eric Veach. 1997. <i>Robust Monte Carlo Methods for Light Transport Simulation.</i> PhD thesis, Stanford University.</li>
+      <li id="r-vicini19">Delio Vicini, Vladlen Koltun and Wenzel Jakob. 2019. A learned shape-adaptive subsurface scattering model. <i>ACM Transactions on Graphics</i> 38(4) (SIGGRAPH 2019).</li>
+      <li id="r-werner24">Mirco Werner, Vincent Schüßler and Carsten Dachsbacher. 2024. ReSTIR subsurface scattering for real-time path tracing. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(3) (HPG 2024).</li>
+      <li id="r-wilkie14">Alexander Wilkie, Sehera Nawaz, Marc Droske, Andrea Weidlich and Johannes Hanika. 2014. Hero wavelength spectral sampling. <i>Computer Graphics Forum</i> 33(4) (EGSR 2014).</li>
+      <li id="r-wrenninge17">Magnus Wrenninge, Ryusuke Villemin and Christophe Hery. 2017. Path traced subsurface scattering using anisotropic phase functions and non-exponential free flights. Pixar Technical Memo 17-07.</li>
+      <li id="r-xie20">Tiantian Xie, Marc Olano, Brian Karis and Krzysztof Narkowicz. 2020. Real-time subsurface scattering with single pass variance-guided adaptive importance sampling. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 3(1) (I3D 2020).</li>
+      <li id="r-zhang25">Tianyi Zhang. 2025. Real-time subsurface scattering via hybrid ReSTIR-path-tracing and diffusion. <i>SIGGRAPH 2025 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-zhao14">Shuang Zhao, Ravi Ramamoorthi and Kavita Bala. 2014. High-order similarity relations in radiative transfer. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014).</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="06-layers.html"><span>Chapter 6</span>Layers</a>
+    <a class="next" href="08-path-tracing.html"><span>Chapter 8</span>Path tracing</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

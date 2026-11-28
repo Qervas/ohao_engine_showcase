@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Area lights | Drawing Light</title>
+<meta name="description" content="Area lights: Lambert's edge formula for a polygon's irradiance by the divergence theorem, exact clipping at the horizon and the equivalent cap, linearly transformed cosines for glossy surfaces with their fit, their horizons and their single-precision traps, representative points for sphere lights, and the map of the field.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch09.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 9</p>
+    <h1>Area lights</h1>
+    <p class="lede">A lamp has a size, and the size shows: in the softness of its shadows and in the shape of its
+    highlight on a polished floor. This chapter integrates a polygonal light exactly over a diffuse surface, carries
+    the result to the horizon, and then integrates it very nearly over a glossy one, by a change of variables that
+    turns a GGX lobe into a cosine. Spheres get a cheaper construction, and the chapter ends with the map of the field
+    and the place OHAO takes on it.</p>
+  </header>
+
+  <h2 id="integral"><span class="sn">9.1</span>The integral over a light</h2>
+  <p>A light of uniform radiance \(L_e\) covering the set of directions \(P\) as seen from a shading point \(\x\)
+  sends toward the viewer, ignoring shadows,</p>
+  $$\qb{L_o}(\wo)=\int_{P}\qp{f}(\wi,\wo)\,\qy{L_e}\,\qo{\cos\theta_i}\,\dd\wi
+    =\qy{L_e}\int_{P}\qp{f}(\wi,\wo)\,\qo{\cos\theta_i}\,\dd\wi. \tag{9.1}$$
+  <p>The integral could as well run over the light's surface: a patch \(\dd A\) at distance \(r\), whose normal makes
+  the angle \(\theta_l\) with the direction to \(\x\), covers \(\dd\omega=\qo{\cos\theta_l}\,\dd A/r^2\)
+  (<a href="01-light.html#solid-angle">equation 1.1</a>). Directions are the better domain. A straight edge of the
+  light and the point \(\x\) span a plane, and a plane through \(\x\) meets the sphere of directions in a great
+  circle, so a flat polygonal light covers a <em>spherical polygon</em> whose edges are arcs of great circles.
+  Everything in this chapter integrates over such polygons.</p>
+  <p>A point light makes the integral trivial and its highlight infinitely small, so on a smooth surface the
+  highlight disappears (figure 9.1). <a class="cite" href="#r-karis13">Karis (2013)</a> and
+  <a class="cite" href="#r-lagarde14">Lagarde and de Rousiers (2014)</a> report what artists do then: they paint
+  glossy materials rougher to make the highlight visible, and the material is wrong under every other light. A
+  renderer that wants a material to mean the same thing in every scene needs lights with area, and so needs
+  (9.1).</p>
+
+  <figure class="wide" id="fig-9-1">
+    <div class="plate" id="hook-fig">
+      <canvas id="hook-cv" width="600" height="300" role="img" aria-label="Interactive. A dark floor seen at a low angle, with a light above it in the distance and the light's highlight on the floor in the foreground. Buttons choose a point light, a sphere or a rectangle, and a slider sets the floor's roughness. The image is computed in the browser and sharpens as samples accumulate."></canvas>
+      <div class="controls">
+        <span role="group" aria-label="The light" class="group">
+          <button type="button" data-shape="point" aria-pressed="false">Point</button>
+          <button type="button" data-shape="sphere" aria-pressed="false">Sphere</button>
+          <button type="button" data-shape="rect" aria-pressed="true">Rectangle</button>
+        </span>
+        <label>Roughness <input type="range" id="hook-a" min="0" max="100" step="1" value="50"><output id="hook-a-o"></output></label>
+      </div>
+      <p class="readout" id="hook-readout" aria-live="off"></p>
+    </div>
+    <figcaption><span class="fn">Figure 9.1</span> As a floor grows smoother, a point light's highlight shrinks
+    toward a point, while an area light's keeps the shape of the lamp. The three lights have the same intensity toward the
+    viewer; the floor is a GGX lobe with \(F=1\) added to a grey Lambertian base. The image is computed here, in the
+    browser: the diffuse in closed form, by (9.3) and <a href="01-light.html#hemisphere">equation 1.8</a>, the specular by Monte Carlo with a light sample
+    and a GGX sample a pixel combined by multiple importance sampling
+    (<a href="08-path-tracing.html">chapter 8</a>), sharpening as the samples accumulate.</figcaption>
+  </figure>
+
+  <p>The size also sets the brightness. A one-sided Lambertian emitter of area \(A\) and radiance \(L_e\) has the
+  exitance \(\pi L_e\) (<a href="01-light.html#hemisphere">section 1.6</a>) and so emits the power
+  \(\Phi=\pi A\,L_e\); a lamp specified by its power has \(L_e=\Phi/\pi A\). Grow it at a fixed power and the
+  diffuse light it casts from afar stays the same, while its highlight, which shows \(L_e\) over the lamp's
+  reflected image, grows larger and dimmer (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>).</p>
+  <p>For a Lambertian surface, \(f=\rho/\pi\), and (9.1) is \(\rho/\pi\) times the irradiance
+  \(E=L_e\int_P\cos\theta_i\,\dd\omega\); for a glossy one it has no closed form. The next two sections solve the
+  first case exactly, and section 9.4 reduces the second to it.</p>
+
+  <h2 id="polygon"><span class="sn">9.2</span>A polygon's irradiance</h2>
+  <p>Seen from \(\x\), let the light's spherical polygon \(P\) have the corners \(\mathbf p_1,\dots,\mathbf p_n\),
+  the unit directions toward the light's corners. <a class="cite" href="#r-lambert1760">Lambert (1760)</a> found its
+  irradiance. A short way to his result is the divergence theorem.</p>
+  <p>Consider the solid cone \(K\) of points between \(\x\) and \(P\), cut off at unit distance. Its boundary is
+  the spherical polygon itself, whose outward normal at a point is the direction \(\omega\), and one flat
+  <em>fan</em> per edge: the circular sector of unit radius between \(\x\) and the edge \(\mathbf p_i\mathbf p_{i+1}\),
+  of angle \(\qo{\Theta_i}=\arccos(\mathbf p_i\cdot\mathbf p_{i+1})\) and so of area \(\Theta_i/2\). Let
+  \(\qo{\boldsymbol\gamma_i}\) be the unit normal of fan \(i\) that points into the cone (figure 9.2). A constant
+  vector field \(\mathbf a\) has no divergence, so its flux out of the closed surface is zero:</p>
+  $$0=\oint_{\partial K}\mathbf a\cdot\mathbf N\,\dd A
+    =\mathbf a\cdot\int_P\omega\,\dd\omega-\sum_i \mathbf a\cdot\qo{\boldsymbol\gamma_i}\,\frac{\qo{\Theta_i}}{2}.$$
+  <p>This holds for every \(\mathbf a\), hence</p>
+  $$\int_P\omega\,\dd\omega=\frac12\sum_{i=1}^{n}\qo{\Theta_i}\,\qo{\boldsymbol\gamma_i},\qquad
+    \qo{\boldsymbol\gamma_i}=\frac{\mathbf p_i\times\mathbf p_{i+1}}{\lVert\mathbf p_i\times\mathbf p_{i+1}\rVert}, \tag{9.2}$$
+  <p>where the cross product points into the cone when the corners run clockwise as seen from \(\x\). One edge
+  checks it: for the consecutive corners \((a,-a,1)\) and \((a,a,1)\) of a small square around the \(z\) axis, which
+  run clockwise seen from the origin, \(\mathbf p_1\times\mathbf p_2\) is proportional to \((-1,0,a)\), toward the
+  axis. Seen from the other side of the light, the same corners run counter-clockwise and every term changes sign;
+  section 9.3 turns that into the rule for one-sided and two-sided lights. When the whole polygon is above the
+  surface, \(\cos\theta=\n\cdot\omega\) over it, and the irradiance is the normal's component of (9.2):</p>
+  $$E=\qy{L_e}\int_P \n\cdot\omega\,\dd\omega=\frac{\qy{L_e}}{2}\sum_{i=1}^{n}\qo{\Theta_i}\,(\n\cdot\qo{\boldsymbol\gamma_i}). \tag{9.3}$$
+  <p>The vector \(\mathbf F=L_e\int_P\omega\,\dd\omega\) is the <em id="def-vector-irradiance">vector irradiance</em>, also called the light
+  vector: <a class="cite" href="#r-gershun39">Gershun (1939)</a> defined it for any light field, and
+  <a class="cite" href="#r-arvo94">Arvo (1994)</a> gives it for polygons, (9.2) times \(L_e\), together with its
+  derivatives. By (9.3) the irradiance of a surface of any orientation, as long as the light stays above it, is
+  \(\mathbf F\)'s component along the surface's normal. So \(\mathbf F\) points where a surface would receive the most
+  light from the polygon, \(\lVert\mathbf F\rVert\), as long as the light stays above that surface, which makes its
+  direction the natural single direction toward which to evaluate a lobe that is not Lambertian
+  (section 9.6).</p>
+  <p>Two checks. For a small polygon of solid angle \(\Omega\) straight overhead, (9.3) gives \(E\approx L_e\Omega\),
+  as it must. A square with its four corners on the horizon fills the whole sky; its fans lie in the horizon plane,
+  so \(\boldsymbol\gamma_i=\n\) and \(\Theta_i=\pi/2\), and (9.3) gives \(E=\tfrac12 L_e\cdot4\cdot\tfrac\pi2=\pi L_e\),
+  the irradiance under a uniform sky (<a href="01-light.html#hemisphere">equation 1.6</a>).
+  <a class="cite" href="#r-heitz17">Heitz (2017)</a> gives a fuller geometric derivation of the same formula.</p>
+
+  <figure class="wide" id="fig-9-2">
+    <div class="plate">
+<svg viewBox="0 0 760 400" role="img" aria-label="A unit hemisphere with a spherical polygon on it, the shape a rectangle light covers as seen from a point. Straight lines from the point to the polygon&#39;s corners form a cone; each edge of the polygon and the point bound a flat fan. One fan is highlighted with its angle capital theta i at the point and its normal gamma i, and an arrow on its edge shows the order of the corners.">
+<defs><marker id="a92w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker><marker id="a92o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-o"/></marker><marker id="a92y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker></defs>
+<path d="M20.0 300.0A220.0 220.0 0 0 1 460.0 300.0" class="surf" stroke-width="1.5" opacity=".7"/>
+<path d="M20.0 300.0A220.0 75.2 0 0 1 460.0 300.0" class="ax" stroke-width="1.1" stroke-dasharray="4 5" opacity=".6"/>
+<path d="M20.0 300.0A220.0 75.2 0 0 0 460.0 300.0" class="surf" stroke-width="1.3" opacity=".7"/>
+<path d="M240.0 300.0L252.2 164.3L255.6 162.8L259.1 161.4L262.5 160.0L265.9 158.6L269.4 157.3L272.8 156.1L276.2 154.9L279.6 153.7L282.9 152.6L286.3 151.5L289.6 150.5L293.0 149.5L296.3 148.6L299.6 147.8L302.8 147.0L306.1 146.2L309.3 145.5L312.5 144.8L315.7 144.2L318.9 143.7L322.0 143.2L325.1 142.7L328.2 142.3L331.2 142.0Z" class="f-w s-w" fill-opacity=".05" stroke-width=".9" stroke-opacity=".45"/>
+<path d="M240.0 300.0L331.2 142.0L334.3 144.6L337.4 147.2L340.5 149.9L343.5 152.7L346.4 155.5L349.4 158.4L352.3 161.3L355.2 164.2L358.0 167.2L360.8 170.3L363.5 173.4L366.2 176.6L368.8 179.7L371.4 183.0L374.0 186.3L376.5 189.6L378.9 192.9L381.3 196.3L383.7 199.8L386.0 203.2L388.2 206.7L390.4 210.3L392.6 213.9L394.7 217.5Z" class="f-o s-o" fill-opacity=".22" stroke-width="1.2"/>
+<path d="M240.0 300.0L394.7 217.5L390.1 218.1L385.4 218.8L380.5 219.6L375.5 220.5L370.4 221.5L365.1 222.5L359.6 223.7L354.1 224.9L348.4 226.2L342.6 227.6L336.7 229.0L330.7 230.5L324.6 232.1L318.4 233.8L312.1 235.6L305.8 237.4L299.3 239.3L292.9 241.2L286.3 243.2L279.7 245.3L273.1 247.4L266.4 249.6L259.7 251.8L253.0 254.1Z" class="f-w s-w" fill-opacity=".05" stroke-width=".9" stroke-opacity=".45"/>
+<path d="M240.0 300.0L253.0 254.1L253.0 250.0L253.0 246.0L253.1 242.0L253.1 238.0L253.1 234.0L253.1 230.0L253.0 226.1L253.0 222.2L253.0 218.3L253.0 214.4L253.0 210.6L252.9 206.8L252.9 203.1L252.9 199.3L252.8 195.7L252.8 192.0L252.7 188.4L252.6 184.8L252.6 181.3L252.5 177.8L252.4 174.4L252.4 171.0L252.3 167.6L252.2 164.3Z" class="f-w s-w" fill-opacity=".05" stroke-width=".9" stroke-opacity=".45"/>
+<path d="M252.2 164.3L255.6 162.8L259.1 161.4L262.5 160.0L265.9 158.6L269.4 157.3L272.8 156.1L276.2 154.9L279.6 153.7L282.9 152.6L286.3 151.5L289.6 150.5L293.0 149.5L296.3 148.6L299.6 147.8L302.8 147.0L306.1 146.2L309.3 145.5L312.5 144.8L315.7 144.2L318.9 143.7L322.0 143.2L325.1 142.7L328.2 142.3L331.2 142.0L334.3 144.6L337.4 147.2L340.5 149.9L343.5 152.7L346.4 155.5L349.4 158.4L352.3 161.3L355.2 164.2L358.0 167.2L360.8 170.3L363.5 173.4L366.2 176.6L368.8 179.7L371.4 183.0L374.0 186.3L376.5 189.6L378.9 192.9L381.3 196.3L383.7 199.8L386.0 203.2L388.2 206.7L390.4 210.3L392.6 213.9L394.7 217.5L390.1 218.1L385.4 218.8L380.5 219.6L375.5 220.5L370.4 221.5L365.1 222.5L359.6 223.7L354.1 224.9L348.4 226.2L342.6 227.6L336.7 229.0L330.7 230.5L324.6 232.1L318.4 233.8L312.1 235.6L305.8 237.4L299.3 239.3L292.9 241.2L286.3 243.2L279.7 245.3L273.1 247.4L266.4 249.6L259.7 251.8L253.0 254.1L253.0 250.0L253.0 246.0L253.1 242.0L253.1 238.0L253.1 234.0L253.1 230.0L253.0 226.1L253.0 222.2L253.0 218.3L253.0 214.4L253.0 210.6L252.9 206.8L252.9 203.1L252.9 199.3L252.8 195.7L252.8 192.0L252.7 188.4L252.6 184.8L252.6 181.3L252.5 177.8L252.4 174.4L252.4 171.0L252.3 167.6Z" class="f-y s-y" fill-opacity=".45" stroke-width="2"/>
+<path d="M371.4 183.0L360.8 170.3" class="s-y" stroke-width="2.2" marker-end="url(#a92y)"/>
+<path d="M240.0 300.0L240.0 47.8" class="s-w" stroke-width="2" marker-end="url(#a92w)"/>
+<text x="250.0" y="55.8" font-size="20" font-weight="bold">n</text>
+<path d="M261.9 262.1L263.0 263.0L264.1 264.0L265.2 265.0L266.3 266.0L267.3 267.1L268.3 268.1L269.3 269.2L270.3 270.4L271.2 271.5L272.2 272.7L273.1 273.9L273.9 275.1L274.8 276.4L275.6 277.6L276.4 278.9L277.1 280.2" class="s-o nf" stroke-width="2.2"/>
+<path d="M343.5 198.8L309.8 220.2" class="s-o" stroke-width="2" marker-end="url(#a92o)"/>
+<text x="325.2" y="130.0" class="m" font-size="20" text-anchor="end">p<tspan font-size="14" dy="5">i+1</tspan></text>
+<text x="404.7" y="223.5" class="m" font-size="20" text-anchor="start">p<tspan font-size="14" dy="5">i</tspan></text>
+<text x="290.4" y="262.6" class="t-o" font-size="19">Θ<tspan font-size="13" dy="5" class="m">i</tspan></text>
+<text x="317.8" y="224.2" class="m t-o" font-size="19">γ<tspan font-size="13" dy="5">i</tspan></text>
+<text x="338" y="128" class="t-y" font-size="16">the light, seen from x</text>
+<circle cx="240.0" cy="300.0" r="4" class="f-w"/>
+<text x="230.0" y="324.0" font-size="19" font-weight="bold">x</text>
+<text x="545" y="170" class="t-m" font-size="16">a constant field has no net flux</text>
+<text x="545" y="192" class="t-m" font-size="16">through the closed cone, so</text>
+<text x="545" y="235" font-size="21">∫<tspan font-size="14" dy="6" class="m">P</tspan><tspan dy="-6" class="m"> ω</tspan> d<tspan class="m">ω</tspan></text>
+<text x="545" y="272" font-size="21">= ½ Σ<tspan font-size="14" dy="6" class="m">i</tspan><tspan dy="-6" class="t-o"> Θ</tspan><tspan class="t-o m" font-size="14" dy="6">i</tspan><tspan dy="-6" class="m t-o"> γ</tspan><tspan class="t-o" font-size="14" dy="6">i</tspan></text>
+<text x="545" y="312" class="t-m" font-size="16">a fan of angle Θ has area Θ/2</text>
+</svg>
+    </div>
+    <figcaption><span class="fn">Figure 9.2</span> The cone from a point to a light is closed by one flat fan
+    per edge; because a constant field has no net flux through a closed surface, the light's integral of direction
+    equals the sum of the fans' areas \(\Theta_i/2\) along their inward normals \(\boldsymbol\gamma_i\). The arrow
+    shows the corners' order, clockwise as seen from \(\x\).</figcaption>
+  </figure>
+
+  <h2 id="horizon"><span class="sn">9.3</span>The horizon</h2>
+  <p>Formula (9.3) integrates \(\n\cdot\omega\), which is negative below the surface's horizon. A light that
+  straddles the horizon, a ceiling panel seen from a wall beside it, would have its lower part subtract light
+  instead of giving none. The exact remedy is to clip: cut the polygon of directions by the plane
+  \(\n\cdot\omega=0\) before integrating (figure 9.3). A plane through \(\x\) cuts the light's directions exactly
+  where it cuts the light itself, so the corners can be clipped as vectors from \(\x\) with the ordinary
+  polygon-clipping rule: walk the edges, keep each corner above the plane, and where an edge crosses it add the
+  crossing</p>
+  $$\mathbf p_i+t\,(\mathbf p_{i+1}-\mathbf p_i),\qquad t=\frac{\n\cdot\mathbf p_i}{\n\cdot\mathbf p_i-\n\cdot\mathbf p_{i+1}}.$$
+  <p>A quadrilateral becomes nothing, a triangle, a quadrilateral or a pentagon, with its new corners on
+  the horizon. The edge between them runs along the horizon: its fan lies in the horizon plane, so
+  \(\boldsymbol\gamma=\n\), and it contributes its whole \(\Theta/2\).</p>
+  <p>Clipping also settles the sign. Order a one-sided light's corners clockwise as seen from the side it lights.
+  From a point on that side, (9.3) of the clipped polygon is the irradiance; from behind, the same corners run the
+  other way and the sum is its negative. A light that emits from one face therefore takes the sum where it is
+  positive and zero elsewhere, and one that emits from both faces takes its absolute value.</p>
+
+  <figure class="wide" id="fig-9-3">
+    <div class="plate" id="hz-fig">
+      <svg viewBox="0 0 760 420" role="img" aria-label="Interactive. Left: a unit hemisphere above a shading point, with a rectangle light's spherical polygon on it; the part below the horizon is dashed in red, the part above is filled in yellow, and dots mark cosine-weighted random directions that hit the light. A dotted circle is the spherical cap with the same vector integral. Right: a plot of the irradiance against the light's elevation for the clipped edge sum, the unclipped sum and the cap, and below it a bar for each edge's signed share of the sum.">
+        <g id="hz-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Elevation <input type="range" id="hz-el" min="-45" max="85" step="1" value="14"><output id="hz-el-o"></output></label>
+        <label>Angular half-width <input type="range" id="hz-s" min="5" max="62" step="1" value="44"><output id="hz-s-o"></output></label>
+        <label>Width to height <input type="range" id="hz-r" min="1" max="4" step="0.1" value="2.4"><output id="hz-r-o"></output></label>
+        <span role="group" aria-label="Clipping" class="group">
+          <button type="button" id="hz-clip" aria-pressed="true">Clip at the horizon</button>
+        </span>
+      </div>
+      <p class="readout" id="hz-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 9.3</span> As a light sinks through the horizon, the clipped edge sum stays
+    exact, the unclipped sum subtracts the part below and goes negative, and the cap with the same vector is exact
+    only until the cap itself crosses the horizon. The light is a rectangle facing the point; Monte Carlo over
+    cosine-weighted directions checks the clipped sum. The bars show each edge's signed share of the sum: an edge
+    whose fan leans toward the normal adds, one whose fan leans away subtracts, and the edge along the horizon adds
+    its full \(\Theta/2\).</figcaption>
+  </figure>
+
+  <h3>The cap with the same vector</h3>
+  <p>Clipping costs branches, which a GPU dislikes, and makes the number of edges vary from three to five.
+  <a class="cite" href="#r-hill16">Hill and Heitz (2016)</a>, re-deriving an approximation Karis had shared with
+  them, avoid it: replace the polygon by a spherical cap with the same vector integral (9.2). A cap of angular
+  radius \(\sigma\) around the direction \(\mathbf d\) has \(\int_{\text{cap}}\omega\,\dd\omega=\pi\sin^2\!\sigma\,\mathbf
+  d\), so with \(\bar{\mathbf F}=\int_P\omega\,\dd\omega\) the matching cap has</p>
+  $$\sin^2\!\sigma=\frac{\lVert\bar{\mathbf F}\rVert}{\pi},\qquad \mathbf d=\frac{\bar{\mathbf F}}{\lVert\bar{\mathbf F}\rVert},$$
+  <p>and the horizon-clipped irradiance of a cap has a closed form (<a class="cite" href="#r-snyder96">Snyder
+  1996</a>; <a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>, from the form-factor catalogues of
+  heat transfer). With \(\beta\) the angle between \(\mathbf d\) and \(\n\),</p>
+  $$\frac{E_{\text{cap}}}{\qy{L_e}}=\begin{cases}
+    \pi\sin^2\!\sigma\,\cos\beta, &amp; \beta\le\frac\pi2-\sigma,\\[0.3em]
+    G(\sigma,\beta), &amp; \lvert\beta-\frac\pi2\rvert\lt\sigma,\\[0.3em]
+    0, &amp; \beta\ge\frac\pi2+\sigma,
+  \end{cases} \tag{9.4}$$
+  <p>where, with \(y=-\cot\sigma\cot\beta\),</p>
+  $$G(\sigma,\beta)=\sin^2\!\sigma\,\big(\cos\beta\arccos y-\cot\sigma\,\sin\beta\sqrt{1-y^2}\big)
+      +\arctan\frac{\sin\beta\sqrt{1-y^2}}{\cot\sigma}.$$
+  <p>The first line is Nusselt's picture of a cap wholly above the horizon; \(G\) takes over while the horizon
+  cuts the cap. At \(\beta=\pi/2\), half the cap above, it is \(\sigma-\sin\sigma\cos\sigma\). In practice the function is read from a small table in \(\sigma\) and \(\beta\). The approximation is
+  exact while the light and its equivalent cap both lie wholly above the horizon, which holds for a small or a high
+  light but can fail for a large one just above it. A wall six units wide and three high, at unit distance, its foot
+  just above a floor point's horizon, is wholly above that horizon; its cap, 48° in radius about an axis 35° up, dips
+  13° below, and the cap's answer is 1.8 per cent bright. Otherwise the cap is close. Because the matching needs only (9.2), it
+  works in any frame, and section 9.4 uses it in the cosine's frame, where the same table serves a glossy lobe.</p>
+
+  <h2 id="ltc"><span class="sn">9.4</span>Glossy surfaces: linearly transformed cosines</h2>
+  <p>For a glossy BRDF, (9.1) has no closed form, and evaluating it by Monte Carlo at every pixel costs many
+  samples. <a class="cite" href="#r-heitz16">Heitz, Dupuy, Hill and Neubelt (2016)</a> found a family of
+  distributions on the sphere that can take the shape of a GGX lobe and can still be integrated over polygons in
+  closed form. Chapters <a href="05-rough-diffuse.html#sampling">5</a> and <a href="06-layers.html#fuzz">6</a> met
+  them as a sampler for EON and as the shape of fuzz; this is what they were invented for.</p>
+  <p>Start from the clamped cosine \(\qo{D_o}(\omega_o)=\max(0,\cos\theta_o)/\pi\), which integrates to 1 over the
+  sphere and has a closed-form integral over any polygon: (9.3) with \(L_e\) replaced by \(1/\pi\), clipped at its
+  horizon. Take a \(3\times3\) matrix \(\mathbf M\) and map each direction \(\omega_o\) to
+  \(\omega=\mathbf M\omega_o/\lVert\mathbf M\omega_o\rVert\). The distribution of the mapped directions is a
+  <em>linearly transformed cosine</em> (LTC). For an isotropic BRDF, in a frame whose \(x\) axis points along the
+  view's projection on the surface, the lobe is symmetric about the plane of incidence, and</p>
+  $$\mathbf M=\begin{pmatrix} a &amp; 0 &amp; b\\ 0 &amp; c &amp; 0\\ d &amp; 0 &amp; 1\end{pmatrix}. \tag{9.5}$$
+  <p>Here \(a\) and \(c\) narrow or widen the cosine, in the plane of incidence and across it. The third column,
+  \((b,0,1)\), is the image of the cosine's axis, and it remains the distribution's <em>median</em>: every plane
+  through it halves the weight, so \(b\) tilts the lobe. The entry \(d\), in the last row, skews it, squashing one
+  side and stretching the other while the median stays put (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>,
+  figure 2). Scaling \(\mathbf M\) changes no direction, so the five entries carry four numbers. The density of the
+  mapped directions is</p>
+  $$\qp{D}(\omega)=\qo{D_o}\!\left(\frac{\mathbf M^{-1}\omega}{\lVert\mathbf M^{-1}\omega\rVert}\right)\frac{\lvert\det\mathbf M^{-1}\rvert}{\lVert\mathbf M^{-1}\omega\rVert^{3}}, \tag{9.6}$$
+  <p>whose determinant chapters <a href="05-rough-diffuse.html">5</a> and <a href="06-layers.html">6</a> write \(\lvert\mathbf M^{-1}\rvert\). The second factor is the Jacobian of
+  the map back from \(\omega\) to \(\omega_o\), the factor by which it changes solid angle, and volumes give it in two
+  lines. A thin cone of directions \(\dd\omega\) around \(\omega\), cut off at unit length, is a solid of volume
+  \(\dd\omega/3\). The linear map \(\mathbf A=\mathbf M^{-1}\) multiplies every volume by \(\lvert\det\mathbf A\rvert\),
+  and it carries the cone to a thin cone around \(\mathbf A\omega\) of length \(\lVert\mathbf A\omega\rVert\) and solid
+  angle \(\dd\omega_o\), whose volume is \(\lVert\mathbf A\omega\rVert^3\dd\omega_o/3\): a thin cone's volume is a
+  third of its length cubed times its solid angle, however its far face is tilted. So
+  \(\lVert\mathbf A\omega\rVert^3\dd\omega_o=\lvert\det\mathbf A\rvert\,\dd\omega\), which is (9.6). In two
+  dimensions a thin sector has the area \(\dd\theta/2\) and the same argument gives the exponent 2 of figure 9.4.</p>
+  <p>Because \(D\) is the cosine carried through a change of variables, its integral over any region equals the
+  cosine's integral over the region carried back:</p>
+  $$\int_P \qp{D}(\omega)\,\dd\omega=\int_{\mathbf M^{-1}P} \qo{D_o}(\omega_o)\,\dd\omega_o. \tag{9.7}$$
+  <p>The left side is the chance that a direction drawn from \(D\) hits \(P\), and a linear map applied to both the
+  directions and the polygon changes no hit. It also sends planes through the origin to planes through the origin,
+  so it sends great circles to great circles and a spherical polygon to a spherical polygon: \(\mathbf M^{-1}P\) is
+  found by multiplying the light's corners by \(\mathbf M^{-1}\) and normalising them, and its integral is (9.3)
+  with \(1/\pi\) for \(L_e\), clipped.</p>
+  <p>Which horizon is clipped matters. \(D_o\) vanishes below its own horizon, \(z_o=0\), so (9.7) clips
+  \(\mathbf M^{-1}P\) there, after the transform. That plane is the image under \(\mathbf M^{-1}\) of the boundary of
+  the LTC's support, the plane spanned by the first two columns of \(\mathbf M\), and it is the surface's horizon
+  only when \(d=0\). With \(d\ne0\) a fitted lobe can put a little weight below the surface, where the BRDF it stands
+  for has none, and the clip in the cosine's frame does not remove it. Figure 9.4 shows both horizons.</p>
+
+  <figure class="wide" id="fig-9-4">
+    <div class="plate" id="ltc-fig">
+      <svg viewBox="0 0 760 380" role="img" aria-label="Interactive. Left: a clamped cosine lobe over the circle of directions, with an arc marked as the light carried back by the inverse matrix; the part of the arc below the cosine's horizon is dashed in red. Right: the lobe transformed by a matrix with a width, a tilt and a skew, with the light's arc; a dashed line marks where the lobe's support ends, and the part of the lobe below the surface's horizon is shaded red. Readouts compare the two integrals.">
+        <defs>
+          <marker id="a94w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <path d="M30 214H350M410 214H730" class="surf" stroke-width="1.5"/>
+        <circle cx="190" cy="214" r="128" class="grid" stroke-width="1.1" stroke-dasharray="3 5"/>
+        <circle cx="570" cy="214" r="128" class="grid" stroke-width="1.1" stroke-dasharray="3 5"/>
+        <text x="30" y="26" class="t-o" font-size="16">the clamped cosine</text>
+        <text x="30" y="232" class="t-m" font-size="13">the cosine's horizon</text>
+        <text x="730" y="26" class="t-p" font-size="16" text-anchor="end">transformed by M</text>
+        <text x="730" y="232" class="t-m" font-size="13" text-anchor="end">the surface's horizon</text>
+        <path d="M345 46H415" class="s-w" stroke-width="1.6" marker-end="url(#a94w)"/>
+        <text x="380" y="38" class="m" font-size="18" text-anchor="middle" font-weight="bold">M</text>
+        <path d="M415 74H345" class="ax" stroke-width="1.4" marker-end="url(#a94w)"/>
+        <text x="380" y="98" class="t-m" font-size="16" text-anchor="middle"><tspan class="m" font-weight="bold">M</tspan><tspan font-size="12" dy="-7">−1</tspan></text>
+        <g id="ltc-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Width <span class="m">a</span> <input type="range" id="ltc-a" min="0.08" max="1.2" step="0.01" value="0.7"><output id="ltc-a-o"></output></label>
+        <label>Tilt <span class="m">b</span> <input type="range" id="ltc-b" min="-1" max="1" step="0.01" value="0.8"><output id="ltc-b-o"></output></label>
+        <label>Skew <span class="m">d</span> <input type="range" id="ltc-d" min="-1" max="1" step="0.01" value="-0.45"><output id="ltc-d-o"></output></label>
+        <label>Light direction <input type="range" id="ltc-c" min="-110" max="110" step="1" value="-50"><output id="ltc-c-o"></output></label>
+        <label>Light width <input type="range" id="ltc-w" min="4" max="90" step="1" value="44"><output id="ltc-w-o"></output></label>
+      </div>
+      <p class="readout" id="ltc-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 9.4</span> A width, a tilt and a skew turn the cosine into a narrow,
+    leaning, lopsided lobe, and the lobe's integral over a light equals the plain cosine's over the light carried
+    back by the inverse map and clipped at the cosine's horizon, which has a closed form. The skew tilts the boundary
+    of the lobe's support away from the surface's horizon: part of the lobe then lies below the surface (red), and
+    where the light crosses the support's boundary its carried-back arc crosses the cosine's horizon and is clipped.
+    Shown on a circle, the two-dimensional analogue, with \(\mathbf M=\left(\begin{smallmatrix}a&amp;b\\d&amp;1\end{smallmatrix}\right)\),
+    the Jacobian \(\lvert\det\mathbf M^{-1}\rvert/\lVert\mathbf M^{-1}\omega\rVert^2\) and the cosine's integral
+    \((\sin\theta_2'-\sin\theta_1')/2\).</figcaption>
+  </figure>
+
+  <h3>Fitting the lobe</h3>
+  <p>An LTC is useful because one matrix fits a GGX lobe well. For each view angle and roughness the authors find
+  the \(\mathbf M\) whose distribution best matches the normalised lobe,</p>
+  $$\qp{D}(\omega)\approx\frac{\qp{f}(\omega,\wo)\,\qo{\cos\theta}}{\qp{n_D}(\wo)},\qquad
+    \qp{n_D}(\wo)=\int_{H^2}\qp{f}(\omega,\wo)\,\qo{\cos\theta}\,\dd\omega, \tag{9.8}$$
+  <p>where \(n_D\) is <a href="04-fresnel-and-energy.html">chapter 4</a>'s directional albedo with the Fresnel factor set to 1
+  (<a href="04-fresnel-and-energy.html#lost">equation 4.11</a>). They minimise the cube of the pointwise difference,
+  an \(L^3\) error, which they found gives the best shading, over a table of 64 view angles by 64 roughnesses; each
+  entry starts from its already fitted neighbour, and the first, at the highest roughness, from the identity, a
+  diffuse lobe (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>; the procedure as
+  <a class="cite" href="#r-kt22">KT et al. 2022</a> describe it). The table holds \(\mathbf M^{-1}\), since shading
+  needs only the inverse, and \(n_D\) beside it. <a class="cite" href="#r-hill16">Hill and Heitz (2016)</a> found that
+  dividing out the scale, to store four numbers, made the entries vary too fast to interpolate, and stored the five.
+  Interpolating matrices at all is safe because the zeros of (9.5) pin the matrix down. In general a rotation about
+  \(z\), or a flip of \(x\) or \(y\), can be appended to \(\mathbf M\) without changing the distribution, so when all
+  nine entries are free, as anisotropic GGX needs, the matrices must be aligned before they can be interpolated
+  (<a class="cite" href="#r-kt22">KT et al. 2022</a>).</p>
+  <p>Shading a glossy surface by a polygonal light is then a table read, a \(3\times3\) multiply of each corner, a
+  clip and the edge sum:</p>
+  $$\qb{L_o}(\wo)\approx\qy{L_e}\;\qp{n_D}(\wo)\int_{\mathbf M^{-1}P}\qo{D_o}(\omega_o)\,\dd\omega_o. \tag{9.9}$$
+  <p>The cap of section 9.3 can stand in for the clip here too. Matched to the vector integral of
+  \(\mathbf M^{-1}P\), in the cosine's frame, one table of (9.4) then serves the diffuse lobe, where
+  \(\mathbf M\) is the identity, and every glossy one; this is how <a class="cite" href="#r-hill16">Hill and Heitz
+  (2016)</a> took the clip's branches out of LTC shading.</p>
+  <p>Fresnel's factor varies across the lobe and is kept out of the fit. With Schlick's form,
+  \(F_0+(1-F_0)(1-\wo\cdot\qr{\mathbf h})^5\), the Fresnel-weighted norm that replaces \(n_D\) in (9.9) is linear in
+  \(F_0\) (<a class="cite" href="#r-hill16f">Hill 2016</a>):</p>
+  $$\int_{H^2}\qp{F}\,\qp{f}\,\qo{\cos\theta}\,\dd\omega=\qp{F_0}\,\qp{n_D}+(1-\qp{F_0})\,\qp{f_D}, \tag{9.10}$$
+  <p>where \(f_D\) is the norm weighted by Schlick's term,</p>
+  $$\qp{f_D}(\wo)=\int_{H^2}(1-\wo\cdot\qr{\mathbf h})^5\,\qp{f}(\omega,\wo)\,\qo{\cos\theta}\,\dd\omega.$$
+  <p>This is <a href="04-fresnel-and-energy.html">chapter 4</a>'s <a href="04-fresnel-and-energy.html#kulla-conty">(4.17)</a> without its F82 term; an F82
+  metal adds that term's third table. Turquin's
+  energy compensation (<a href="04-fresnel-and-energy.html#turquin">equation 4.18</a>) depends on the view alone,
+  so it multiplies (9.9) unchanged.</p>
+  <p>For one lobe of the book the LTC is not a fit but the model. <a href="06-layers.html">Chapter 6</a>'s fuzz is an LTC
+  (<a class="cite" href="#r-zeltner22">Zeltner, Burley and Chiang 2022</a>) whose inverse matrix has the third row
+  \((0,0,1)\), so its support is the upper hemisphere and (9.9) integrates it exactly, up to the light's uniformity and the
+  missing shadows. For EON, in <a href="05-rough-diffuse.html">chapter 5</a>, the LTC is only a sampling density, and its errors cost noise, not
+  bias.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> An LTC is not GGX: the fit is less accurate at high
+    roughness and at grazing incidence (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>). For anisotropic
+    GGX, at grazing views and strong anisotropy, the lobe takes lune shapes that no linear transform of a cosine can
+    make, whatever the fit (<a class="cite" href="#r-kt22">KT et al. 2022</a>). The light is assumed uniform: a
+    textured panel needs the prefiltered images the original paper describes, which approximate the lobe's footprint
+    on the texture by a Gaussian. And (9.9) has no shadows: an occluder between the surface and the light does not
+    dim it, so shadows must come from elsewhere (section 9.6).</p>
+  </div>
+
+  <h3>Single precision</h3>
+  <p>The edge sum hides a numerical trap. Since \(\lVert\mathbf p_i\times\mathbf p_{i+1}\rVert=\sin\Theta_i\), each
+  term of (9.2) is \((\Theta_i/\sin\Theta_i)\,(\mathbf p_i\times\mathbf p_{i+1})\), and \(\Theta/\sin\Theta\) is a
+  smooth function of \(\cos\Theta=\mathbf p_i\cdot\mathbf p_{i+1}\). Computed with the arccosine that shading
+  languages commonly implement, \(\sqrt{1-x}\) times a cubic in \(x\)
+  (<a class="cite" href="#r-abramowitz64">Abramowitz and Stegun 1964</a>, 4.4.45, which bound its error by
+  \(5\times10^{-5}\) radians; at \(x=0\) it is \(6.8\times10^{-5}\)), it is not accurate enough. In the tail of a
+  smooth surface's highlight, the polygon carried into the cosine's frame lies far from the axis and its edge terms
+  cancel to a small result, so the arccosine's error, which ripples with \(\cos\Theta\), ripples across the image.
+  <a class="cite" href="#r-hill16">Hill and Heitz (2016)</a>, who had met the same arccosine in HLSL, CUDA, OpenGL
+  and on consoles, saw it as ringing on smooth surfaces under bright lights. They replaced \(\Theta/\sin\Theta\) by a rational fit in \(\cos\Theta\) over \([0,1]\), the other half
+  following from</p>
+  $$\frac{\Theta}{\sin\Theta}=\frac{\pi}{\sin\Theta}-\frac{\Theta'}{\sin\Theta'},\qquad \Theta'=\pi-\Theta,$$
+  <p>at the cost of a division, and saving the sine. Its own limit is that of any function of \(\cos\Theta\) alone:
+  near \(\Theta=\pi\), two corners almost opposite as seen from \(\x\), \(\sin\Theta\) is lost in the rounding of
+  \(\cos\Theta\). That happens within a hair of the line through one of the light's edges, as on a wall right below
+  a ceiling panel that touches it, where the edge's term is large. There
+  \(\Theta=\operatorname{atan2}(\lVert\mathbf p_i\times\mathbf p_{i+1}\rVert,\ \mathbf p_i\cdot\mathbf p_{i+1})\) stays
+  accurate, at the price of an arctangent that is itself accurate (figure 9.5).</p>
+
+  <figure class="wide" id="fig-9-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 320" role="img" aria-label="Two plots of relative error on a logarithmic scale for the edge sum computed in single precision, with three ways of computing theta over sine theta: a polynomial arccosine, a rational fit, and an arctangent. Left: along a floor under a square light seen through a narrow lobe; the arccosine's error grows to several per cent in the lobe's tail, while the fit's stays below half a per cent, within a few times the arctangent's. Right: on a wall approaching the edge line of a ceiling panel that touches it; both the arccosine and the fit fail as the distance shrinks, while the arctangent stays accurate.">
+        <g id="fp-dyn"></g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 9.5</span> The edge sum in single precision, computed here in emulated
+    32-bit arithmetic against a 64-bit reference, for three ways of evaluating \(\Theta/\sin\Theta\): the
+    polynomial arccosine (orange), a rational fit of the form Hill and Heitz use (white) and the arctangent (grey).
+    Left: across a floor under a square light, through an LTC narrowed by a scale of 0.03, from below the light out
+    into the lobe's tail, where the edge terms cancel. Right: on a wall below a ceiling panel one unit wide that
+    touches it, approaching the panel's edge line. Each curve is the largest error over a small interval of
+    positions. Deep in the tail even the arctangent loses about a thousandth: there the cancellation itself costs
+    that much in single precision, whatever evaluates \(\Theta/\sin\Theta\).</figcaption>
+  </figure>
+
+  <h2 id="sphere"><span class="sn">9.5</span>Spheres: the representative point</h2>
+  <p>A sphere light's diffuse needs nothing new. Seen from \(\x\), a sphere of radius \(R\) whose centre is at
+  distance \(d\) is a cap of angular radius \(\sigma\), \(\sin\sigma=R/d\), so its irradiance is (9.4) exactly, the
+  horizon included. While the sphere is wholly above the horizon, \(\cos\beta\ge R/d\), (9.4) reduces to the point
+  light's law, \(\pi L_e(R/d)^2\cos\beta\) (<a href="01-light.html#hemisphere">equation 1.8</a>).</p>
+  <p>The highlight is the problem. <a class="cite" href="#r-karis13">Karis (2013)</a> shades it with a single
+  <em id="def-representative-point">representative point</em>. For a Phong lobe the point of largest contribution is the point of the sphere with
+  the smallest angle to the reflection direction \(\qg{\mathbf r}\): when the reflection ray misses the sphere, the
+  point \(\mathbf q\) where the cone of directions toward the sphere meets the plane of \(\mathbf L\) and
+  \(\mathbf r\), on the side of \(\mathbf r\). Karis approximates it by the point
+  nearest the reflection ray. With \(\mathbf L\) the vector from \(\x\) to the centre (figure 9.6),</p>
+  $$\qo{\mathbf c}=(\mathbf L\cdot\qg{\mathbf r})\,\qg{\mathbf r}-\mathbf L,\qquad
+    \mathbf p=\mathbf L+\qo{\mathbf c}\,\min\!\Big(1,\frac{R}{\lVert\qo{\mathbf c}\rVert}\Big),\qquad
+    \qy{\omega_i}=\frac{\mathbf p}{\lVert\mathbf p\rVert}. \tag{9.11}$$
+  <p>\(\mathbf c\) runs from the centre to the nearest point of the ray; stepping along it by the radius reaches the
+  sphere's surface, unless the ray passes through the sphere, when the step stops on the ray itself.</p>
+
+  <figure class="wide" id="fig-9-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 320" role="img" aria-label="A shading point x on a surface, the view direction toward the upper left, and its mirror reflection ray toward the upper right passing beside a glowing sphere light. A vector c runs from the sphere's centre toward the nearest point of the ray; where it leaves the sphere is the representative point p, and the light direction omega i points from x to p. Close beside p, on the sphere's outline as seen from x, is the point q with the smallest angle to the ray.">
+        <defs>
+          <marker id="a96w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a96g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="a96y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="a96o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-o"/></marker>
+          <radialGradient id="g96"><stop offset=".5" stop-color="#f2cd5c" stop-opacity=".35"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <circle cx="520" cy="110" r="72" fill="url(#g96)"/>
+        <circle cx="520" cy="110" r="40" class="f-y" fill-opacity=".92"/>
+        <path d="M40 280H720" class="surf" stroke-width="1.6"/>
+        <path d="M220 280L446.6 10" class="s-g" stroke-width="1.5" stroke-dasharray="7 5"/>
+        <text x="454" y="30" class="m t-g" font-size="19" font-weight="bold">r</text>
+        <path d="M220 280L520 110" class="ax" stroke-width="1.3" stroke-dasharray="5 5"/>
+        <text x="380" y="214" class="m" font-size="19" font-weight="bold">L</text>
+        <path d="M220 280L496.4 77.7" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".7"/>
+        <path d="M520 110L430.1 34.4" class="s-o" stroke-width="1.6" marker-end="url(#a96o)"/>
+        <text x="482" y="52" class="m t-o" font-size="19" font-weight="bold">c</text>
+        <path d="M220 280L485.6 87.5" class="s-y" stroke-width="2.4" marker-end="url(#a96y)"/>
+        <text x="338" y="180" class="m t-y" font-size="19">ω<tspan font-size="13" dy="5">i</tspan></text>
+        <circle cx="489.4" cy="84.3" r="5" class="f-w" stroke="#1c2230" stroke-width="1.5"/>
+        <text x="470" y="104" class="m" font-size="19" font-weight="bold" style="fill:#1c2230">p</text>
+        <circle cx="496.4" cy="77.7" r="4.5" class="s-w nf" stroke-width="1.6"/>
+        <text x="505" y="70" class="m" font-size="19" font-weight="bold">q</text>
+        <path d="M220 280L126.8 168.9" class="s-g" stroke-width="2.2" marker-end="url(#a96g)"/>
+        <text x="112" y="164" class="m t-g" font-size="19" text-anchor="end">ω<tspan font-size="13" dy="5">o</tspan></text>
+        <path d="M220 280V172" class="s-w" stroke-width="1.8" marker-end="url(#a96w)"/>
+        <text x="212" y="182" font-size="19" font-weight="bold" text-anchor="end">n</text>
+        <circle cx="220" cy="280" r="4.5" class="f-w"/>
+        <text x="220" y="306" font-size="19" font-weight="bold" text-anchor="middle">x</text>
+        <text x="575" y="186" class="t-y" font-size="15">sphere light, radius <tspan class="m">R</tspan></text>
+        <text x="575" y="210" class="t-m" font-size="14">p: nearest to the ray (9.11)</text>
+        <text x="575" y="230" class="t-m" font-size="14">q: smallest angle to the ray</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 9.6</span> The representative point \(\mathbf p\) is where the step from the
+    sphere's centre toward the reflection ray leaves the sphere; the point of smallest angle to the ray, \(\mathbf
+    q\), lies on the sphere's outline as seen from \(\x\), close beside it. Shading toward \(\mathbf p\) draws a
+    highlight the size of the sphere.</figcaption>
+  </figure>
+
+  <p>Evaluating the BRDF toward \(\omega_i\) makes a mirror show a disc of the right size. It also adds energy.
+  Karis explains why with a normalised Phong lobe about \(\mathbf r\), of exponent \(p\). Moving the light to the
+  representative point flattens the lobe's peak over the sphere's disc and pushes its tail outward:</p>
+  $$I_{\text{point}}=k\cos^p\phi,\qquad
+    I_{\text{sphere}}=\begin{cases}k, &amp; \phi\lt\phi_s,\\ k\cos^p(\phi-\phi_s), &amp; \phi\ge\phi_s,\end{cases} \tag{9.12}$$
+  <p>where \(\phi\) is the angle from \(\mathbf r\), \(\phi_s\) the sphere's angular radius and \(k\) the constant
+  that makes \(I_{\text{point}}\) integrate to 1. \(I_{\text{sphere}}\) does not: for \(p=1000\) under a sphere of
+  angular radius 5° it integrates to about 8.3, and the sharper the lobe the larger the excess. Karis compensates with the
+  normalisation of a GGX lobe widened by the light's angle. GGX's peak scales as \(1/\pi\alpha^2\), so with</p>
+  $$\alpha'=\operatorname{clamp}\!\Big(\alpha+\frac{R}{2d},\,0,\,1\Big),\qquad
+    \text{the lobe is multiplied by }\Big(\frac{\alpha}{\alpha'}\Big)^{2}, \tag{9.13}$$
+  <p>the ratio of the widened lobe's normalisation to the original's, while the lobe itself keeps \(\alpha\). The
+  widening approximates converting \(\alpha\) to a cone angle, adding the light's angle and converting back; its
+  constant, 2, replaced the 3 of the notes' first version, to fit the ground truth better. Figure 9.7
+  compares the result with the integral it stands for.</p>
+
+  <figure class="wide" id="fig-9-7">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Interactive. A plot of the specular radiance of a GGX floor under a sphere light, against the angle between the mirror direction and the direction to the sphere's centre. A filled blue curve is the reference, integrated over the sphere; a pink curve is the representative point with Karis's normalisation; a dashed red curve is the representative point alone, which is much brighter for smooth floors. Sliders set the roughness, the sphere's radius and the view angle.">
+        <g id="sp-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Roughness <input type="range" id="sp-a" min="0" max="100" step="1" value="45"><output id="sp-a-o"></output></label>
+        <label>Sphere radius over height <input type="range" id="sp-r" min="0.02" max="0.5" step="0.01" value="0.15"><output id="sp-r-o"></output></label>
+        <label>View angle <input type="range" id="sp-v" min="0" max="80" step="1" value="35"><output id="sp-v-o"></output></label>
+      </div>
+      <p class="readout" id="sp-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 9.7</span> Moving the light to the representative point draws a highlight
+    the size of the sphere and adds light; the factor \((\alpha/\alpha')^2\) removes most of the excess, but not
+    evenly. What remains, too little or too much, is mostly within a few tens of per cent, and largest, several
+    times the reference, for a large sphere over a smooth floor seen at a grazing angle. The floor is GGX with
+    \(F=1\), the sphere one unit above it, and the curves run along the floor in the plane of incidence; the
+    reference combines light and GGX samples by MIS over the sphere's cap.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> The nearest point to the ray is not quite the point of
+    smallest angle, and the normalisation approximates the convolution of lobe and light: energy is roughly, not
+    exactly, conserved. <a class="cite" href="#r-lagarde14">Lagarde and de Rousiers (2014)</a> found the point lacking
+    a good energy term, found none at all for discs and rectangles, and saw it behave badly at grazing angles; the LTC paper notes that such
+    heuristics can be far off in some configurations. The diffuse, by (9.4), is exact.</p>
+  </div>
+
+  <p>The point can be placed better. <a class="cite" href="#r-carpentier17">De Carpentier and Ishiyama (2017)</a>
+  start from the point of the sphere's outline nearest the reflection direction and rotate around the outline toward
+  the point that maximises \(\n\cdot\qr{\mathbf h}\), where GGX peaks, solving for the tangent of half the rotation
+  angle with one Newton step on \((\n\cdot\qr{\mathbf h})^2\) written as a rational function. It removes the odd
+  highlight shapes the nearest point gives at grazing angles. They also shrink the radius as the roughness grows,
+  because a flat plateau is wrong for a rough lobe, and note that this light bending does not conserve energy.</p>
+  <p>LTCs reach spheres too. <a class="cite" href="#r-heitz17b">Heitz and Hill (2017)</a> replace
+  a sphere by the disc that covers the same solid angle and carry the disc by \(\mathbf M^{-1}\) into the cosine's
+  frame, where an ellipse stays an ellipse. There they replace the spherical ellipse by a cap with the same average
+  direction and the same solid angle (in practice, the same projected solid angle about that direction), whose
+  clipped integral is (9.4); the cosine is smooth enough that the bias is almost negligible. Each light and pixel
+  then needs a \(2\times2\) and a \(3\times3\) eigendecomposition, which they had to make robust in a shader. The
+  same talk extends LTCs to line lights.</p>
+
+  <h2 id="choice"><span class="sn">9.6</span>The state of the art, and OHAO's choice</h2>
+  <p>Every method for an area light answers the same five questions. Is the unshadowed integral exact, fitted or a
+  heuristic? Is there noise? Where do the shadows come from? Where is it exact? Does it converge to what a path
+  tracer computes? Table 9.1 places the four families.</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 9.1 The families of methods for area lights, judged on the unshadowed integral, noise, shadows
+      and agreement with the reference; the last column says where OHAO uses each.</caption>
+      <thead>
+        <tr><th>Family</th><th>The unshadowed light</th><th>Noise</th><th>Shadows</th><th>Agrees with the path tracer</th><th>In OHAO</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Representative point (Karis 2013; de Carpentier and Ishiyama 2017)</td><td>a heuristic: one direction and an energy factor</td><td>none</td><td>from elsewhere</td><td>no; biased, with nothing to converge to</td><td>the highlights of spheres, points and spots</td></tr>
+        <tr><td>Closed forms (Lambert; LTCs, Heitz et al. 2016, Heitz and Hill 2017, KT et al. 2022)</td><td>exact for a diffuse polygon; a fit for GGX, exact where the LTC is the model</td><td>none</td><td>from elsewhere</td><td>where the closed form is exact</td><td>rectangles, diffuse and specular</td></tr>
+        <tr><td>Ratio estimator (Heitz, Hill and McGuire 2018)</td><td>a closed form, times a ratio of two estimates</td><td>only in shadows, denoised there</td><td>rays</td><td>as far as the closed form does</td><td>chapter 10's lamps, equation (10.2)</td></tr>
+        <tr><td>Sampling and denoising (Ureña et al. 2013; Peters 2021; ReSTIR, chapter 10)</td><td>Monte Carlo, unbiased</td><td>everywhere, then denoised</td><td>rays</td><td>yes, in expectation, before the denoiser</td><td>the path tracer; ReSTIR in chapter 10</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>What the field does.</em> Games long used representative points
+  (<a class="cite" href="#r-karis13">Karis 2013</a>; <a class="cite" href="#r-drobot14">Drobot 2014</a>), and they remain
+  the cheapest answer for spheres and tubes, refined by <a class="cite" href="#r-carpentier17">de Carpentier and
+  Ishiyama (2017)</a>. Frostbite's course notes (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers
+  2014</a>) integrate the diffuse of spheres exactly and of discs nearly so, horizon included, approximate a rectangle's by its solid angle
+  times the clamped cosine averaged over five points of it, use Karis's point for the specular, and check every approximation
+  against an importance-sampled reference inside the engine. Linearly transformed cosines
+  (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>) became the established real-time method for polygonal
+  lights, used in Unity and Unreal (<a class="cite" href="#r-kt22">KT et al. 2022</a> report), and were extended to
+  lines, discs and spheres (<a class="cite" href="#r-heitz17b">Heitz and Hill 2017</a>) and to anisotropic GGX
+  (<a class="cite" href="#r-kt22">KT et al. 2022</a>); linearly transformed distributions now reach single scattering
+  in participating media lit by area lights (<a class="cite" href="#r-kt25">KT, Shah and Narayanan 2025</a>). The other
+  analytic routes approximate by simple peak functions the edge integrals that give a Phong lobe's integral over a
+  polygon, and stretch them to microfacet lobes (<a class="cite" href="#r-lecocq17">Lecocq et al. 2017</a>), or give
+  a polygon's spherical-harmonic coefficients in closed form, so that precomputed radiance transfer, with its soft
+  shadows and glossy reflection, takes polygonal lights (<a class="cite" href="#r-wang18">Wang and Ramamoorthi
+  2018</a>).</p>
+  <p>The ratio estimator of <a class="cite" href="#r-heitz18">Heitz, Hill and McGuire (2018)</a> gives the closed form
+  its shadows. With the unshadowed value \(U\) in closed form and the same samples \(\omega_k\) in numerator and
+  denominator,</p>
+  $$\qb{L_o}\approx U\;\frac{\operatorname{denoise}\Big[\sum_k \qp{f}\,\qy{L_e}\,V(\omega_k)\,\qo{\cos\theta_k}\big/\qv{p}(\omega_k)\Big]}
+    {\operatorname{denoise}\Big[\sum_k \qp{f}\,\qy{L_e}\,\qo{\cos\theta_k}\big/\qv{p}(\omega_k)\Big]}, \tag{9.14}$$
+  <p>the samples drawn from the light and the BSDF and combined by MIS, the two sums denoised separately and only
+  then divided, with one to four shadow rays per light and pixel. It is biased but consistent; it is noise-free
+  wherever nothing shadows the light and confines the noise, denoised separately, to the shadows. <a href="10-many-lights.html">Chapter 10</a>'s
+  <a href="10-many-lights.html#problem">(10.2)</a> is its split. Where a frame traces rays anyway, area lights are increasingly sampled and denoised instead:
+  by solid angle (<a class="cite" href="#r-urena13">Ureña, Fajardo and King 2013</a>), in proportion to the cosine
+  or to an LTC inside the polygon (<a class="cite" href="#r-peters21">Peters 2021</a>), and through resampling, as in NVIDIA's
+  RTXDI and Unreal Engine 5's MegaLights (<a class="cite" href="#r-narkowicz25">Narkowicz and Costa 2025</a>;
+  <a href="10-many-lights.html">chapter 10</a>).</p>
+  <p><em>What OHAO takes.</em> Closed forms for rectangles. The diffuse comes from the vector irradiance of (9.2):
+  the rough diffuse of <a href="05-rough-diffuse.html">chapter 5</a> is evaluated toward its direction and scaled by
+  the irradiance, exact for a Lambertian lobe and an approximation for a rough one. It is Frostbite's construction
+  for Disney's diffuse, which Frostbite evaluates toward the light's centre. The specular is an LTC per lobe, the base layer's and, on a
+  coated material, the coat's, each at its own roughness and weighted by that lobe's directional albedo, as in (9.9),
+  with the polygon clipped exactly at the horizon. Point and spot lights are spheres for their highlights:
+  a representative point, with the lobe widened by the sphere's angular size. These closed forms serve where the
+  ray-traced direct light of <a href="10-many-lights.html">chapter 10</a> does not reach; everywhere else the lamps
+  are shadowed by rays, as that chapter describes. The path tracer samples the same rectangles and spheres
+  directly.</p>
+  <p><em>What it leaves out.</em> Textured lights: a rectangle is one-sided and of uniform radiance in every path,
+  the path tracer's included, so a textured fallback would disagree with the frame it stands in for. Line and disc
+  lights, which LTCs also handle (<a class="cite" href="#r-heitz17b">Heitz and Hill 2017</a>). The clip-free cap of
+  section 9.3: its error sits where a light straddles a surface's horizon, which is where the specular is clipped
+  exactly instead. The ratio estimator in the closed-form path, which traces no rays: there it has no
+  visibility to estimate, and where the frame does trace rays, <a href="10-many-lights.html">chapter 10</a>'s split <a href="10-many-lights.html#problem">(10.2)</a> is already the
+  estimator's. And the LTC for spheres: their highlights keep the representative point, the one place where the
+  fallback's specular is a heuristic rather than a fit.</p>
+  <p><em>Why.</em> Analytic area lighting is a fallback in this renderer, not its main path, so it should be as
+  right as a closed form allows and no more elaborate. A rectangle means the same thing in every path, one-sided and
+  of uniform radiance, and the path tracer samples the same rectangles and spheres, so it referees the fallback and
+  the ray-traced frame alike, and it can measure the errors the fallback's methods are known to make: the fit's at
+  high roughness and grazing views, and the representative point's energy (figure 9.7). The specular is the best
+  known closed-form fit, clipped exactly rather than approximated at the horizon. The diffuse skips the clip, and
+  the clip's branches with it: it is exact while the rectangle is above the horizon and approximate when it
+  straddles it, where the specular is clipped.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-abramowitz64">Milton Abramowitz and Irene A. Stegun, eds. 1964. <i>Handbook of Mathematical Functions.</i> National Bureau of Standards. Formula 4.4.45.</li>
+      <li id="r-arvo94">James Arvo. 1994. The irradiance Jacobian for partially occluded polyhedral sources. <i>Proceedings of SIGGRAPH 94</i>, 343–350.</li>
+      <li id="r-carpentier17">Giliam de Carpentier and Kohei Ishiyama. 2017. Decima Engine: advances in lighting and AA. <i>SIGGRAPH 2017 course: Advances in Real-Time Rendering in Games.</i> <a href="https://www.advances.realtimerendering.com/s2017/DecimaSiggraph2017.pdf">Slides</a>.</li>
+      <li id="r-drobot14">Michal Drobot. 2014. Physically based area lights. In <i>GPU Pro 5</i>, ed. Wolfgang Engel. CRC Press, 67–100.</li>
+      <li id="r-gershun39">A. Gershun. 1939. The light field. Translated by Parry Moon and Gregory Timoshenko. <i>Journal of Mathematics and Physics</i> 18, 51–151.</li>
+      <li id="r-heitz16">Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt. 2016. Real-time polygonal-light shading with linearly transformed cosines. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016). <a href="https://eheitzresearch.wordpress.com/415-2/">Paper page</a>.</li>
+      <li id="r-heitz17">Eric Heitz. 2017. Geometric derivation of the irradiance of polygonal lights. Technical report, Unity Technologies. <a href="https://hal.archives-ouvertes.fr/hal-01458129">HAL</a>.</li>
+      <li id="r-heitz17b">Eric Heitz and Stephen Hill. 2017. Real-time line- and disk-light shading with linearly transformed cosines. <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2017-shading-course/">Course page</a>.</li>
+      <li id="r-heitz18">Eric Heitz, Stephen Hill and Morgan McGuire. 2018. Combining analytic direct illumination and stochastic shadows. <i>Proceedings of the ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D 2018).</i> <a href="https://research.nvidia.com/publication/2018-05_combining-analytic-direct-illumination-and-stochastic-shadows">Paper page</a>.</li>
+      <li id="r-hill16">Stephen Hill and Eric Heitz. 2016. Real-time area lighting: a journey from research to production. <i>SIGGRAPH 2016 course: Advances in Real-Time Rendering in Games.</i> <a href="https://blog.selfshadow.com/publications/s2016-advances/">Course page</a>.</li>
+      <li id="r-hill16f">Stephen Hill. 2016. LTC Fresnel approximation. Note released with the course above. <a href="https://blog.selfshadow.com/publications/s2016-advances/s2016_ltc_fresnel.pdf">PDF</a>.</li>
+      <li id="r-karis13">Brian Karis. 2013. Real shading in Unreal Engine 4. <i>SIGGRAPH 2013 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2013-shading-course/">Course page</a>; the corrected notes (v2).</li>
+      <li id="r-kt22">Aakash KT, Eric Heitz, Jonathan Dupuy and P. J. Narayanan. 2022. Bringing linearly transformed cosines to anisotropic GGX. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 5(1) (I3D 2022). <a href="https://arxiv.org/abs/2203.11904">arXiv</a>.</li>
+      <li id="r-kt25">Aakash KT, Ishaan Shah and P. J. Narayanan. 2025. Linearly transformed spherical distributions for interactive single scattering with area lights. <i>Computer Graphics Forum</i> 44(2) (Eurographics 2025).</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to physically based rendering. <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">Course page</a>; <a href="https://seblagarde.wordpress.com/wp-content/uploads/2015/07/course_notes_moving_frostbite_to_pbr_v32.pdf">course notes</a> (v3).</li>
+      <li id="r-lambert1760">Johann Heinrich Lambert. 1760. <i>Photometria, sive de mensura et gradibus luminis, colorum et umbrae.</i> Augsburg.</li>
+      <li id="r-lecocq17">Pascal Lecocq, Arthur Dufay, Gaël Sourimant and Jean-Eudes Marvie. 2017. Analytic approximations for real-time area light shading. <i>IEEE Transactions on Visualization and Computer Graphics</i> 23(5), 1428–1441.</li>
+      <li id="r-narkowicz25">Krzysztof Narkowicz and Tiago Costa. 2025. MegaLights: stochastic direct lighting in Unreal Engine 5. <i>SIGGRAPH 2025 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-peters21">Christoph Peters. 2021. BRDF importance sampling for polygonal lights. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021).</li>
+      <li id="r-snyder96">John M. Snyder. 1996. Area light sources for real-time graphics. Technical report MSR-TR-96-11, Microsoft Research.</li>
+      <li id="r-urena13">Carlos Ureña, Marcos Fajardo and Alan King. 2013. An area-preserving parametrization for spherical rectangles. <i>Computer Graphics Forum</i> 32(4) (EGSR 2013), 59–66.</li>
+      <li id="r-wang18">Jingwen Wang and Ravi Ramamoorthi. 2018. Analytic spherical harmonic coefficients for polygonal area lights. <i>ACM Transactions on Graphics</i> 37(4) (SIGGRAPH 2018).</li>
+      <li id="r-zeltner22">Tizian Zeltner, Brent Burley and Matt Jen-Yuan Chiang. 2022. Practical multiple-scattering sheen using linearly transformed cosines. <i>SIGGRAPH 2022 Talks.</i></li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="08-path-tracing.html"><span>Chapter 8</span>Path tracing</a>
+    <a class="next" href="10-many-lights.html"><span>Chapter 10</span>Many lights</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

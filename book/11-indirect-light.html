@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Indirect light in real time | Drawing Light</title>
+<meta name="description" content="Ray-traced indirect light in real time: a few rays a pixel and a reflection ray, a radiance cache in a world-space spatial hash that learns one bounce a frame, filtering estimates with heavy tails without losing their light, and following a reflection through time.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch11.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 11</p>
+    <h1>Indirect light in real time</h1>
+    <p class="lede">Light that has bounced is most of what lights the parts of a room the lamps do not face. A path
+    tracer gathers it with thousands of paths a pixel; a real-time frame has a few rays. This chapter shows how a few
+    rays become a steady image: each ray asks a cache what lies beyond the surface it hits, the cache learns one more
+    bounce every frame, and a denoiser filters estimates whose rare bright samples carry real energy.</p>
+  </header>
+
+  <h2 id="integral"><span class="sn">11.1</span>A few rays a pixel</h2>
+  <p>Split the light leaving a surface into what comes straight from the emitters, handled in
+  <a href="10-many-lights.html">chapter 10</a>, and the rest. The rest is the indirect integral,</p>
+  $$\qb{L_{\text{ind}}}(\x,\wo) = \int_{H^2}\qp{f}(\x,\wi,\wo)\,\qb{L_i^{\text{ind}}}(\x,\wi)\,\qo{\cos\theta_i}\,\dd\wi, \tag{11.1}$$
+  <p>where \(\qb{L_i^{\text{ind}}}\) is the radiance arriving from other surfaces and from the sky, every emitter's
+  direct contribution already counted. Write the BSDF as a diffuse part and a specular part and treat them
+  differently.</p>
+  <p>The diffuse part, \(\qp{f_d} = \rho/\pi\) times the share of energy the specular layer lets through, is smooth,
+  so it can be estimated at a lower resolution and filtered. Drawing directions with density
+  \(\qv{p} = \cos\theta/\pi\) (<a href="02-rendering-equation.html#importance">chapter 2</a>) cancels the cosine and
+  the \(\pi\):</p>
+  $$\langle\qb{L_{\text{ind},d}}\rangle = \frac{1}{N}\sum_{k=1}^{N}\frac{(\rho/\pi)\,\qb{L}(\qv{\omega_k})\,\qo{\cos\theta_k}}{\cos\theta_k/\pi}
+    = \frac{\rho}{N}\sum_{k=1}^{N}\qb{L}(\qv{\omega_k}). \tag{11.2}$$
+  <p>The estimate is the albedo times a mean of radiances, with \(\rho\) including the layer's share. A denoiser is
+  handed the mean alone, \(\rho\) divided out, and multiplies it back after filtering, so that it averages light and
+  never the detail of a texture. This is demodulation, the step SVGF takes in
+  <a href="13-time.html#svgf">chapter 13</a>.</p>
+  <p>The specular part is sharp wherever the surface is smooth, so it gets its own ray at every pixel, drawn from the
+  microfacet lobe by bounded visible-normal sampling (<a href="03-microfacets.html#vndf">chapter 3</a>).
+  Whatever the sampling density \(\qv{p}\), the exact estimate weights each sample by
+  \(w = \qp{f_s}\qo{\cos\theta_i}/\qv{p}\). For the visible normals that is \(\qp{F}\,\qo{G_2}/\qo{G_1}\), by
+  <a href="03-microfacets.html#vndf">(3.15)</a>, and the bounded sampler's higher density <a href="03-microfacets.html#vndf">(3.19)</a> scales it by \((k\mu_o+\tau_o)/(\mu_o+\tau_o) \le 1\), in
+  <a href="03-microfacets.html">chapter 3</a>'s notation.
+  Writing the integral as an expectation over \(\qv{p}\) and splitting off the mean of \(w\), which is the lobe's
+  directional albedo \(\qp{E_s}(\wo)\) (<a href="04-fresnel-and-energy.html">chapter 4</a>), gives</p>
+  $$\begin{aligned}\int_{H^2}\qp{f_s}\,\qb{L_i}\,\qo{\cos\theta_i}\,\dd\wi
+    &amp;= \mathbb{E}_{\qv p}\big[w\,\qb{L_i}\big] = \mathbb{E}_{\qv p}[w]\;\mathbb{E}_{\qv p}\big[\qb{L_i}\big] + \operatorname{Cov}_{\qv p}\big(w,\,\qb{L_i}\big)\\
+    &amp;\approx \qp{E_s}(\wo)\,\langle\qb{L_i}\rangle_{\text{lobe}}.\end{aligned} \tag{11.3}$$
+  <p>The approximation drops the covariance. It replaces each sample's own weight by the weights' mean, and in
+  exchange the signal it hands the denoiser is a mean radiance, free of the way the Fresnel term and the masking
+  vary from sample to sample; \(\qp{E_s}\) multiplies it back after filtering, as \(\rho\) does for the diffuse part.
+  NVIDIA's real-time denoisers ask for the same demodulation, the diffuse light by its albedo and the specular by a
+  pre-integrated BRDF (<a class="cite" href="#r-nvidia-nrd">NVIDIA NRD</a>).</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> The error of (11.3) is exactly the covariance it drops. It
+    vanishes when the incoming radiance is the same across the lobe, or when the weight is, as it nearly is for a
+    narrow lobe; for a rough lobe under light that varies across it, a bright source that sits where the Fresnel term
+    is above or below its mean is weighted slightly wrong. The same split underlies the prefiltered environment maps of
+    <a class="cite" href="#r-karis13b">Karis (2013)</a>.</p>
+  </div>
+  <p>One rule keeps the books balanced: light is counted once. The lamps' direct light, and the light of every
+  emissive triangle that the direct-light pass samples, are the job of <a href="10-many-lights.html">chapter 10</a>; so an indirect ray that hits a
+  lamp's visible shape passes through it, and a hit on an emissive surface that the direct pass already samples drops that
+  surface's emission from the bounce. Dropping is unbiased only where the direct pass can find that light from this
+  surface: its light samples must have a non-zero density wherever this lobe does. For a diffuse lobe that holds, and
+  the light sample is also the better estimator. For a near-mirror it fails, since a light sample almost never lands
+  inside the lobe; the general rule is then the multiple importance sampling of
+  <a href="08-path-tracing.html#mis">chapter 8</a>, which weights the lobe's hit and the light's sample by their
+  densities instead of dropping either.</p>
+
+  <h2 id="hits"><span class="sn">11.2</span>What a ray brings back</h2>
+  <p>An indirect ray from \(\x\) hits a surface at \(\mathbf y\). The radiance it should return is the full
+  outgoing radiance of \(\mathbf y\) toward \(\x\), which is the rendering equation again, one level down. A
+  real-time frame cannot recurse, so it shades the hit with what it can afford. Treating the hit as diffuse, with
+  \(\rho_{\mathbf y}\) its albedo at normal incidence (the share of light its whole BSDF reflects when lit from
+  straight above),</p>
+  $$\qb{L}(\mathbf y\to\x)\;\approx\;\qy{L_e}(\mathbf y) + \frac{\rho_{\mathbf y}}{\pi}\Big(\qy{E_{\text{direct}}}(\mathbf y) + \qb{E_{\text{beyond}}}(\mathbf y)\Big). \tag{11.4}$$
+  <p>The first term is the hit's own emission. The second is the light the lamps give it: every lamp's irradiance
+  about the hit's own normal \(\n_{\mathbf y}\), its visibility tested by shadow rays. The surface does not face the ray that
+  found it, and assuming it did would change which lamps are above its horizon and how steeply each is foreshortened.
+  A hit can be reached by many lamps, so when they are few, every one is evaluated, and when they are many, a few
+  candidates are drawn from an alias table by power (<a class="cite" href="#r-walker77">Walker 1977</a>;
+  <a class="cite" href="#r-vose91">Vose 1991</a>) and resampled to one (<a href="10-many-lights.html#ris">chapter
+  10</a>). The third term, the light reaching \(\mathbf y\) from everywhere else, would need another bounce, and
+  here a cache answers instead.</p>
+  <p>The cache stores, for each small region of surface, a <em>cell</em> (section 11.3), the mean radiance that rays
+  have found leaving it. Two operations use it, and they must be kept apart (figure 11.1). A ray from the pixel that
+  lands at \(\mathbf y\) brings back the mean of \(\mathbf y\)'s cell,</p>
+  $$Q(\mathbf y) = \qb{C}\big[\operatorname{cell}(\mathbf y)\big], \tag{11.5}$$
+  <p>which is (11.4) averaged over the many rays that have fed the cell. Feeding is the second operation. Some rays
+  compute (11.4) at their hit and add the result to its cell. The light from everywhere else then comes from one more
+  ray, cosine-distributed from \(\mathbf y\), which reads the cell where it lands, at \(\mathbf z\). One such ray
+  estimates \(\qb{E_{\text{beyond}}}(\mathbf y) = \int\qb{L}\,\qo{\cos\theta}\,\dd\omega\) as
+  \(\pi\,\qb{C}[\operatorname{cell}(\mathbf z)]\), since its density \(\cos\theta/\pi\) cancels the cosine, so the
+  sample a ray adds is</p>
+  $$\hat{\qb{L}}(\mathbf y) = \qy{L_e}(\mathbf y) + \frac{\rho_{\mathbf y}}{\pi}\,\qy{E_{\text{direct}}}(\mathbf y) + \rho_{\mathbf y}\,\qb{C}\big[\operatorname{cell}(\mathbf z)\big], \tag{11.6}$$
+  <p>with the sky's radiance in place of \(\qb{C}\) when that ray leaves the scene. A cell still empty has nothing to
+  give, and a ray that lands in one must compute (11.6) itself.</p>
+
+  <figure class="wide" id="fig-11-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 372" role="img" aria-label="Two panels of the same corner of a room. Left: from a point x on the floor, the pixel's rays go out; one leaves the scene and reads the sky, one meets a glowing box and brings back its emission, and one lands on the wall at y and brings back the mean of the cache cell there. Right: at y, a dashed shadow ray to a lamp gives the direct light about y's own normal, a further ray lands on the floor at z and reads the cell there, and the sum is added to y's cell, to be read from the next frame.">
+        <defs>
+          <marker id="a111v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-v"/></marker>
+          <marker id="a111g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="a111w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a111b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+          <radialGradient id="glow111"><stop offset=".3" stop-color="#f2cd5c" stop-opacity=".45"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <path d="M380 14V350" class="grid" stroke-width="1"/>
+        <!-- (a) the query -->
+        <path d="M14 40Q180 8 330 36" class="s-b nf" stroke-width="3" opacity=".7"/>
+        <text x="104" y="64" class="t-b" font-size="14" text-anchor="middle">a miss reads the sky</text>
+        <path d="M14 300H366" class="surf" stroke-width="1.8"/>
+        <path d="M340 300V64" class="surf" stroke-width="1.8"/>
+        <rect x="34" y="252" width="52" height="48" class="f-y s-y" fill-opacity=".22" stroke-width="1.6"/>
+        <text x="60" y="242" class="t-y" font-size="14" text-anchor="middle">emission</text>
+        <g class="s-b" stroke-width="1.2">
+          <rect x="334" y="160" width="12" height="24" class="f-b" fill-opacity=".18"/>
+          <rect x="334" y="184" width="12" height="24" class="f-b" fill-opacity=".6"/>
+          <rect x="334" y="208" width="12" height="24" class="f-b" fill-opacity=".18"/>
+        </g>
+        <circle cx="40" cy="150" r="6" class="f-g"/>
+        <text x="40" y="134" class="t-g" font-size="14" text-anchor="middle">eye</text>
+        <path d="M150 300L97 228" class="s-g" stroke-width="2" marker-end="url(#a111g)"/>
+        <text x="112" y="264" class="m t-g" font-size="18" text-anchor="end">ω<tspan font-size="12" dy="4">o</tspan></text>
+        <path d="M150 300L213 52" class="s-v" stroke-width="2" marker-end="url(#a111v)"/>
+        <path d="M150 300L93 280" class="s-v" stroke-width="2" marker-end="url(#a111v)"/>
+        <path d="M150 300L331 198" class="s-v" stroke-width="2" marker-end="url(#a111v)"/>
+        <circle cx="150" cy="300" r="4.5" class="f-w"/>
+        <text x="150" y="324" font-size="19" font-weight="bold" text-anchor="middle">x</text>
+        <circle cx="340" cy="196" r="4.5" class="f-w"/>
+        <text x="352" y="201" font-size="19" font-weight="bold">y</text>
+        <text x="326" y="112" class="t-b" font-size="14" text-anchor="end">it brings back</text>
+        <text x="326" y="130" class="t-b" font-size="14" text-anchor="end">the mean of</text>
+        <text x="326" y="148" class="t-b" font-size="14" text-anchor="end">y's cell, (11.5)</text>
+        <text x="190" y="360" class="t-m" font-size="14" text-anchor="middle">(a) the pixel's rays read the cache</text>
+        <!-- (b) the update -->
+        <g transform="translate(388 0)">
+          <path d="M0 300H366" class="surf" stroke-width="1.8"/>
+          <path d="M340 300V64" class="surf" stroke-width="1.8"/>
+          <circle cx="150" cy="82" r="30" fill="url(#glow111)"/>
+          <circle cx="150" cy="82" r="11" class="f-y"/>
+          <text x="150" y="130" class="t-y" font-size="14" text-anchor="middle">lamp</text>
+          <g class="s-b" stroke-width="1.2">
+            <rect x="334" y="160" width="12" height="24" class="f-b" fill-opacity=".18"/>
+            <rect x="334" y="184" width="12" height="24" class="f-b" fill-opacity=".6"/>
+            <rect x="334" y="208" width="12" height="24" class="f-b" fill-opacity=".18"/>
+            <rect x="180" y="294" width="24" height="12" class="f-b" fill-opacity=".18"/>
+            <rect x="204" y="294" width="24" height="12" class="f-b" fill-opacity=".6"/>
+            <rect x="228" y="294" width="24" height="12" class="f-b" fill-opacity=".18"/>
+          </g>
+          <path d="M340 196L162 89" class="s-y" stroke-width="1.8" stroke-dasharray="6 4"/>
+          <text x="196" y="178" class="t-y" font-size="14" text-anchor="middle">direct light,</text>
+          <text x="196" y="196" class="t-y" font-size="14" text-anchor="middle">about its own normal</text>
+          <path d="M340 196H300" class="s-w" stroke-width="1.6" marker-end="url(#a111w)"/>
+          <text x="298" y="186" font-size="17" font-weight="bold" text-anchor="end">n<tspan font-size="12" dy="4" font-weight="normal" class="m">y</tspan></text>
+          <path d="M340 196L223 291" class="s-v" stroke-width="2" marker-end="url(#a111v)"/>
+          <circle cx="216" cy="300" r="4.5" class="f-w"/>
+          <text x="196" y="290" font-size="19" font-weight="bold" text-anchor="end">z</text>
+          <text x="216" y="330" class="t-b" font-size="14" text-anchor="middle">the next ray reads z's cell</text>
+          <circle cx="340" cy="196" r="4.5" class="f-w"/>
+          <text x="352" y="216" font-size="19" font-weight="bold">y</text>
+          <path d="M358 66V180" class="s-b" stroke-width="1.8" marker-end="url(#a111b)"/>
+          <text x="366" y="28" class="t-b" font-size="14" text-anchor="end">the sum, (11.6), is added to y's cell,</text>
+          <text x="366" y="46" class="t-b" font-size="14" text-anchor="end">to be read from the next frame</text>
+          <text x="186" y="360" class="t-m" font-size="14" text-anchor="middle">(b) an update feeds the cell at y</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 11.1</span> The two uses of the cache. (a) Each of a pixel's rays brings back
+    what it meets: the sky, an emitter's light, or, at a surface, the mean of the cell it lands in. (b) Some rays also
+    feed the cache: at \(\mathbf y\), the lamp's light about \(\mathbf y\)'s own normal plus what one further ray reads
+    at \(\mathbf z\), summed by (11.6) into \(\mathbf y\)'s cell.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Equation (11.4) treats every hit as diffuse. The light a
+    hit sends depends on the direction it leaves in, and (11.4) ignores that: a glossy floor's reflection of a lamp,
+    seen in the bounce from across the room, is spread evenly over the floor's hemisphere instead of travelling in the
+    mirror direction, and a metal, whose light is all specular, returns its albedo's share as if it were matte. The
+    albedo at normal incidence also ignores how reflectance grows toward grazing angles. These errors live one bounce
+    away from the eye and are averaged by the pixel's gather, so they show where a glossy surface's bounce is most of
+    a pixel's light.</p>
+  </div>
+
+  <h2 id="cache"><span class="sn">11.3</span>A radiance cache in a spatial hash</h2>
+  <p>Caching indirect light is an old idea. <a class="cite" href="#r-ward88">Ward, Rubinstein and Clear (1988)</a>
+  computed irradiance carefully at a few points and interpolated it between them. Photon mapping
+  (<a class="cite" href="#r-jensen96">Jensen 1996</a>) gave the structure this chapter keeps: a <em id="def-final-gather">final
+  gather</em> traces the first bounce from the point being shaded and reads the coarse, cached light only where
+  those rays land, where its blur is averaged over the hemisphere; <a class="cite" href="#r-christensen99">Christensen
+  (1999)</a> made the gather fast by computing the cached irradiance in advance at the photons' own positions. Path space
+  filtering (<a class="cite" href="#r-keller16">Keller, Dahm and Binder 2016</a>) averages the contributions of path
+  vertices that lie close together, and its hashed form (<a class="cite" href="#r-binder18">Binder, Fricke and Keller
+  2018</a>, <a class="cite" href="#r-binder19">2019</a>) replaces the search for neighbours by one lookup. Space is
+  cut into cells; each cell keeps a running mean of the radiance that rays found leaving surfaces inside it; and the
+  cells live in a hash table (<a class="cite" href="#r-teschner03">Teschner et al. 2003</a>), so only cells that
+  geometry actually touches cost memory. <a class="cite" href="#r-gautron20">Gautron (2020)</a> used the same structure
+  for ambient occlusion. NVIDIA's Spatially Hashed Radiance Cache, SHaRC, packages the design for games
+  (<a class="cite" href="#r-nvidia-sharc">NVIDIA 2024</a>), and AMD's GI-1.0 sets one beneath a layer of
+  screen-space probes (<a class="cite" href="#r-boisse22">Boissé et al. 2022</a>).</p>
+
+  <h3>Cells that grow with distance</h3>
+  <p>How large should a cell be? Small cells keep detail and collect few samples each; large ones collect many and
+  blur. The gather settles it. A cell is read through the hemisphere integral at the pixel's surface, which averages
+  away detail smaller than a few pixels, so a cell can be a fixed multiple of a pixel's footprint where it is;
+  Binder and colleagues size it as a multiple of a pixel's projected size. A pixel covers more of the world the
+  farther it looks, so the cells grow: a cell's level is the base-2 logarithm of its distance \(d\) from the camera,
+  and its size doubles with each level,</p>
+  $$s(d) = s_0\,2^{\ell},\qquad \ell = \big\lfloor\log_2(d/d_0)\big\rfloor. \tag{11.7}$$
+  <p>The ratio \(s/d\), the angle a cell subtends, then stays within a factor of two of \(s_0/d_0\) at every
+  distance (figure 11.2). SHaRC makes the logarithm's base a parameter and scales the sizes to the scene's units,
+  which changes the steps but not the idea. The footprint the level follows is a pixel's width across the line of
+  sight; a surface seen at a grazing angle stretches each pixel along itself, beyond what distance alone predicts,
+  and the cell does not follow that.</p>
+  <p>Each cell is also keyed by the way its surface faces, a few bits taken from the normal (SHaRC uses the sign of
+  each of its three components), so the two faces of a thin wall, which see different rooms, never share a cell.
+  Binder and colleagues also describe the other choice: fold the normal into the checksum below instead of the key,
+  so that cells at one place with different normals land in neighbouring slots, and a short probe can look among them
+  for a similar normal.</p>
+
+  <figure class="wide" id="fig-11-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 312" role="img" aria-label="Seen from above, four boards face the eye at distances d0, 2d0, 4d0 and 8d0. Each is cut into cells, and the cells double in size from one board to the next, so a thin green cone of a few pixels covers the same three cells on every board. An inset plot shows the angle a cell subtends against distance on a logarithmic scale: a sawtooth that falls from s0 over d0 to half of that within each doubling and jumps back at the next level.">
+        <path d="M40 200L720 138.8L720 261.2Z" class="f-g" fill-opacity=".08"/>
+        <path d="M40 200L720 138.8M40 200L720 261.2" class="s-g" stroke-width="1.1" opacity=".75"/>
+        <g class="s-b f-b" stroke-width="1">
+          <rect x="120" y="188" width="4.8" height="4.8" fill-opacity=".15"/>
+          <rect x="120" y="192.8" width="4.8" height="4.8" fill-opacity=".6"/>
+          <rect x="120" y="197.6" width="4.8" height="4.8" fill-opacity=".6"/>
+          <rect x="120" y="202.4" width="4.8" height="4.8" fill-opacity=".6"/>
+          <rect x="120" y="207.2" width="4.8" height="4.8" fill-opacity=".15"/>
+          <rect x="200" y="176" width="9.6" height="9.6" fill-opacity=".15"/>
+          <rect x="200" y="185.6" width="9.6" height="9.6" fill-opacity=".6"/>
+          <rect x="200" y="195.2" width="9.6" height="9.6" fill-opacity=".6"/>
+          <rect x="200" y="204.8" width="9.6" height="9.6" fill-opacity=".6"/>
+          <rect x="200" y="214.4" width="9.6" height="9.6" fill-opacity=".15"/>
+          <rect x="360" y="152" width="19.2" height="19.2" fill-opacity=".15"/>
+          <rect x="360" y="171.2" width="19.2" height="19.2" fill-opacity=".6"/>
+          <rect x="360" y="190.4" width="19.2" height="19.2" fill-opacity=".6"/>
+          <rect x="360" y="209.6" width="19.2" height="19.2" fill-opacity=".6"/>
+          <rect x="360" y="228.8" width="19.2" height="19.2" fill-opacity=".15"/>
+          <rect x="680" y="104" width="38.4" height="38.4" fill-opacity=".15"/>
+          <rect x="680" y="142.4" width="38.4" height="38.4" fill-opacity=".6"/>
+          <rect x="680" y="180.8" width="38.4" height="38.4" fill-opacity=".6"/>
+          <rect x="680" y="219.2" width="38.4" height="38.4" fill-opacity=".6"/>
+          <rect x="680" y="257.6" width="38.4" height="38.4" fill-opacity=".15"/>
+        </g>
+        <path d="M120 186V214M200 174V226M360 150V250M680 102V298" class="surf" stroke-width="2"/>
+        <circle cx="40" cy="200" r="6.5" class="f-g"/>
+        <text x="40" y="228" class="t-g" font-size="15" text-anchor="middle">eye</text>
+        <g font-size="14" class="t-b" text-anchor="middle">
+          <text x="122" y="178"><tspan class="m">d</tspan><tspan font-size="10" dy="3">0</tspan></text>
+          <text x="205" y="166">2<tspan class="m">d</tspan><tspan font-size="10" dy="3">0</tspan></text>
+          <text x="370" y="268">4<tspan class="m">d</tspan><tspan font-size="10" dy="3">0</tspan><tspan dy="-3">, cells 4</tspan><tspan class="m">s</tspan><tspan font-size="10" dy="3">0</tspan></text>
+          <text x="660" y="94">8<tspan class="m">d</tspan><tspan font-size="10" dy="3">0</tspan><tspan dy="-3">, cells 8</tspan><tspan class="m">s</tspan><tspan font-size="10" dy="3">0</tspan></text>
+        </g>
+        <text x="530" y="268" class="t-g" font-size="14" text-anchor="middle">a cone a few pixels wide</text>
+        <!-- inset: s/d against log distance -->
+        <path d="M70 116H402M70 116V26" class="ax" stroke-width="1.1"/>
+        <path d="M70 31.9H402M70 101.2H402" class="grid" stroke-width="1" stroke-dasharray="3 4"/>
+        <path d="M70 31.9L78.25 41.2L86.5 49.8L94.75 57.9L103 65.5L111.25 72.5L119.5 79L127.75 85.2L136 90.9L144.25 96.2L152.5 101.2M152.5 31.9L160.75 41.2L169 49.8L177.25 57.9L185.5 65.5L193.75 72.5L202 79L210.25 85.2L218.5 90.9L226.75 96.2L235 101.2M235 31.9L243.25 41.2L251.5 49.8L259.75 57.9L268 65.5L276.25 72.5L284.5 79L292.75 85.2L301 90.9L309.25 96.2L317.5 101.2M317.5 31.9L325.75 41.2L334 49.8L342.25 57.9L350.5 65.5L358.75 72.5L367 79L375.25 85.2L383.5 90.9L391.75 96.2L400 101.2" class="s-b nf" stroke-width="2.2"/>
+        <path d="M152.5 101.2V31.9M235 101.2V31.9M317.5 101.2V31.9" class="s-b" stroke-width="1" stroke-dasharray="2 3" opacity=".6"/>
+        <text x="66" y="36" class="t-m" font-size="12" text-anchor="end">1</text>
+        <text x="66" y="105" class="t-m" font-size="12" text-anchor="end">½</text>
+        <g class="t-m" font-size="12" text-anchor="middle">
+          <text x="70" y="130"><tspan class="m">d</tspan><tspan font-size="9" dy="3">0</tspan></text>
+          <text x="152.5" y="130">2<tspan class="m">d</tspan><tspan font-size="9" dy="3">0</tspan></text>
+          <text x="235" y="130">4<tspan class="m">d</tspan><tspan font-size="9" dy="3">0</tspan></text>
+          <text x="317.5" y="130">8<tspan class="m">d</tspan><tspan font-size="9" dy="3">0</tspan></text>
+          <text x="400" y="130">16<tspan class="m">d</tspan><tspan font-size="9" dy="3">0</tspan></text>
+        </g>
+        <text x="80" y="18" class="t-m" font-size="13"><tspan class="m">s</tspan>/<tspan class="m">d</tspan>, in units of <tspan class="m">s</tspan><tspan font-size="9" dy="3">0</tspan><tspan dy="-3">/</tspan><tspan class="m">d</tspan><tspan font-size="9" dy="3">0</tspan><tspan dy="-3">, against distance (log scale)</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 11.2</span> Cells double in size each time the distance from the camera
+    doubles, so a cone a few pixels wide spans the same cells at every distance; between doublings the angle a cell
+    subtends drifts by up to a factor of two (inset).</figcaption>
+  </figure>
+
+  <h3>Hashing and collisions</h3>
+  <p>A cell's key packs its level, the integer coordinates of the cell at that level, and its facing. A hash of the
+  key picks a slot in a table of fixed size, and when the slot holds another key the next few slots are tried in
+  turn: linear probing (figure 11.3). Two keys can hash to one slot, so each slot also stores either the whole key
+  (SHaRC) or a second, independent hash of it, a checksum (Binder and colleagues' 32-bit fingerprint); a lookup that finds the
+  wrong one moves on, and with a checksum, reading another cell's light becomes vanishingly rare rather than
+  impossible, a chance of about \(2^{-32}\) for each foreign key a probe meets. A probe that runs out of slots gives
+  up, and the ray falls back on its own estimate. A cell that no ray has touched for a number of frames is evicted,
+  which keeps the table sparse and the probes short.</p>
+
+  <figure class="wide" id="fig-11-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Top: a key made of five fields, the level, the cell's x, y and z coordinates and the facing, goes through a hash to a first slot in a table. That slot and the next hold other cells' keys, so the probe moves on until it finds an empty slot and claims it. Bottom: a 32-bit integer split into an integer part, which gives the headroom a frame's sum needs, and beta fraction bits, which set the smallest radiance that survives rounding.">
+        <defs>
+          <marker id="a113w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <text x="20" y="30" class="t-m" font-size="14">the key</text>
+        <g stroke-width="1.2">
+          <rect x="20" y="42" width="64" height="36" class="f-b s-b" fill-opacity=".14"/>
+          <rect x="84" y="42" width="56" height="36" class="f-b s-b" fill-opacity=".14"/>
+          <rect x="140" y="42" width="56" height="36" class="f-b s-b" fill-opacity=".14"/>
+          <rect x="196" y="42" width="56" height="36" class="f-b s-b" fill-opacity=".14"/>
+          <rect x="252" y="42" width="68" height="36" class="f-o s-o" fill-opacity=".18"/>
+        </g>
+        <g font-size="15" text-anchor="middle">
+          <text x="52" y="65">level <tspan class="m">ℓ</tspan></text>
+          <text x="112" y="65" class="m">i</text>
+          <text x="168" y="65" class="m">j</text>
+          <text x="224" y="65" class="m">k</text>
+          <text x="286" y="65" class="t-o">facing</text>
+        </g>
+        <text x="20" y="100" class="t-m" font-size="13">the cell's level and coordinates, and a few bits of its normal</text>
+        <path d="M322 60H346" class="s-w" stroke-width="1.4" marker-end="url(#a113w)"/>
+        <rect x="350" y="44" width="52" height="32" rx="4" class="s-w nf" stroke-width="1.2"/>
+        <text x="376" y="65" font-size="14" text-anchor="middle">hash</text>
+        <path d="M404 60H416" class="s-w" stroke-width="1.4" marker-end="url(#a113w)"/>
+        <text x="420" y="30" class="t-m" font-size="14">a table of slots</text>
+        <g stroke-width="1.1">
+          <rect x="420" y="42" width="26.5" height="36" class="grid nf"/>
+          <rect x="446.5" y="42" width="26.5" height="36" class="f-m" fill-opacity=".25" stroke="#343d52"/>
+          <rect x="473" y="42" width="26.5" height="36" class="grid nf"/>
+          <rect x="499.5" y="42" width="26.5" height="36" class="grid nf"/>
+          <rect x="526" y="42" width="26.5" height="36" class="f-r s-r" fill-opacity=".25"/>
+          <rect x="552.5" y="42" width="26.5" height="36" class="f-r s-r" fill-opacity=".25"/>
+          <rect x="579" y="42" width="26.5" height="36" class="f-g s-g" fill-opacity=".3"/>
+          <rect x="605.5" y="42" width="26.5" height="36" class="grid nf"/>
+          <rect x="632" y="42" width="26.5" height="36" class="f-m" fill-opacity=".25" stroke="#343d52"/>
+          <rect x="658.5" y="42" width="26.5" height="36" class="grid nf"/>
+          <rect x="685" y="42" width="26.5" height="36" class="grid nf"/>
+          <rect x="711.5" y="42" width="26.5" height="36" class="f-m" fill-opacity=".25" stroke="#343d52"/>
+        </g>
+        <path d="M539 80V96" class="s-w" stroke-width="1.2"/>
+        <path d="M541 40Q554 22 566 40" class="s-w nf" stroke-width="1.3" marker-end="url(#a113w)"/>
+        <path d="M567.5 40Q580 22 592 40" class="s-w nf" stroke-width="1.3" marker-end="url(#a113w)"/>
+        <text x="539" y="112" font-size="13" text-anchor="middle">first slot, from the hash</text>
+        <text x="552" y="132" class="t-r" font-size="13" text-anchor="middle">another cell's key, or checksum: move on</text>
+        <text x="592" y="152" class="t-g" font-size="13" text-anchor="middle">empty: claim it (or the same key: read it)</text>
+        <text x="20" y="182" class="t-m" font-size="14">a sum in fixed point, 32 bits, with the scale 2<tspan font-size="10" dy="-6" class="m">β</tspan></text>
+        <g stroke-width="1" stroke="#313a4e">
+          <rect x="60" y="202" width="400" height="26" class="f-b" fill-opacity=".2"/>
+          <rect x="460" y="202" width="240" height="26" class="f-v" fill-opacity=".25"/>
+        </g>
+        <path d="M80 202V228M100 202V228M120 202V228M140 202V228M160 202V228M180 202V228M200 202V228M220 202V228M240 202V228M260 202V228M280 202V228M300 202V228M320 202V228M340 202V228M360 202V228M380 202V228M400 202V228M420 202V228M440 202V228M480 202V228M500 202V228M520 202V228M540 202V228M560 202V228M580 202V228M600 202V228M620 202V228M640 202V228M660 202V228M680 202V228" class="grid" stroke-width="1"/>
+        <path d="M460 196V234" class="s-w" stroke-width="1.6"/>
+        <text x="70" y="198" class="t-m" font-size="11" text-anchor="middle">31</text>
+        <text x="690" y="198" class="t-m" font-size="11" text-anchor="middle">0</text>
+        <text x="260" y="250" class="t-b" font-size="13" text-anchor="middle">integer part: headroom, a frame's sum must stay below 2<tspan font-size="10" dy="-6">32−<tspan class="m">β</tspan></tspan></text>
+        <text x="260" y="268" class="t-m" font-size="13" text-anchor="middle">so a larger β leaves less room for bright cells</text>
+        <text x="580" y="250" class="t-v" font-size="13" text-anchor="middle"><tspan class="m">β</tspan> fraction bits: resolution 2<tspan font-size="10" dy="-6">−<tspan class="m">β</tspan></tspan></text>
+        <text x="580" y="268" class="t-m" font-size="13" text-anchor="middle">a smaller β rounds dim cells away</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 11.3</span> A lookup hashes the cell's key to a first slot and probes onward
+    past other cells' keys to its own or to an empty slot (top); a sum in fixed point spends its 32 bits between the
+    headroom a bright cell needs and the resolution a dim one needs (bottom).</figcaption>
+  </figure>
+
+  <h3>Jitter, which is interpolation</h3>
+  <p>Cells quantise space, and quantised light shows as blocks. Binder and colleagues jitter each position, both
+  where a ray adds to the cache and where it reads from it, by a random offset in the surface's tangent plane about a
+  cell wide, before quantising it, so the blocks dissolve into noise that filtering removes. The noise is not
+  arbitrary: on average, it is interpolation. In one dimension, take cells of width \(s\) with means \(\qb{C_i}\), a
+  point a fraction \(u\) of the way across cell \(i\), and a jitter uniform over one cell's width. For
+  \(u \ge \tfrac12\) the jittered point lands in cell \(i\) with probability \(\tfrac32 - u\) and in cell \(i+1\) with
+  probability \(u - \tfrac12\), so</p>
+  $$\mathbb{E}\big[\qb{C}(x + \qv{j})\big] = \big(\tfrac32 - u\big)\,\qb{C_i} + \big(u - \tfrac12\big)\,\qb{C_{i+1}}, \tag{11.8}$$
+  <p>which is exactly the straight line between the two cells' centres, and symmetrically toward \(\qb{C_{i-1}}\)
+  when \(u \lt \tfrac12\). On a surface aligned with the grid, jitter along both of its axes gives the bilinear
+  interpolation. So the jitter restores, in
+  expectation, the interpolation that Ward's cache computed explicitly, and hands its variance to the denoiser
+  (figure 11.4). Jittering the additions as well widens what each cell averages, from a box one cell wide to a tent
+  two cells wide, so the cache's expectation is smoother still.</p>
+
+  <figure class="wide" id="fig-11-4">
+    <div class="plate">
+      <svg id="jit-fig" viewBox="0 0 760 300" role="img" aria-label="Six cache cells along a line, each holding one value, drawn as flat blue steps. Violet dots are single jittered lookups at points along the line; the violet curve is the mean of many lookups at each point, and with enough lookups it lies on the dashed straight lines joining the cells' centres. Under one point, a bracket shows its one-cell jitter window split between two cells in the proportions 0.7 and 0.3."></svg>
+      <div class="controls">
+        <label>Lookups averaged at each point <input type="range" id="jit-n" min="0" max="10" step="1" value="5"><output id="jit-n-out" for="jit-n">32</output></label>
+        <button type="button" id="jit-new">New jitter</button>
+      </div>
+      <p class="readout" id="jit-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 11.4</span> Averaged over its jitter, a lookup in piecewise-constant cells
+    returns the straight line between the cells' centres, as (11.8) says: the blocks become interpolation in
+    expectation and noise in any one lookup.</figcaption>
+  </figure>
+
+  <h3>Sums that do not depend on order</h3>
+  <p>Many rays add to the same cell in the same frame, so the additions are atomic. Floating-point addition rounds,
+  and rounding makes it depend on order: \((a + b) + c\) and \(a + (b + c)\) can differ in the last bit, so atomic
+  float sums depend on the order the threads arrive in, and the bits of a frame change from run to run. Sums in fixed
+  point avoid it: each sample is scaled by \(2^{\beta}\), rounded to an integer and added as one,</p>
+  $$S = \sum_k \operatorname{round}\big(2^{\beta}\,\qb{L_k}\big),\qquad \bar{\qb{L}} = \frac{S}{2^{\beta}\,n}, \tag{11.9}$$
+  <p>and integer addition is associative, so \(S\) is the same in any order. The scale trades range against
+  resolution. A 32-bit sum must hold every sample a cell can receive in a frame, \(n_{\max}\,L_{\max}\,2^{\beta}
+  \lt 2^{32}\), while a sample below \(2^{-\beta-1}\) rounds to nothing, so a dim cell reads darker than it is unless
+  the rounding is randomised: rounding up with a probability equal to the fraction dropped is unbiased. Since the
+  limit is set by radiance, the scale belongs with the exposure; SHaRC takes it as a parameter of each frame's passes
+  and keeps the resolved means, in floating point, apart from the integer sums, so that a new scale does not disturb
+  them. Integer atomics have a second
+  merit: every GPU that runs compute shaders has them, while atomic float addition is an extension.</p>
+  <p>Repeating a frame bit for bit takes two more things. A lookup must never race an addition: lookups read the
+  means resolved at the end of the last frame, while this frame's samples go to separate sums (SHaRC keeps the two in
+  separate buffers), so what a ray reads cannot depend on which rays added before it. And which slot a new key
+  claims can depend on which thread arrives first. That changes nothing a lookup finds so long as every key finds a
+  slot; a probe that runs out, where which key is refused depends on the race, is what breaks repeatability, and it
+  is one more reason to keep the table sparse. After the frame a resolve pass folds each cell's new sum into its
+  running mean, weighting the history and the new samples by their counts with the history's count capped, so the
+  cache follows a changing scene. The new samples' share is the blend weight \(\alpha\) of the next section.</p>
+
+  <h2 id="bounces"><span class="sn">11.4</span>Every bounce, one frame at a time</h2>
+  <p>The cache is fed by the rays themselves, and (11.6) reads the cell at \(\mathbf z\) as it was resolved last
+  frame. So each frame carries light one bounce further than the last. Write \(\qb{C_t}\) for all the cells' means
+  after frame \(t\), and \(T\) for the cache's own transport, \((T\qb{C})[c]\) being the mean over the samples added
+  to cell \(c\) of \(\rho_{\mathbf y}\,\qb{C}[\operatorname{cell}(\mathbf z)]\). Frame \(t\) computes</p>
+  $$\qb{C_t} = \qy{L_0} + T\,\qb{C_{t-1}}\qquad\Longrightarrow\qquad \qb{C_t} = \sum_{k=0}^{t} T^k\,\qy{L_0}, \tag{11.10}$$
+  <p>where \(\qy{L_0}\) holds each cell's emission and direct light, the first two terms of (11.6), and the cache
+  starts empty. This is the Neumann series of <a href="02-rendering-equation.html#bounces">chapter 2</a>, (2.8),
+  summed one term per frame. It is also the Jacobi iteration for radiosity's linear system, on cells the view
+  chooses as it goes rather than patches meshed in advance; progressive refinement radiosity
+  (<a class="cite" href="#r-cohen88">Cohen et al. 1988</a>) reordered the same sums to shoot first the light of the
+  patch with the most energy still unshot.</p>
+  <p>In a closed box whose walls glow with radiance \(\qy{L_e}\) and reflect a fraction \(\rho\), every cell holds
+  the same value, \(T\) multiplies it by \(\rho\), and</p>
+  $$\qb{C_t} = \qy{L_e}\sum_{k=0}^{t}\rho^{k} = \qy{L_e}\,\frac{1-\rho^{t+1}}{1-\rho}\;\longrightarrow\;\frac{\qy{L_e}}{1-\rho}, \tag{11.11}$$
+  <p><a href="02-rendering-equation.html">chapter 2</a>'s closed form <a href="02-rendering-equation.html#bounces">(2.10)</a>, reached one bounce a frame (figure 11.5). A cache that blends each frame's
+  samples into its history with weight \(\alpha\) gets there more slowly. The blended update
+  \(\qb{C_t} = (1-\alpha)\qb{C_{t-1}} + \alpha(\qy{L_0} + T\qb{C_{t-1}})\) has the same fixed point and is the
+  damped Jacobi iteration: its error is multiplied each frame by \(I - \alpha(I - T)\), whose slowest mode shrinks by
+  the factor \(1 - \alpha(1 - r)\), with \(r\) the spectral radius of \(T\), at most the largest albedo and exactly
+  \(\rho\) in the closed box. Half the error is gone after</p>
+  $$t_{1/2} = \frac{\ln 2}{-\ln\big(1 - \alpha(1-r)\big)} \;\approx\; \frac{\ln 2}{\alpha\,(1-r)}\ \text{frames}: \tag{11.12}$$
+  <p>at \(\alpha = 0.1\), about 14 frames in a mid-grey room (\(r = 0.5\)) and 34 in one of white paint
+  (\(r = 0.8\)). Bright rooms take the longest. The blend weight makes the trade of
+  <a href="13-time.html#ema">chapter 13</a>: the history keeps a share \(\alpha/(2-\alpha)\) of one frame's
+  variance, <a href="13-time.html#ema">(13.2)</a>, and its lag grows with \(1/\alpha\). When a lamp moves, the direct term of (11.6) changes at once in new samples,
+  but the cells follow at the pace of (11.12), and the light they bounce follows a frame per bounce behind. Binder and
+  colleagues detect such changes by re-evaluating a few paths with their old random numbers,
+  <a href="13-time.html#gradient">chapter 13</a>'s temporal gradient applied to the cache, and SHaRC reserves a bit of its key for a responsive mode, which gathers the light of
+  lamps that must react quickly over a shorter window.</p>
+
+  <figure class="wide" id="fig-11-5">
+    <div class="plate">
+      <svg id="bounce-fig" viewBox="0 0 760 340" role="img" aria-label="Left: a bar chart over frames 0 to 8; each bar stacks the emitted light and one more bounce than the bar before, climbing toward the dashed limit L e over one minus rho. Right: the same climb over many frames when each frame is blended into the history with weight alpha, a slower curve, with its half-life marked."></svg>
+      <div class="controls">
+        <label>Albedo \(\rho\) <input type="range" id="bounce-rho" min="0.1" max="0.95" step="0.01" value="0.6"><output id="bounce-rho-out" for="bounce-rho">0.60</output></label>
+        <label>Blend weight \(\alpha\) <input type="range" id="bounce-alpha" min="0.02" max="1" step="0.01" value="0.1"><output id="bounce-alpha-out" for="bounce-alpha">0.10</output></label>
+      </div>
+      <p class="readout" id="bounce-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 11.5</span> When each frame's cache reads last frame's cache one bounce
+    further on, frame \(t\) holds the first \(t\) bounces (left), and the total climbs toward
+    \(L_e/(1-\rho)\); blending each frame into a history slows the climb to the half-life of (11.12) (right), most of
+    all in bright rooms.</figcaption>
+  </figure>
+
+  <h3>Why the first bounce is explicit</h3>
+  <p>A pixel never reads the cache at its own surface. Its rays travel to \(\mathbf y\) first and read the cache
+  there, and that one explicit bounce, the final gather, is what hides the cache's blur. By (11.2) the pixel's light
+  is \(\rho_{\x}\) times the mean of what its rays bring back, so an error \(\delta\qb{C}\) in one cell reaches the
+  pixel weighted by the share of the cosine-weighted hemisphere the cell fills, its form factor from \(\x\). For a
+  cell of area \(A \approx s^2\) at distance \(t\),</p>
+  $$\delta\qb{L}(\x) \approx \frac{\rho_{\x}}{\pi}\,\frac{\qo{\cos\theta_{\x}}\,\qo{\cos\theta_{\mathbf y}}\,A}{t^2}\,\delta\qb{C} \;\le\; \frac{\rho_{\x}\,s^2}{\pi\,t^2}\,\delta\qb{C}. \tag{11.13}$$
+  <p>Far away, a cell is a small part of the hemisphere: its error is diluted, and the independent errors of the
+  many cells the rays land in average down. Close by, one cell fills much of the hemisphere and its blur shows, as
+  light leaking around corners and into contact shadows. A lookup therefore needs a segment long compared with the
+  cell. SHaRC's rule, for a path that may end in the cache, is that the segment to the hit be at least a cell long,
+  and, after a glossy bounce, that the lobe's spread at the hit cover the cell:</p>
+  $$t \ge s,\qquad 2t\,\sqrt{\frac{a^2}{2\,(1-a^2)}} \;\ge\; s, \tag{11.14}$$
+  <p>with \(s\) the size of the cell at the hit and \(a\) the GGX roughness \(\alpha\) of <a href="03-microfacets.html">chapter 3</a>. A segment too
+  short continues the path and reads the cache a bounce later. A path tracer that runs in real time uses the same
+  rule to end its paths early: it follows a path for a bounce or two and then, at a vertex past the first, reads
+  the cell instead of continuing.</p>
+  <p>Figure 11.6 puts the pieces together in a flatland room, where the exact answer can be solved for: cells keyed
+  by level and facing, fed by their own rays one bounce a frame, and blended into a history.</p>
+
+  <figure class="wide" id="fig-11-6">
+    <div class="plate">
+      <svg id="flat-fig" viewBox="0 0 760 344" role="img" aria-label="A cross-section of two rooms divided by a thin wall that stops short of the ceiling, with a lamp in the left room and the eye in the right. The walls are drawn as strips of cache cells, coloured by the light each holds; cells are small near the eye and larger far from it. Beside it, a plot over frames of the cache's mean light against the exact solution, and of the light on the shaded face of the thin wall."></svg>
+      <div class="controls">
+        <label>Blend weight \(\alpha\) <input type="range" id="flat-alpha" min="0.02" max="1" step="0.01" value="0.1"><output id="flat-alpha-out" for="flat-alpha">0.10</output></label>
+        <label>Albedo \(\rho\) <input type="range" id="flat-rho" min="0.3" max="0.9" step="0.01" value="0.7"><output id="flat-rho-out" for="flat-rho">0.70</output></label>
+      </div>
+      <div class="controls">
+        <button type="button" id="flat-facing" aria-pressed="true">Facing key</button>
+        <button type="button" id="flat-levels" aria-pressed="true">Cells grow with distance</button>
+        <button type="button" id="flat-exact" aria-pressed="false">Show the exact light</button>
+        <button type="button" id="flat-move">Move the lamp</button>
+        <button type="button" id="flat-clear">Empty the cache</button>
+        <button type="button" id="flat-run" aria-pressed="true">Running</button>
+      </div>
+      <p class="readout" id="flat-readout" aria-live="off"></p>
+    </div>
+    <figcaption><span class="fn">Figure 11.6</span> A flatland cache fed by its own rays converges on the exact light
+    one bounce a frame, and follows a moved lamp at the pace its history allows (drag the lamp, or move it). Turn the
+    facing key off and the cells that straddle the thin wall average both of its faces: the shaded face glows with
+    the other room's light.</figcaption>
+  </figure>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Run-time indirect light is a few cosine-distributed rays a pixel at a reduced resolution and one reflection ray a pixel, each answered at its hit by the cache that (11.6) feeds. The cache
+    implements SHaRC's published design: cells that double in size with distance, as in (11.7), keyed by the side a
+    surface faces, with sums in fixed point, so a capture repeats bit for bit. Every ray reads its hit's cell first,
+    so a ray that lands beside a lamp brings back that place's mean light rather than one shadow ray's spike; a
+    fraction of the rays, and every ray whose cell is still empty, also compute the hit's light and add it. In a
+    closed box of glowing walls, whose exact answer is the limit of (11.11), the cache converges to that limit. The
+    path tracer's real-time mode ends its paths in a cache of the same kind.</p>
+  </div>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> A cell averages the light over its extent, weighting its
+    points by where rays happen to land rather than by area, so detail smaller than a cell is lost in what the cache
+    returns; it shows only where a ray reads a cell from close by, which is what the length condition of (11.14) is
+    there to prevent. The cache stores outgoing radiance without direction, so every hit is diffuse, as in (11.4);
+    SHaRC now offers an optional directional encoding. Its levels follow the camera, so a surface changes level as the
+    camera approaches it and the cache relearns it there. And it lags: when a lamp moves, the bounce follows over the
+    frames its history takes to turn over, one bounce deeper each frame.</p>
+  </div>
+
+  <h2 id="filtering"><span class="sn">11.5</span>Filtering estimates with heavy tails</h2>
+  <p>A few rays a pixel give a noisy image, and the noise is not the polite kind. Most rays see ordinary walls, but a
+  few land in the pool of light under a lamp, and those few return values tens or hundreds of times the rest. The
+  distribution has a heavy tail, and the tail is not an error: those rare samples carry a large share of the light.
+  Everything a denoiser does to such an estimate must keep that energy.</p>
+  <p>A two-valued model makes this exact. Let a ray find the bright patch with probability \(\qv{q}\), and let those
+  rays carry a share \(\phi\) of the mean \(\mu\): they return \(\phi\mu/\qv{q}\), the others
+  \((1-\phi)\mu/(1-\qv{q})\). The mean of \(N\) rays then has the relative standard deviation</p>
+  $$\frac{\sigma}{\mu} = \frac{\phi - \qv{q}}{\sqrt{N\,\qv{q}\,(1-\qv{q})}} \;\approx\; \frac{\phi}{\sqrt{N\,\qv{q}}}, \tag{11.15}$$
+  <p>largest when the tail is both rare and important. A wall whose bright patch is seen by 3% of rays and carries
+  44% of the light gives, at two rays a pixel, \(\sigma/\mu = 1.7\): each frame's pixel is mostly noise, and most of
+  the noise is in the rare bright frames.</p>
+
+  <h3>Accumulating over time</h3>
+  <p>The first filter is time. Each pixel's history is reprojected through the motion vectors and blended with the
+  new estimate, <a href="13-time.html">chapter 13</a>'s moving average <a href="13-time.html#ema">(13.1)</a>,</p>
+  $$h_t = (1-\alpha)\,h_{t-1} + \alpha\,x_t,\qquad \alpha = \max\!\big(1/n,\ \alpha_{\min}\big), \tag{11.16}$$
+  <p>where \(n\) counts the frames the history has lasted, so a new history starts as a true average and settles
+  into an exponential one. A history is kept only where it describes the same surface: a tap whose normal turned by
+  more than a threshold, or whose depth left the plane, is dropped. Two histories run side by side, a short one that
+  reacts and a long one that is smooth.</p>
+  <p>Temporal anti-aliasing clamps a history to the range of the current neighbourhood
+  (<a href="13-time.html#taa">chapter 13</a>), and it is tempting to clamp the long history to the range of the short
+  histories around it, a box whose top is a multiple \(c\) of their maximum (\(c = 1\) is the plain clamp). With heavy
+  tails it is wrong, and the reason can be computed. The box holds \(M\) rays: the rays a pixel takes per frame,
+  times the pixels in the neighbourhood, times the short history's frames. With probability
+  \(P_0 = (1-\qv{q})^M\) none of them saw the bright patch; the box's maximum is then near the ordinary level, at some
+  \(m_o \lt \mu\), and a history above \(c\,m_o\) is cut down to it. Otherwise the box is wide, and the history
+  relaxes toward the truth at the rate \(\alpha\). Treating each frame as one or the other, the expected history
+  settles, to first order, where</p>
+  $$\mu - \mathbb{E}[h] \;\approx\; \big(\mu - c\,m_o\big)^{+}\,\frac{(1-\alpha)\,P_0}{\alpha + (1-\alpha)\,P_0},\qquad P_0 = (1-\qv{q})^M. \tag{11.17}$$
+  <p>For the wall above, a 3 by 3 neighbourhood and a three-frame short history, \(M = 54\) and \(P_0 = 0.19\): the
+  box holds a bright ray four times in five. Yet with \(\alpha = 0.05\) the history loses four fifths of the gap
+  between the mean and the ordinary level, and in simulation about a fifth of the light. Two readings of (11.17) matter. A longer
+  history makes it worse, not better: once \(P_0\) exceeds \(\alpha\), the history lives at the clamp. And raising
+  \(c\) until \(c\,m_o \ge \mu\) is not enough, since the clamp also cuts the history's own noise whenever it rises
+  above \(c\,m_o\). It lets the history alone only when its top clears that noise too, roughly
+  \(c\,m_o \ge \mu + 2\sigma_h\), where \(\sigma_h\), the history's spread, is the \(\sigma\) of (11.15) times
+  \(\sqrt{\alpha/(2-\alpha)}\) by <a href="13-time.html#ema">(13.2)</a>. In simulation a clamp that loose (here \(c \approx 2\)) loses about a
+  percent of the light. Rarer tails lose more, since their histories are skewed and sit above that top more often:
+  about 5% when one ray in a hundred finds the patch, 9% at one in two hundred. And the clamp still catches a history
+  wrong by far more than its noise, such as the ghost of a light that went out.</p>
+
+  <h3>Spatial filtering: à-trous with edge stops</h3>
+  <p>The second filter is space: the edge-avoiding à-trous transform (<a class="cite" href="#r-dammertz10">Dammertz et
+  al. 2010</a>) with SVGF's weights (<a class="cite" href="#r-schied17">Schied et al. 2017</a>). Passes of a small
+  kernel spread their taps 1, 2, 4, … pixels apart, doubling with each pass, as
+  <a href="13-time.html#svgf">chapter 13</a> derives in <a href="13-time.html#svgf">(13.18)</a>, and each tap is weighted by how alike the two pixels'
+  depths, normals and luminances are. The depth stop measures a depth difference against what the plane's slope
+  predicts over the same offset, so that a tilted floor is not taken for an edge, and the normal stop is a power of
+  the normals' cosine:</p>
+  $$\begin{gathered}w_z(p,q) = \exp\!\Big(-\frac{|z(p)-z(q)|}{\sigma_z\,\big|\nabla z(p)\cdot(p-q)\big| + \varepsilon}\Big),\\
+    w_n(p,q) = \max\big(0,\ \n(p)\cdot\n(q)\big)^{\sigma_n}.\end{gathered}$$
+  <p>Here \(\sigma_z\) and \(\sigma_n\) set how strict each stop is. The luminance stop, <a href="13-time.html#svgf">(13.19)</a>, is scaled by the
+  pixel's estimated variance after a 3 by 3 blur. A pixel whose history has just
+  begun, uncovered by something that moved, has too few frames behind it; ReBLUR (<a class="cite" href="#r-zhdan21">Zhdan
+  2021</a>) widens its filter until the history is long enough, so a disocclusion shows a blur for a few frames
+  instead of raw noise.</p>
+  <p>The luminance stop is what fails on heavy tails. It refuses to blend a firefly with its neighbours, which keeps
+  the firefly; a bright sample that is blended spreads into a disc the width of the filter, which the long history
+  then keeps for dozens of frames; and clamping it away removes real light, as the history clamp did.</p>
+
+  <h3>Split the firefly, keep the energy</h3>
+  <p>The answer is to stop treating the bright part as noise to be removed and treat it as light to be spread.
+  Split each sample \(x\) at a threshold, a multiple \(\tau\) of its neighbourhood's level \(\bar\ell\), into a
+  base and an excess:</p>
+  $$x = \qb{b} + \qy{e},\qquad \qb{b} = \min(x,\ \tau\bar\ell),\qquad \qy{e} = x - \qb{b}. \tag{11.18}$$
+  <p>For a colour, the split scales the sample by its luminance \(\ell_x\), \(\qb{b} = x\,\min(1,\ \tau\bar\ell/\ell_x)\),
+  so the base keeps the sample's hue. The level \(\bar\ell\) must be a robust statistic, such as the neighbourhood's
+  median. A mean includes the firefly itself, which raises its own threshold: with a 3 by 3 mean,
+  \(\bar\ell \ge x/9\), so for \(\tau \ge 9\) a lone spike is never split.</p>
+  <p>The base has no fireflies left and is filtered as before. The excess is the tail alone, zero for most rays and
+  large for a few, and it needs far more rays averaged before it is smooth. By the model of (11.15), bringing its
+  noise below a fraction \(\varepsilon\) of the mean takes about</p>
+  $$N\,A\,T \;\ge\; \frac{\phi^2\,(1-\qv{q})}{\qv{q}\,\varepsilon^2} \tag{11.19}$$
+  <p>rays, with \(A\) the filter's area in pixels and \(T\) the frames its history holds. The area grows as
+  \(1/\qv{q}\): a tail ten times rarer needs a filter ten times larger in area. For the wall above, \(\varepsilon =
+  2\%\) at two rays a pixel and a 30-frame history needs a filter of some 260 pixels for the excess. If the ordinary
+  rays are spread evenly between zero and twice their mean, as in figure 11.7, those rays alone, the bulk of the
+  base, need under 5, so the excess needs some 56 times their area. It gets a history of its own and a filter many times wider than the
+  base's, which spreads its energy over a large area, where it belongs on average.</p>
+  <p>Both filters are normalised, so a flat signal keeps its level, and the base and the spread excess together
+  keep the light the samples brought, within the limits set out below. The excess comes back at the upsample as a ratio to the base, in the spirit of
+  <a class="cite" href="#r-heitz18b">Heitz, Hill and McGuire (2018)</a>: at each pixel, the base there plus the base
+  times the wide excess over the base filtered just as wide, \(\qb{b}\,(1 + \tilde{\qy{e}}/\tilde{\qb{b}})\), so the
+  spread light follows the base's own detail and a crevice keeps its darkness. The split has an offline ancestor:
+  <a class="cite" href="#r-zirr18">Zirr, Hanika and Dachsbacher (2018)</a> sort a pixel's samples by brightness into a
+  few cascades and reweight each by how often samples like it occur, with the same argument, that rejecting outliers
+  makes an image too dark. Figure 11.7 compares clamping each sample at \(\tau\) times the neighbourhood's median
+  with the split, and shows the history clamp of (11.17), on a toy wall.</p>
+
+  <figure class="wide" id="fig-11-7">
+    <div class="plate">
+      <svg id="split-fig" viewBox="0 0 760 500" role="img" aria-label="Top: how the light of one frame's pixel values is shared out by value, on a logarithmic scale; most values are ordinary, a few are bright, and the bright few carry a large share of the light. A dashed line marks the threshold; the light above it, the excess, is shaded yellow. Bottom: a one-dimensional wall of 64 pixels. Violet dots are one frame's estimates, a dashed line is the true light, and lines show each method's result after many frames: the clamped estimate settles below the truth, the split settles on it."></svg>
+      <div class="controls">
+        <button type="button" id="split-mode-sample" aria-pressed="true">Clamp each sample</button>
+        <button type="button" id="split-mode-history" aria-pressed="false">Clamp the history</button>
+        <button type="button" id="split-new">New noise</button>
+      </div>
+      <div class="controls">
+        <label>Threshold \(\tau\) <input type="range" id="split-k" min="1.5" max="16" step="0.5" value="3"><output id="split-k-out" for="split-k">3.0</output></label>
+        <label>Box top \(c\) <input type="range" id="split-c" min="1" max="4" step="0.1" value="1"><output id="split-c-out" for="split-c">1.0</output></label>
+        <label>Bright rays \(q\) <input type="range" id="split-q" min="0.005" max="0.2" step="0.005" value="0.03"><output id="split-q-out" for="split-q">3.0%</output></label>
+        <label>Their share \(\phi\) <input type="range" id="split-f" min="0.1" max="0.9" step="0.01" value="0.44"><output id="split-f-out" for="split-f">44%</output></label>
+      </div>
+      <p class="readout" id="split-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 11.7</span> Clamping a heavy-tailed estimate, sample by sample or through its
+    history, smooths it by throwing its brightest light away; splitting off the excess and spreading it wide smooths
+    it and keeps the light. Each pixel averages two rays a frame; a fraction \(q\) of rays sees a bright patch that
+    carries a share \(\phi\) of the light, and the threshold \(\tau\) multiplies the median of five neighbouring pixels.
+    In history mode the long history is clamped to \(c\) times the top of the box of its five neighbours' three-frame
+    short histories, and the dashed red line is the first-order prediction of (11.17).</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Normalisation keeps a constant image constant; it does not by
+    itself keep energy, which needs every input's weights, the way it is scattered, to sum to one as well, and
+    edge-stopped weights are not symmetric. The ratio \(\qb{b}(1 + \tilde{\qy{e}}/\tilde{\qb{b}})\) keeps energy only
+    as far as \(\tilde{\qy{e}}/\tilde{\qb{b}}\) is nearly constant across the wide kernel. And the split moves light
+    by up to the excess filter's radius: harmless for a smooth bounce, wrong for a small, genuinely bright feature in
+    the bounce, such as a lamp's glint in a glossy floor seen across the room, which comes back as a glow.</p>
+  </div>
+
+  <p>The tail has a cause. The rays of (11.2) are drawn by the cosine alone, while the integrand is
+  \(\qb{L}\,\qo{\cos\theta}\): where the light is concentrated in a small part of the hemisphere, rays find it with a
+  small probability \(\qv{q}\), and each one that does carries \(\phi/\qv{q}\) of the mean. Drawing rays in proportion
+  to \(\qb{L}\,\qo{\cos\theta}\) would make every ray return the same value, the zero-variance limit of <a href="02-rendering-equation.html">chapter 2</a>'s
+  importance sampling, and the tail would vanish. Production systems move toward that limit with what earlier frames
+  learned. GIBS guides its rays (<a class="cite" href="#r-halen21">Halén et al. 2021</a>), Lumen's screen probes
+  sample by the product of the surfaces' BRDF and the incoming light estimated from last frame's probes
+  (<a class="cite" href="#r-wright22">Wright, Narkowicz and Kelly 2022</a>), ReSTIR GI resamples the paths themselves (<a class="cite" href="#r-ouyang21">Ouyang et al. 2021</a>), and
+  path guiding learns the distribution (<a href="08-path-tracing.html#guiding">chapter 8</a>), in real time from
+  ReSTIR's own resampled paths (<a class="cite" href="#r-zeng25">Zeng et al. 2025</a>). The split treats the symptom
+  and guiding the cause, and the two combine: guided rays shrink the tail that the split must handle.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The denoiser keeps a short history and a long one, reprojected only onto
+    taps whose normals agree. It runs edge-stopped à-trous on the diffuse light
+    and on the reflection, then a joint-bilateral upsample (<a class="cite" href="#r-kopf07">Kopf et al. 2007</a>). The
+    long history is clamped only loosely, as above. Fireflies are split as in (11.18): the excess has its own history
+    and a filter far wider than the base's, and returns as a ratio to the base. A pixel whose history has just begun
+    filters wider.</p>
+  </div>
+
+  <h2 id="reflections"><span class="sn">11.6</span>Reflections</h2>
+  <p>The reflection ray is the specular half of (11.1). It leaves the surface in a direction drawn from the
+  microfacet lobe, brings back its hit's light as any indirect ray does (sections 11.2 and 11.4), and is weighted by
+  the specular albedo (11.3) and by the material's own occlusion. Because it is a ray and not a lookup into the frame,
+  it sees what the screen cannot: the back of an object, the room behind the camera, anything off screen. That is
+  why screen-space reflections, the cheap answer many engines keep as a fallback, in the stochastic form
+  <a class="cite" href="#r-stachowiak15">Stachowiak (2015)</a> gave them, have no part here.</p>
+
+  <h3>Following a reflection through time</h3>
+  <p>A reflection's history cannot be fetched through the surface's motion vectors. What a pixel shows in a mirror
+  is the reflected point \(\mathbf P\), and as the eye moves, that image moves not with the mirror's surface but with
+  \(\mathbf P\)'s mirror image, a virtual point behind the mirror on the continuation of the view ray. A planar
+  mirror preserves distances, so with \(d\) the distance from the eye \(\mathbf e\) to the surface, \(t\) the
+  reflection ray's length and \(\hat{\mathbf v}\) the view direction, the virtual point lies at</p>
+  $$\mathbf x_v = \mathbf e + (d + t)\,\hat{\mathbf v}. \tag{11.20}$$
+  <p>Projecting \(\mathbf x_v\) with last frame's camera gives where the reflection was. The surface's own motion
+  vector finds instead the same patch of mirror, which last frame reflected something else, and the history it
+  reads is a ghost (figure 11.8). NVIDIA's denoisers take the virtual point from the hit distance for exactly this
+  purpose (<a class="cite" href="#r-nvidia-nrd">NVIDIA NRD</a>). On a curved mirror the image point also moves with the
+  curvature, and (11.20) is the planar approximation; on a rough surface the reflection is spread over the lobe, the
+  virtual point is only its centre, and the surface's motion becomes the better guide.</p>
+  <p>Spatial filtering must respect the same geometry. A lobe of half-angle \(\theta_{\text{lobe}}\) spreads the
+  rays of neighbouring pixels over a disc on the reflected surface of radius about</p>
+  $$r \approx t\,\tan\theta_{\text{lobe}}, \tag{11.21}$$
+  <p>so a reflection is sharp where the reflected object touches the mirror and soft far from it. A filter scaled by
+  roughness alone blurs the contact and under-blurs the distance; scaled by roughness and hit distance, it follows
+  the reflection. The same footprint chooses the texture level at the reflection's hit, which ray cones track along
+  the ray (<a class="cite" href="#r-akenine21">Akenine-Möller et al. 2021</a>).</p>
+
+  <figure class="wide" id="fig-11-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 340" role="img" aria-label="Left: a mirror floor with a post standing on it. The eye now and the eye last frame each see the top of the post reflected at a different point of the floor, S now and S0 last frame; both view rays continue straight through the floor to the post's mirror image. Last frame, the floor point S reflected the sky instead. Right: a glossy floor before a wall; a lobe leaving the floor far from the wall spreads over a tall patch of it, while one leaving near the wall's foot covers a small patch.">
+        <path d="M20 210H430" class="surf" stroke-width="2.4"/>
+        <rect x="20" y="210" width="410" height="80" class="f-w" fill-opacity=".03"/>
+        <path d="M330 210V140" class="surf" stroke-width="3"/>
+        <path d="M330 210V280" class="s-w" stroke-width="2" stroke-dasharray="4 4" opacity=".5"/>
+        <circle cx="330" cy="150" r="5" class="f-b"/>
+        <text x="342" y="154" font-size="18" font-weight="bold">P</text>
+        <circle cx="330" cy="270" r="5" class="s-b nf" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <text x="342" y="275" font-size="18" font-weight="bold">P<tspan dy="-7" font-size="13" font-weight="normal">′</tspan></text>
+        <circle cx="90" cy="70" r="6" class="f-g"/>
+        <text x="90" y="52" class="t-g" font-size="14" text-anchor="middle">eye, now</text>
+        <circle cx="160" cy="60" r="6" class="s-g nf" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <text x="172" y="42" class="t-g" font-size="14" text-anchor="middle">last frame</text>
+        <path d="M90 70L258 210" class="s-g" stroke-width="2"/>
+        <path d="M258 210L330 150" class="s-b" stroke-width="2"/>
+        <path d="M258 210L330 270" class="s-g" stroke-width="1.6" stroke-dasharray="5 4" opacity=".85"/>
+        <path d="M160 60L281.4 210" class="s-g" stroke-width="1.3" stroke-dasharray="5 4" opacity=".6"/>
+        <path d="M281.4 210L330 150" class="s-b" stroke-width="1.3" stroke-dasharray="5 4" opacity=".6"/>
+        <path d="M160 60L258 210" class="s-r" stroke-width="1.2" stroke-dasharray="2 4" opacity=".8"/>
+        <path d="M258 210L322 112" class="s-r" stroke-width="1.2" stroke-dasharray="2 4" opacity=".8"/>
+        <text x="326" y="104" class="t-r" font-size="13">S, last frame: sky</text>
+        <circle cx="258" cy="210" r="4" class="f-w"/>
+        <circle cx="281.4" cy="210" r="4" class="s-b f-plate" stroke-width="1.6"/>
+        <text x="252" y="232" font-size="16" font-weight="bold" text-anchor="end">S</text>
+        <text x="288" y="232" font-size="16" font-weight="bold">S<tspan font-size="11" dy="4" font-weight="normal">0</tspan></text>
+        <text x="160" y="146" class="m t-g" font-size="17">d</text>
+        <text x="280" y="186" class="m t-b" font-size="17">t</text>
+        <text x="236" y="262" class="t-g" font-size="13" text-anchor="end">the virtual point lies</text>
+        <text x="236" y="279" class="t-g" font-size="13" text-anchor="end"><tspan class="m">d</tspan> + <tspan class="m">t</tspan> along the view ray</text>
+        <text x="225" y="318" class="t-m" font-size="14" text-anchor="middle">(a) the reflection moves with P<tspan dy="-5" font-size="11">′</tspan><tspan dy="5">, not with S</tspan></text>
+        <path d="M455 14V326" class="grid" stroke-width="1"/>
+        <g transform="translate(470 0)">
+          <path d="M10 210H280" class="surf" stroke-width="2.4"/>
+          <path d="M270 210V30" class="surf" stroke-width="2.4"/>
+          <path d="M40 210L270 154.5L270 33.1Z" class="f-v" fill-opacity=".14"/>
+          <path d="M40 210L270 154.5M40 210L270 33.1" class="s-v" stroke-width="1.2"/>
+          <path d="M230 210L270 200.4L270 179.2Z" class="f-v" fill-opacity=".22"/>
+          <path d="M230 210L270 200.4M230 210L270 179.2" class="s-v" stroke-width="1.2"/>
+          <path d="M270 33.1V154.5" class="s-b" stroke-width="5" opacity=".85"/>
+          <path d="M270 179.2V200.4" class="s-b" stroke-width="5" opacity=".85"/>
+          <circle cx="40" cy="210" r="4" class="f-w"/>
+          <circle cx="230" cy="210" r="4" class="f-w"/>
+          <text x="258" y="98" class="t-b" font-size="15" text-anchor="end"><tspan class="m">r</tspan> ≈ <tspan class="m">t</tspan> tan <tspan class="m">θ</tspan></text>
+          <text x="76" y="200" class="m t-v" font-size="15">θ</text>
+          <text x="60" y="232" class="t-m" font-size="13" text-anchor="middle">far: soft</text>
+          <text x="226" y="232" class="t-m" font-size="13" text-anchor="middle">near: sharp</text>
+          <text x="145" y="300" class="t-m" font-size="14" text-anchor="middle">(b) a lobe's footprint grows</text>
+          <text x="145" y="318" class="t-m" font-size="14" text-anchor="middle">with the distance to the hit</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 11.8</span> (a) The eye sees \(\mathbf P\) where the line to its mirror image
+    \(\mathbf P'\) crosses the mirror, at \(S\) now and at \(S_0\) last frame; reprojecting \(\mathbf P'\), at
+    \(d + t\) along the view ray, finds \(S_0\), while the surface's motion finds \(S\), whose history is the sky.
+    (b) The same lobe covers a patch that grows with the reflection ray's length, so a reflection hardens toward
+    contact.</figcaption>
+  </figure>
+
+  <h3>Holding a rough reflection still</h3>
+  <p>A random direction each frame makes a rough reflection shimmer as the history averages it. A fixed set of
+  directions does not: if the lobe is always sampled at the same \(k\) points, one at the centre of each of \(k\)
+  regions of equal probability (for instance the images, under the visible-normal sampler, of the centres of \(k\)
+  equal cells of the unit square), what a point reflects moves only when the view moves, and the frame holds
+  still.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Fixed points are a quadrature, not an estimator: the lobe
+    between and beyond them is never sampled. On a fairly rough, glossy floor, a small bright source just off the
+    mirror direction falls in the lobe's tail, and its reflection comes out dimmer than the path tracer's; a small
+    source inside the lobe shows as \(k\) separate images, one per point, where the path tracer draws one soft glint.
+    Random points accumulated over time converge, at the price of the shimmer. Sequences made to be accumulated and
+    filtered take a middle road: spatiotemporal blue noise (<a class="cite" href="#r-wolfe22">Wolfe et al. 2022</a>)
+    and filter-adapted samples (<a class="cite" href="#r-donnelly24">Donnelly et al. 2024</a>) converge as random points
+    do while placing each frame's error where the temporal and spatial filters remove it, so far less of it shows as
+    shimmer.</p>
+  </div>
+  <p>Where the device has no ray tracing, the reflection falls back to the split sum of <a class="cite" href="#r-karis13b">Karis
+  (2013)</a>: the environment prefiltered by the lobe at each roughness, read at the reflected direction and scaled by
+  the specular albedo, without occlusion beyond the material's own.</p>
+
+
+  <h2 id="choice"><span class="sn">11.7</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> Real-time global illumination has several living schools, and four questions tell
+  them apart: where the light is stored, what must be prepared before the game runs, what each gets wrong, and how its
+  cost grows. Probe grids that update with rays, DDGI (<a class="cite" href="#r-majercik19">Majercik et al. 2019</a>),
+  store irradiance and depth in a lattice, cheaply and smoothly, and have been scaled for production
+  (<a class="cite" href="#r-majercik21">Majercik et al. 2021</a>). Surfels, GIBS (<a class="cite" href="#r-halen21">Halén et al. 2021</a>), are spawned on the surfaces the
+  camera sees and need no preparation; Frostbite ships them at 60 frames a second on current consoles
+  (<a class="cite" href="#r-apers24">Apers 2024</a>). Unreal Engine 5's Lumen (<a class="cite" href="#r-wright21">Wright
+  2021</a>; <a class="cite" href="#r-wright22">Wright, Narkowicz and Kelly 2022</a>) combines a surface cache of the
+  scene's materials and light, built on cards fitted to each mesh, with screen-space probes and a world-space radiance
+  cache. World-space hashes need nothing prepared: SHaRC (<a class="cite" href="#r-nvidia-sharc">NVIDIA 2024</a>) and
+  the path space filtering it came from; GI-1.0, which places screen probes over one
+  (<a class="cite" href="#r-boisse22">Boissé et al. 2022</a>); and a hash grid that finds ReSTIR's neighbours in world
+  space (<a class="cite" href="#r-boisse21">Boissé 2021</a>). Neural radiance caching (<a class="cite" href="#r-muller21">Müller
+  et al. 2021</a>) trains a small network as the frames run, and is now in both vendors' SDKs, NVIDIA's still marked
+  experimental and AMD's a technical preview (<a class="cite" href="#r-nvidia-rtxgi">NVIDIA 2024</a>;
+  <a class="cite" href="#r-amd-redstone">AMD 2025</a>).</p>
+  <p>Resampling keeps no cache at all: ReSTIR GI (<a class="cite" href="#r-ouyang21">Ouyang et al. 2021</a>)
+  resamples the first bounce's paths across pixels and frames, ReSTIR PT reuses whole paths through shift mappings
+  (<a class="cite" href="#r-lin22">Lin et al. 2022</a>, <a class="cite" href="#r-lin26">2026</a>), and conditional
+  resampling adds a final gather that breaks up its correlations (<a class="cite" href="#r-kettunen23">Kettunen et al.
+  2023</a>). Radiance cascades, which give up spatial resolution for angular resolution as the distance they cover
+  grows, have reached world space by
+  keeping their probes in a sparse hash (<a class="cite" href="#r-freeman26">Freeman, Sannikov and Pitt-Francis
+  2026</a>), so the world hash and the cascade are converging. Run-time global illumination now carries whole games:
+  ray traced across the dynamic open world of Assassin's Creed Shadows (<a class="cite" href="#r-leblanc25">Leblanc and
+  Conte 2025</a>), and real time in place of baked light in idTech 8 (<a class="cite" href="#r-sousa25">Sousa
+  2025</a>).</p>
+  <p>Denoisers clean what is left. NVIDIA's two, ReBLUR (<a class="cite" href="#r-zhdan21">Zhdan 2021</a>) and
+  ReLAX (<a class="cite" href="#r-kozlowski21">Kozlowski and Cheblokov 2021</a>), keep a fast history of a few frames beside the main one to cut its lag, and both clamp the main history to a
+  box of a few standard deviations around the fast one, the clamp section 11.5 warns against for heavy tails; their
+  anti-firefly filter works only where the surrounding signal is confident
+  (<a class="cite" href="#r-nvidia-nrd">NVIDIA NRD</a>). Learned denoisers, NVIDIA's DLSS Ray
+  Reconstruction and AMD's FSR Ray Regeneration (<a class="cite" href="#r-amd-redstone">AMD 2025</a>), replace
+  the hand-written filters with a network. Table 11.1 sets the schools side by side.</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 11.1. The schools of real-time indirect light, by where the light lives, what must be prepared,
+      whether a ray that leaves the screen still gets an answer, and what each trades away. The highlighted row is the
+      school this chapter follows.</caption>
+      <thead><tr><th>School</th><th>Where the light lives</th><th>Prepared in advance</th><th>Off screen</th><th>What it trades away</th></tr></thead>
+      <tbody>
+        <tr><td>Probe grids (DDGI)</td><td>irradiance and depth in a lattice of probes</td><td>probe volumes placed over the level</td><td>yes</td><td>detail between probes; leaks where the depth test fails</td></tr>
+        <tr><td>Surfels (GIBS)</td><td>surfels on the surfaces the camera has seen</td><td>nothing</td><td>where surfels have been spawned</td><td>coverage that follows the camera</td></tr>
+        <tr><td>Surface cache and screen probes (Lumen)</td><td>cards on meshes, screen probes, a world cache</td><td>cards and distance fields for each mesh</td><td>through the surface cache</td><td>preparation of every mesh</td></tr>
+        <tr><td>Screen probes over a world hash (GI-1.0)</td><td>screen probes, and hashed cells beyond them</td><td>nothing</td><td>through the hash</td><td>detail between probes</td></tr>
+        <tr class="ours"><td>World hash (SHaRC, this chapter)</td><td>hashed cells on the surfaces rays reach</td><td>nothing</td><td>yes</td><td>blur below a cell; lag of a bounce a frame</td></tr>
+        <tr><td>Neural cache (NRC)</td><td>a small network trained every frame</td><td>nothing; it trains as it runs</td><td>yes</td><td>a stochastic fit, whose result depends on the order of its updates</td></tr>
+        <tr><td>Resampling (ReSTIR GI, PT)</td><td>nowhere: reservoirs of paths</td><td>nothing</td><td>for the paths it finds</td><td>correlated noise a denoiser must break up</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>What OHAO takes.</em> A few cosine rays a pixel at a reduced resolution and one reflection ray, each answered
+  at its hit by a radiance cache in a world-space spatial hash of SHaRC's design, integer-summed and keyed by facing,
+  that carries every bounce and is fed by the frame's own rays, which add the hit's direct light about its own
+  normal, rather than by a separate sparse update pass; and a denoiser of its own, with two histories, edge-stopped à-trous, a loose clamp, a
+  widened filter for new histories, and fireflies split rather than clamped. This runs where a scene has no bake.
+  Where a bake exists (<a href="12-baked-light.html">chapter 12</a>) the bake gives the diffuse bounce, and only the
+  reflection ray runs, reading the bake at its hit. The path tracer's real-time mode ends its paths in a cache of the
+  same kind.</p>
+  <p><em>What it leaves out.</em> Screen-space reflections and screen-space probes, which see only what the screen
+  holds; a surface cache, which needs a parameterisation of every mesh prepared in advance; neural caching, whose
+  training is a stochastic optimisation and whose result depends on the order of its updates; and ReSTIR GI, whose
+  reused paths are correlated across pixels and frames.</p>
+  <p><em>Why.</em> Split (11.1) two ways, by what changes and by what depends on the view:
+  \(\qb{L_{\text{ind}}} = \qb{L_{\text{ind},d}} + \qb{L_{\text{ind},s}}\). Over a world that holds still, the diffuse
+  part is a function of position alone, and a bake computed by the referee, the path tracer, stores it to the bake's
+  resolution; the specular part depends on \(\wo\) as well, which no bake of a function of position can hold. So
+  where a bake exists, the rays are spent where only rays can help: on reflections. Where there is none, a spatial
+  hash needs nothing prepared, no probes to place, no cards to fit to meshes, no training, and it has an answer for
+  any point a ray can hit, including geometry the camera has never seen, as good as the updates that have landed
+  there. Its cells are fine near the camera and coarse where a pixel covers more of the world, so a cell keeps
+  nearly the same size in pixels, (11.7). Its sums in fixed point make a capture repeat bit for bit, so a difference between two
+  captures is a change in the renderer, never in the order the threads ran in. And a reflection ray sees what the
+  screen cannot, so there is no fallback to look wrong when an object leaves the screen.</p>
+  <p>The price is real. The light lags a change by the history's half-life and a frame per bounce, (11.12); detail
+  below a cell is blurred, and only the explicit first bounce and the length rule, (11.13) and (11.14), keep it out
+  of sight; cells store no direction, so every hit is diffuse; levels follow the camera, so a surface is relearnt as
+  it changes level; and light is averaged across anything thinner than a cell that the facing key does not separate.
+  Each of these is a blur seen through the pixel's gather. That is the whole case for the design: nothing to prepare,
+  an answer wherever a ray can land, a frame that repeats bit for bit, and a bias kept to a blur that the pixel's
+  gather hides.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-akenine21">Tomas Akenine-Möller, Cyril Crassin, Jakub Boksansky, Laurent Belcour, Alexey Panteleev and Oli Wright. 2021. Improved shader and texture level of detail using ray cones. <i>Journal of Computer Graphics Techniques</i> 10(1), 1–24. <a href="https://jcgt.org/published/0010/01/01/">jcgt.org</a>.</li>
+      <li id="r-amd-redstone">AMD. 2025. FSR Redstone: FSR Ray Regeneration, a learned denoiser, and FSR Radiance Caching, a learned illumination cache released as a technical preview, in the AMD FSR SDK. GPUOpen: <a href="https://gpuopen.com/fidelityfx-super-resolution-4/">FSR</a>, <a href="https://gpuopen.com/amd-fsr-radiancecaching/">Radiance Caching</a>.</li>
+      <li id="r-apers24">Diede Apers. 2024. Shipping dynamic global illumination in Frostbite. <i>SIGGRAPH 2024 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-binder18">Nikolaus Binder, Sascha Fricke and Alexander Keller. 2018. Fast path space filtering by jittered spatial hashing. <i>ACM SIGGRAPH 2018 Talks.</i> <a href="https://doi.org/10.1145/3214745.3214806">doi:10.1145/3214745.3214806</a>.</li>
+      <li id="r-binder19">Nikolaus Binder, Sascha Fricke and Alexander Keller. 2019. Massively parallel path space filtering. <a href="https://arxiv.org/abs/1902.05942">arXiv:1902.05942</a>.</li>
+      <li id="r-boisse21">Guillaume Boissé. 2021. World-space spatiotemporal reservoir reuse for ray-traced global illumination. <i>SIGGRAPH Asia 2021 Technical Communications.</i> <a href="https://doi.org/10.1145/3478512.3488613">doi:10.1145/3478512.3488613</a>.</li>
+      <li id="r-boisse22">Guillaume Boissé, Sylvain Meunier, Heloise de Dinechin, Matthew Oliver, Pieterjan Bartels, Alexander Veselov, Kenta Eto and Takahiro Harada. 2022. GI-1.0: a fast scalable two-level radiance caching scheme for real-time global illumination. AMD Technical Report 22-10-9831, October 2022. Also, with seven of the authors, <a href="https://arxiv.org/abs/2310.19855">arXiv:2310.19855</a> (2023).</li>
+      <li id="r-christensen99">Per H. Christensen. 1999. Faster photon map global illumination. <i>Journal of Graphics Tools</i> 4(3), 1–10. <a href="https://doi.org/10.1080/10867651.1999.10487505">doi:10.1080/10867651.1999.10487505</a>.</li>
+      <li id="r-cohen88">Michael F. Cohen, Shenchang Eric Chen, John R. Wallace and Donald P. Greenberg. 1988. A progressive refinement approach to fast radiosity image generation. <i>Computer Graphics (SIGGRAPH '88)</i> 22(4), 75–84. <a href="https://doi.org/10.1145/378456.378487">doi:10.1145/378456.378487</a>.</li>
+      <li id="r-dammertz10">Holger Dammertz, Daniel Sewtz, Johannes Hanika and Hendrik P. A. Lensch. 2010. Edge-avoiding à-trous wavelet transform for fast global illumination filtering. <i>Proceedings of High Performance Graphics 2010.</i> <a href="https://doi.org/10.2312/EGGH/HPG10/067-075">doi:10.2312/EGGH/HPG10/067-075</a>.</li>
+      <li id="r-donnelly24">William Donnelly, Alan Wolfe, Judith Bütepage and Jon Valdés. 2024. FAST: filter-adapted spatio-temporal sampling for real-time rendering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1) (I3D 2024). <a href="https://doi.org/10.1145/3651283">doi:10.1145/3651283</a>.</li>
+      <li id="r-freeman26">Rouli Freeman, Alexander Sannikov and Joe Pitt-Francis. 2026. Split radiance cascades: real-time global illumination via sparse radiance probes. <a href="https://arxiv.org/abs/2607.20384">arXiv:2607.20384</a>.</li>
+      <li id="r-gautron20">Pascal Gautron. 2020. Real-time ray-traced ambient occlusion of complex scenes using spatial hashing. <i>ACM SIGGRAPH 2020 Talks.</i> <a href="https://doi.org/10.1145/3388767.3407375">doi:10.1145/3388767.3407375</a>.</li>
+      <li id="r-halen21">Henrik Halén, Andreas Brinck, Kyle Hayward and Xiangshun Bei. 2021. Global illumination based on surfels. <i>SIGGRAPH 2021 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-heitz18b">Eric Heitz, Stephen Hill and Morgan McGuire. 2018. Combining analytic direct illumination and stochastic shadows. <i>Proceedings of the ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D).</i></li>
+      <li id="r-jensen96">Henrik Wann Jensen. 1996. Global illumination using photon maps. <i>Rendering Techniques '96</i> (Eurographics Workshop on Rendering), Springer, 21–30. <a href="https://doi.org/10.1007/978-3-7091-7484-5_3">doi:10.1007/978-3-7091-7484-5_3</a>.</li>
+      <li id="r-karis13b">Brian Karis. 2013. Real shading in Unreal Engine 4. <i>SIGGRAPH 2013 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2013-shading-course/">Course page</a>.</li>
+      <li id="r-keller16">Alexander Keller, Ken Dahm and Nikolaus Binder. 2016. Path space filtering. In <i>Monte Carlo and Quasi-Monte Carlo Methods 2014</i>, Springer, 423–436.</li>
+      <li id="r-kettunen23">Markus Kettunen, Daqi Lin, Ravi Ramamoorthi, Thomas Bashford-Rogers and Chris Wyman. 2023. Conditional resampled importance sampling and ReSTIR. <i>SIGGRAPH Asia 2023 Conference Papers.</i> <a href="https://doi.org/10.1145/3610548.3618245">doi:10.1145/3610548.3618245</a>.</li>
+      <li id="r-kopf07">Johannes Kopf, Michael F. Cohen, Dani Lischinski and Matt Uyttendaele. 2007. Joint bilateral upsampling. <i>ACM Transactions on Graphics</i> 26(3) (SIGGRAPH 2007).</li>
+      <li id="r-kozlowski21">Pawel Kozlowski and Tim Cheblokov. 2021. ReLAX: a denoiser tailored to work with the ReSTIR algorithm. <i>GPU Technology Conference (GTC) 2021.</i></li>
+      <li id="r-leblanc25">Luc Leblanc and Melino Conte. 2025. Ray tracing the world of Assassin's Creed Shadows. <i>SIGGRAPH 2025 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-lin22">Daqi Lin, Markus Kettunen, Benedikt Bitterli, Jacopo Pantaleoni, Cem Yuksel and Chris Wyman. 2022. Generalized resampled importance sampling: foundations of ReSTIR. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-lin26">Daqi Lin, Markus Kettunen and Chris Wyman. 2026. ReSTIR PT Enhanced: algorithmic advances for faster and more robust ReSTIR path tracing. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> (I3D 2026).</li>
+      <li id="r-majercik19">Zander Majercik, Jean-Philippe Guertin, Derek Nowrouzezahrai and Morgan McGuire. 2019. Dynamic diffuse global illumination with ray-traced irradiance fields. <i>Journal of Computer Graphics Techniques</i> 8(2). <a href="https://jcgt.org/published/0008/02/01/">jcgt.org</a>.</li>
+      <li id="r-majercik21">Zander Majercik, Adam Marrs, Josef Spjut and Morgan McGuire. 2021. Scaling probe-based real-time dynamic global illumination for production. <i>Journal of Computer Graphics Techniques</i> 10(2).</li>
+      <li id="r-muller21">Thomas Müller, Fabrice Rousselle, Jan Novák and Alexander Keller. 2021. Real-time neural radiance caching for path tracing. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021).</li>
+      <li id="r-nvidia-nrd">NVIDIA. Real-time Denoisers (NRD) and their documentation. <a href="https://github.com/NVIDIA-RTX/NRD">github.com/NVIDIA-RTX/NRD</a>.</li>
+      <li id="r-nvidia-rtxgi">NVIDIA. 2024. RTX Global Illumination SDK 2.0, with the Neural Radiance Cache and the Spatially Hashed Radiance Cache. <a href="https://github.com/NVIDIA-RTX/RTXGI">github.com/NVIDIA-RTX/RTXGI</a>.</li>
+      <li id="r-nvidia-sharc">NVIDIA. 2024. Spatially Hashed Radiance Cache (SHaRC), part of the RTX Global Illumination SDK 2.0. <a href="https://github.com/NVIDIA-RTX/SHARC">github.com/NVIDIA-RTX/SHARC</a>.</li>
+      <li id="r-ouyang21">Yaobin Ouyang, Shiqiu Liu, Markus Kettunen, Matt Pharr and Jacopo Pantaleoni. 2021. ReSTIR GI: path resampling for real-time path tracing. <i>Computer Graphics Forum</i> 40(8) (HPG 2021).</li>
+      <li id="r-schied17">Christoph Schied, Anton Kaplanyan, Chris Wyman, Anjul Patney, Chakravarty R. Alla Chaitanya, John Burgess, Shiqiu Liu, Carsten Dachsbacher, Aaron Lefohn and Marco Salvi. 2017. Spatiotemporal variance-guided filtering: real-time reconstruction for path-traced global illumination. <i>Proceedings of High Performance Graphics 2017.</i> <a href="https://doi.org/10.1145/3105762.3105770">doi:10.1145/3105762.3105770</a>.</li>
+      <li id="r-sousa25">Tiago Sousa. 2025. Fast as hell: idTech8 global illumination. <i>SIGGRAPH 2025 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-stachowiak15">Tomasz Stachowiak. 2015. Stochastic screen-space reflections. <i>SIGGRAPH 2015 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-teschner03">Matthias Teschner, Bruno Heidelberger, Matthias Müller, Danat Pomeranets and Markus Gross. 2003. Optimized spatial hashing for collision detection of deformable objects. <i>Vision, Modeling, and Visualization (VMV) 2003.</i></li>
+      <li id="r-vose91">Michael D. Vose. 1991. A linear algorithm for generating random numbers with a given distribution. <i>IEEE Transactions on Software Engineering</i> 17(9).</li>
+      <li id="r-walker77">Alastair J. Walker. 1977. An efficient method for generating discrete random variables with general distributions. <i>ACM Transactions on Mathematical Software</i> 3(3).</li>
+      <li id="r-ward88">Gregory J. Ward, Francis M. Rubinstein and Robert D. Clear. 1988. A ray tracing solution for diffuse interreflection. <i>Computer Graphics (SIGGRAPH '88)</i> 22(4), 85–92. <a href="https://doi.org/10.1145/378456.378490">doi:10.1145/378456.378490</a>.</li>
+      <li id="r-wolfe22">Alan Wolfe, Nathan Morrical, Tomas Akenine-Möller and Ravi Ramamoorthi. 2022. Spatiotemporal blue noise masks. <i>Eurographics Symposium on Rendering 2022</i>. <a href="https://doi.org/10.2312/sr.20221161">doi:10.2312/sr.20221161</a>.</li>
+      <li id="r-wright21">Daniel Wright. 2021. Radiance caching for real-time global illumination. <i>SIGGRAPH 2021 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-wright22">Daniel Wright, Krzysztof Narkowicz and Patrick Kelly. 2022. Lumen: real-time global illumination in Unreal Engine 5. <i>SIGGRAPH 2022 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-zeng25">Zheng Zeng, Markus Kettunen, Chris Wyman, Lifan Wu, Ravi Ramamoorthi, Ling-Qi Yan and Daqi Lin. 2025. ReSTIR PG: path guiding with spatiotemporally resampled paths. <i>SIGGRAPH Asia 2025 Conference Papers.</i> <a href="https://doi.org/10.1145/3757377.3763813">doi:10.1145/3757377.3763813</a>.</li>
+      <li id="r-zhdan21">Dmitry Zhdan. 2021. ReBLUR: a hierarchical recurrent denoiser. In <i>Ray Tracing Gems II</i>, Apress, 823–844. <a href="https://doi.org/10.1007/978-1-4842-7185-8_49">doi:10.1007/978-1-4842-7185-8_49</a>.</li>
+      <li id="r-zirr18">Tobias Zirr, Johannes Hanika and Carsten Dachsbacher. 2018. Re-weighting firefly samples for improved finite-sample Monte Carlo estimates. <i>Computer Graphics Forum</i> 37(6), 410–421. <a href="https://doi.org/10.1111/cgf.13335">doi:10.1111/cgf.13335</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a href="10-many-lights.html"><span>Chapter 10</span>Many lights</a>
+    <a class="next" href="12-baked-light.html"><span>Chapter 12</span>Baked light</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Drawing Light: the rendering theory behind OHAO</title>
+<meta name="description" content="A book on the rendering theory behind the OHAO engine: radiometry, Monte Carlo, microfacets, Fresnel and energy, rough diffuse, layered materials, subsurface scattering, path tracing, area lights, many lights, ray-traced and baked indirect light, temporal filtering, exposure and the display, texture compression and specular anti-aliasing.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+
+<header class="hero">
+  <nav class="hero-bar" aria-label="Site">
+    <span>A book about the OHAO renderer</span>
+    <span class="hero-links"><a href="#contents">Contents</a><a href="glossary.html">Glossary</a><a href="../">OHAO showcase</a></span>
+  </nav>
+  <div class="hero-in">
+    <h1>Drawing Light</h1>
+    <p class="sub">The rendering theory behind the OHAO engine</p>
+    <div class="eq" role="math" aria-label="The rendering equation: the radiance leaving a point toward the eye equals the radiance it emits, plus the integral over the hemisphere of the surface's response, times the radiance arriving, times the cosine of the angle of arrival.">
+      <div class="eq-narrow">
+      $$
+      \begin{aligned}
+      &\underbrace{\qb{L_o}(\x,\wo)}_{\qb{\text{light leaving}}}
+      = \underbrace{\qy{L_e}(\x,\wo)}_{\qy{\text{emitted}}} \\[0.3em]
+      &\quad + \int_{\Omega}
+      \underbrace{\qp{f}(\x,\wi,\wo)}_{\qp{\text{the surface}}}\,
+      \underbrace{\qb{L_i}(\x,\wi)}_{\qb{\text{light arriving}}} \\[0.3em]
+      &\qquad\quad \underbrace{\qo{(\n\cdot\omega_i)}}_{\qo{\text{foreshortening}}}
+      \,\dd\wi
+      \end{aligned}
+      $$
+      </div>
+      <div class="eq-wide">
+      $$
+      \underbrace{\qb{L_o}(\x,\wo)}_{\qb{\text{light leaving}}}
+      \;=\; \underbrace{\qy{L_e}(\x,\wo)}_{\qy{\text{emitted}}}
+      \;+\; \int_{\Omega}
+      \underbrace{\qp{f}(\x,\wi,\wo)}_{\qp{\text{the surface}}}\;
+      \underbrace{\qb{L_i}(\x,\wi)}_{\qb{\text{light arriving}}}\;
+      \underbrace{\qo{(\n\cdot\omega_i)}}_{\qo{\text{foreshortening}}}
+      \,\dd\wi
+      $$
+      </div>
+    </div>
+    <p class="eq-note">Every chapter of this book is about one term of this equation, or about how to estimate it
+    sixty times a second.</p>
+  </div>
+</header>
+
+<main class="page" id="main">
+  <figure class="wide" style="margin-top:2.6rem">
+    <div class="plate">
+      <div class="split">
+        <img src="images/glass_pt.jpg" alt="Five spheres in front of a coloured wall, path traced and not yet converged: clear glass, frosted glass, amber glass, a thin-walled bubble with a thin film, and dark anodised metal." width="1280" height="720">
+        <div class="over"><img src="images/glass_deferred.jpg" alt="" width="1280" height="720"></div>
+        <span class="rule"></span>
+        <span class="knob" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6L3 12L9 18M15 6L21 12L15 18" fill="none" stroke="#e6eaf2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="tag l">Real-time frame</span>
+        <span class="tag r">Path traced</span>
+        <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Divider between the real-time frame, on the left, and the path-traced reference, on the right">
+      </div>
+    </div>
+    <figcaption>The same glass, drawn by OHAO's real-time frame on the left and by its path tracer on the right,
+    before convergence and with no denoiser. The path tracer is the reference the real-time frame is judged against
+    (<a href="02-rendering-equation.html#referee">chapter 2</a>). Drag the divider.</figcaption>
+  </figure>
+
+  <p>This book explains the rendering techniques behind OHAO, a real-time engine with a hybrid renderer: a
+  rasterised frame whose shadows and reflections are ray traced and whose bounce light is either baked by a path
+  tracer or traced as the frame runs, beside a path tracer that serves as its reference. The engine's source is
+  private. The ideas are not, and they are what this book is about, so it holds mathematics, prose and figures,
+  and no code. The renders are on the <a href="../">OHAO showcase</a>.</p>
+
+  <p>Each chapter takes one part of the renderer and teaches the current best methods for it: the physics they
+  rest on, the mathematics that turns that physics into an estimate, where the estimate is exact and where it is
+  approximate, and the papers and talks they come from. Each then ends with the state of the art and OHAO's
+  choice: what the field does, what the engine takes, what it leaves out, and why.</p>
+
+  <p>You will need the calculus of several variables, vectors, and a first course in probability. Results are
+  derived where a derivation fits on the page, and cited where it would not. Many figures are computed in your
+  browser as you read and answer to their controls. The <a href="glossary.html">glossary</a> defines
+  the book's terms and symbols, each with a link to the place it is introduced.</p>
+
+  <h2 id="colours">How to read the colours</h2>
+  <p>A colour names a quantity, in the equations and in the figures alike, so that a figure and the equation
+  beside it can be read together.</p>
+  <ul class="legend">
+    <li><span class="sw b"></span><span class="qb">Radiance</span>, \(\qb{L}\)</li>
+    <li><span class="sw y"></span><span class="qy">Light</span>: emitters and the direction \(\wi\) toward them</li>
+    <li><span class="sw g"></span><span class="qg">The viewer</span>: the direction \(\wo\) toward the eye</li>
+    <li><span class="sw p"></span><span class="qp">The surface's response</span>, the BSDF \(\qp{f}\) and Fresnel \(\qp{F}\)</li>
+    <li><span class="sw o"></span><span class="qo">Geometry</span>: cosines, masking and the geometry term</li>
+    <li><span class="sw v"></span><span class="qv">Probability</span>: densities \(\qv{p}\) and samples</li>
+    <li><span class="sw r"></span><span class="qr">Microfacets</span>: the normal \(\qr{\mathbf m}\), the half vector \(\qr{\mathbf h}\) and their distribution \(\qr{D}\)</li>
+    <li><span class="sw t"></span><span class="qt">Albedo</span>: the share of light a surface returns, \(\qt{E}\)</li>
+  </ul>
+
+  <div class="contents" id="contents">
+    <h2>Contents</h2>
+    <!--CONTENTS-->
+    <section class="part" aria-labelledby="part1">
+      <h2 id="part1">Part one: light and its measure</h2>
+      <ol>
+        <li>
+          <a class="ch" href="01-light.html"><span class="n">1</span><span class="t">Light and its measure</span>
+          <span class="d">Flux, solid angle, irradiance and radiance; why radiance is constant along a ray and why a camera measures it; photometry, colour and metamerism; point, sphere, spot and directional lights, and a range for each.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 1">
+            <li><a href="01-light.html#flux"><span class="sn">1.1</span>Energy and power</a></li>
+            <li><a href="01-light.html#solid-angle"><span class="sn">1.2</span>Solid angle</a></li>
+            <li><a href="01-light.html#irradiance"><span class="sn">1.3</span>Irradiance and intensity</a></li>
+            <li><a href="01-light.html#radiance"><span class="sn">1.4</span>Radiance</a></li>
+            <li><a href="01-light.html#invariance"><span class="sn">1.5</span>Radiance is constant along a ray</a></li>
+            <li><a href="01-light.html#hemisphere"><span class="sn">1.6</span>From radiance to irradiance</a></li>
+            <li><a href="01-light.html#camera"><span class="sn">1.7</span>What a camera measures</a></li>
+            <li><a href="01-light.html#photometry"><span class="sn">1.8</span>Colour and the photometric units</a></li>
+            <li><a href="01-light.html#lights"><span class="sn">1.9</span>The lights of a renderer</a></li>
+            <li><a href="01-light.html#choice"><span class="sn">1.10</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="02-rendering-equation.html"><span class="n">2</span><span class="t">The rendering equation</span>
+          <span class="d">The balance of light at a surface and its series of bounces, what a pixel measures, Monte Carlo and its error bars, random walks and roulette, low-discrepancy points, and the path tracer as referee.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 2">
+            <li><a href="02-rendering-equation.html#bsdf"><span class="sn">2.1</span>How a surface scatters: the BSDF</a></li>
+            <li><a href="02-rendering-equation.html#equation"><span class="sn">2.2</span>The rendering equation</a></li>
+            <li><a href="02-rendering-equation.html#bounces"><span class="sn">2.3</span>The bounces: a Neumann series</a></li>
+            <li><a href="02-rendering-equation.html#measurement"><span class="sn">2.4</span>What a pixel measures</a></li>
+            <li><a href="02-rendering-equation.html#monte-carlo"><span class="sn">2.5</span>Monte Carlo integration</a></li>
+            <li><a href="02-rendering-equation.html#importance"><span class="sn">2.6</span>Drawing samples, and drawing them where they count</a></li>
+            <li><a href="02-rendering-equation.html#walk"><span class="sn">2.7</span>From the series to a random walk</a></li>
+            <li><a href="02-rendering-equation.html#qmc"><span class="sn">2.8</span>Better than independent: stratified and low-discrepancy points</a></li>
+            <li><a href="02-rendering-equation.html#referee"><span class="sn">2.9</span>The referee</a></li>
+            <li><a href="02-rendering-equation.html#choice"><span class="sn">2.10</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+      </ol>
+    </section>
+    <section class="part" aria-labelledby="part2">
+      <h2 id="part2">Part two: surfaces</h2>
+      <ol>
+        <li>
+          <a class="ch" href="03-microfacets.html"><span class="n">3</span><span class="t">Microfacets</span>
+          <span class="d">GGX and its tail, Smith masking derived and correlated, the weak white furnace, sampling the visible normals within bounds, and rough refraction with masking through the surface.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 3">
+            <li><a href="03-microfacets.html#statistics"><span class="sn">3.1</span>A surface as statistics</a></li>
+            <li><a href="03-microfacets.html#ndf"><span class="sn">3.2</span>The distribution of normals</a></li>
+            <li><a href="03-microfacets.html#brdf"><span class="sn">3.3</span>The microfacet BRDF</a></li>
+            <li><a href="03-microfacets.html#masking"><span class="sn">3.4</span>Masking and shadowing</a></li>
+            <li><a href="03-microfacets.html#vndf"><span class="sn">3.5</span>Sampling the visible normals</a></li>
+            <li><a href="03-microfacets.html#refraction"><span class="sn">3.6</span>Rough refraction</a></li>
+            <li><a href="03-microfacets.html#choice"><span class="sn">3.7</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="04-fresnel-and-energy.html"><span class="n">4</span><span class="t">Fresnel, metals and lost energy</span>
+          <span class="d">Fresnel for dielectrics and conductors, the F82-tint model, and putting back the energy single scattering loses, judged against the exact random walk.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 4">
+            <li><a href="04-fresnel-and-energy.html#dielectric"><span class="sn">4.1</span>Fresnel at a smooth interface</a></li>
+            <li><a href="04-fresnel-and-energy.html#schlick"><span class="sn">4.2</span>Schlick's approximation</a></li>
+            <li><a href="04-fresnel-and-energy.html#conductors"><span class="sn">4.3</span>Conductors</a></li>
+            <li><a href="04-fresnel-and-energy.html#f82"><span class="sn">4.4</span>The F82-tint model</a></li>
+            <li><a href="04-fresnel-and-energy.html#lost"><span class="sn">4.5</span>The energy single scattering loses</a></li>
+            <li><a href="04-fresnel-and-energy.html#kulla-conty"><span class="sn">4.6</span>Kulla and Conty's multiple-scattering lobe</a></li>
+            <li><a href="04-fresnel-and-energy.html#turquin"><span class="sn">4.7</span>Turquin's scaling</a></li>
+            <li><a href="04-fresnel-and-energy.html#glass"><span class="sn">4.8</span>Glass, and brushed metal</a></li>
+            <li><a href="04-fresnel-and-energy.html#choice"><span class="sn">4.9</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="05-rough-diffuse.html"><span class="n">5</span><span class="t">Rough diffuse</span>
+          <span class="d">From Lambert to Oren–Nayar to EON, a rough diffuse BRDF that preserves energy, and how to sample it.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 5">
+            <li><a href="05-rough-diffuse.html#lambert"><span class="sn">5.1</span>Lambert, and what it misses</a></li>
+            <li><a href="05-rough-diffuse.html#grooves"><span class="sn">5.2</span>Grooves</a></li>
+            <li><a href="05-rough-diffuse.html#oren-nayar"><span class="sn">5.3</span>Oren and Nayar</a></li>
+            <li><a href="05-rough-diffuse.html#fujii"><span class="sn">5.4</span>Fujii's improvement</a></li>
+            <li><a href="05-rough-diffuse.html#eon"><span class="sn">5.5</span>EON: giving the energy back</a></li>
+            <li><a href="05-rough-diffuse.html#sampling"><span class="sn">5.6</span>Sampling EON</a></li>
+            <li><a href="05-rough-diffuse.html#environment"><span class="sn">5.7</span>Under environment light</a></li>
+            <li><a href="05-rough-diffuse.html#others"><span class="sn">5.8</span>Other rough diffuse models</a></li>
+            <li><a href="05-rough-diffuse.html#choice"><span class="sn">5.9</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="06-layers.html"><span class="n">6</span><span class="t">Layers</span>
+          <span class="d">OpenPBR Surface's stack: the adding equation and albedo scaling, a clear coat with Saunderson darkening and its exact solution, fuzz from linearly transformed cosines, and thin-film interference integrated in Fourier space.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 6">
+            <li><a href="06-layers.html#openpbr"><span class="sn">6.1</span>One material for every renderer</a></li>
+            <li><a href="06-layers.html#stack"><span class="sn">6.2</span>The stack</a></li>
+            <li><a href="06-layers.html#adding"><span class="sn">6.3</span>Adding layers</a></li>
+            <li><a href="06-layers.html#coat"><span class="sn">6.4</span>The coat</a></li>
+            <li><a href="06-layers.html#fuzz"><span class="sn">6.5</span>Fuzz: sheen from fibres</a></li>
+            <li><a href="06-layers.html#thin-film"><span class="sn">6.6</span>Thin films</a></li>
+            <li><a href="06-layers.html#thin-walled"><span class="sn">6.7</span>Thin walls: the incoherent film</a></li>
+            <li><a href="06-layers.html#anisotropy"><span class="sn">6.8</span>Anisotropy</a></li>
+            <li><a href="06-layers.html#choice"><span class="sn">6.9</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="07-subsurface.html"><span class="n">7</span><span class="t">Light beneath the surface</span>
+          <span class="d">Radiative transfer and the similarity relation, the diffusion dipole derived, Burley's profile and its exact inverse, screen-space scattering and why it cannot be separable, the random walk with van de Hulst's inversion and spectral MIS, and thin sheets.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 7">
+            <li><a href="07-subsurface.html#medium"><span class="sn">7.1</span>Light in a medium</a></li>
+            <li><a href="07-subsurface.html#bssrdf"><span class="sn">7.2</span>The BSSRDF</a></li>
+            <li><a href="07-subsurface.html#dipole"><span class="sn">7.3</span>Diffusion and the dipole</a></li>
+            <li><a href="07-subsurface.html#burley"><span class="sn">7.4</span>Burley's normalised diffusion</a></li>
+            <li><a href="07-subsurface.html#screen-space"><span class="sn">7.5</span>Subsurface scattering on the screen</a></li>
+            <li><a href="07-subsurface.html#walk"><span class="sn">7.6</span>The random walk</a></li>
+            <li><a href="07-subsurface.html#sheet"><span class="sn">7.7</span>Thin sheets</a></li>
+            <li><a href="07-subsurface.html#choice"><span class="sn">7.8</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+      </ol>
+    </section>
+    <section class="part" aria-labelledby="part3">
+      <h2 id="part3">Part three: transport</h2>
+      <ol>
+        <li>
+          <a class="ch" href="08-path-tracing.html"><span class="n">8</span><span class="t">Path tracing</span>
+          <span class="d">The integral over paths, next-event estimation and multiple importance sampling, a path tracer in flatland, lights by power, glass, caustics a camera path cannot find, and path guiding.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 8">
+            <li><a href="08-path-tracing.html#paths"><span class="sn">8.1</span>The integral over paths</a></li>
+            <li><a href="08-path-tracing.html#bsdf"><span class="sn">8.2</span>Growing a path by sampling the BSDF</a></li>
+            <li><a href="08-path-tracing.html#nee"><span class="sn">8.3</span>Next-event estimation</a></li>
+            <li><a href="08-path-tracing.html#mis"><span class="sn">8.4</span>Multiple importance sampling</a></li>
+            <li><a href="08-path-tracing.html#length"><span class="sn">8.5</span>How long a path runs</a></li>
+            <li><a href="08-path-tracing.html#estimator"><span class="sn">8.6</span>The whole estimator</a></li>
+            <li><a href="08-path-tracing.html#power"><span class="sn">8.7</span>Lights in proportion to their power</a></li>
+            <li><a href="08-path-tracing.html#environment"><span class="sn">8.8</span>The environment</a></li>
+            <li><a href="08-path-tracing.html#glass"><span class="sn">8.9</span>Glass</a></li>
+            <li><a href="08-path-tracing.html#caustics"><span class="sn">8.10</span>Light a camera path cannot find</a></li>
+            <li><a href="08-path-tracing.html#guiding"><span class="sn">8.11</span>Path guiding</a></li>
+            <li><a href="08-path-tracing.html#choice"><span class="sn">8.12</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="09-area-lights.html"><span class="n">9</span><span class="t">Area lights</span>
+          <span class="d">Lambert's edge sum and the horizon, linearly transformed cosines for glossy lobes, representative points for spheres, and the map of methods.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 9">
+            <li><a href="09-area-lights.html#integral"><span class="sn">9.1</span>The integral over a light</a></li>
+            <li><a href="09-area-lights.html#polygon"><span class="sn">9.2</span>A polygon's irradiance</a></li>
+            <li><a href="09-area-lights.html#horizon"><span class="sn">9.3</span>The horizon</a></li>
+            <li><a href="09-area-lights.html#ltc"><span class="sn">9.4</span>Glossy surfaces: linearly transformed cosines</a></li>
+            <li><a href="09-area-lights.html#sphere"><span class="sn">9.5</span>Spheres: the representative point</a></li>
+            <li><a href="09-area-lights.html#choice"><span class="sn">9.6</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="10-many-lights.html"><span class="n">10</span><span class="t">Many lights</span>
+          <span class="d">Clustered sums, ray-traced shadows shared through channels coloured by a conflict graph, where the noise of each estimator lives, resampling, ReSTIR's reuse with pairwise MIS, and MegaLights.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 10">
+            <li><a href="10-many-lights.html#problem"><span class="sn">10.1</span>The many-lights problem</a></li>
+            <li><a href="10-many-lights.html#clustered"><span class="sn">10.2</span>Exact sums over short lists</a></li>
+            <li><a href="10-many-lights.html#shadows"><span class="sn">10.3</span>Visibility, lamp by lamp</a></li>
+            <li><a href="10-many-lights.html#noise"><span class="sn">10.4</span>Where the noise lives</a></li>
+            <li><a href="10-many-lights.html#ris"><span class="sn">10.5</span>Resampled importance sampling</a></li>
+            <li><a href="10-many-lights.html#restir"><span class="sn">10.6</span>Reuse across pixels and frames: ReSTIR</a></li>
+            <li><a href="10-many-lights.html#selection"><span class="sn">10.7</span>Choosing lights without reuse</a></li>
+            <li><a href="10-many-lights.html#choice"><span class="sn">10.8</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="11-indirect-light.html"><span class="n">11</span><span class="t">Indirect light in real time</span>
+          <span class="d">A few rays a pixel, a radiance cache in a spatial hash that learns a bounce a frame, filtering estimates with heavy tails, and following a reflection through time.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 11">
+            <li><a href="11-indirect-light.html#integral"><span class="sn">11.1</span>A few rays a pixel</a></li>
+            <li><a href="11-indirect-light.html#hits"><span class="sn">11.2</span>What a ray brings back</a></li>
+            <li><a href="11-indirect-light.html#cache"><span class="sn">11.3</span>A radiance cache in a spatial hash</a></li>
+            <li><a href="11-indirect-light.html#bounces"><span class="sn">11.4</span>Every bounce, one frame at a time</a></li>
+            <li><a href="11-indirect-light.html#filtering"><span class="sn">11.5</span>Filtering estimates with heavy tails</a></li>
+            <li><a href="11-indirect-light.html#reflections"><span class="sn">11.6</span>Reflections</a></li>
+            <li><a href="11-indirect-light.html#choice"><span class="sn">11.7</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="12-baked-light.html"><span class="n">12</span><span class="t">Baked light</span>
+          <span class="d">Lightmaps that store two moments, linear in the light, read as a hemisphere light and a highlight direction; probe grids with depth moments; occlusion by what moves.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 12">
+            <li><a href="12-baked-light.html#split"><span class="sn">12.1</span>What is baked, and what is not</a></li>
+            <li><a href="12-baked-light.html#question"><span class="sn">12.2</span>The question a texel must answer</a></li>
+            <li><a href="12-baked-light.html#bases"><span class="sn">12.3</span>What a texel can store</a></li>
+            <li><a href="12-baked-light.html#gather"><span class="sn">12.4</span>Gathering a texel</a></li>
+            <li><a href="12-baked-light.html#tilted"><span class="sn">12.5</span>Reading at a tilted normal</a></li>
+            <li><a href="12-baked-light.html#linear"><span class="sn">12.6</span>Storing it linearly</a></li>
+            <li><a href="12-baked-light.html#probes"><span class="sn">12.7</span>Probe grids</a></li>
+            <li><a href="12-baked-light.html#ao"><span class="sn">12.8</span>Occlusion by what moves</a></li>
+            <li><a href="12-baked-light.html#choice"><span class="sn">12.9</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+      </ol>
+    </section>
+    <section class="part" aria-labelledby="part4">
+      <h2 id="part4">Part four: the image</h2>
+      <ol>
+        <li>
+          <a class="ch" href="13-time.html"><span class="n">13</span><span class="t">Time</span>
+          <span class="d">The optimal blend weight, the blur reprojection compounds, temporal anti-aliasing and upsampling, variance-guided filtering, the temporal gradient that tells a history to let go, and learned reconstruction.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 13">
+            <li><a href="13-time.html#ema"><span class="sn">13.1</span>Borrowing from the past</a></li>
+            <li><a href="13-time.html#reprojection"><span class="sn">13.2</span>Following a surface</a></li>
+            <li><a href="13-time.html#taa"><span class="sn">13.3</span>Temporal anti-aliasing</a></li>
+            <li><a href="13-time.html#upsampling"><span class="sn">13.4</span>Rendering fewer pixels</a></li>
+            <li><a href="13-time.html#svgf"><span class="sn">13.5</span>Denoising with variance: SVGF</a></li>
+            <li><a href="13-time.html#gradient"><span class="sn">13.6</span>When the past is wrong: the temporal gradient</a></li>
+            <li><a href="13-time.html#reuse"><span class="sn">13.7</span>Two ways to reuse the past</a></li>
+            <li><a href="13-time.html#choice"><span class="sn">13.8</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="14-display.html"><span class="n">14</span><span class="t">Exposure and the display</span>
+          <span class="d">A camera's exposure from radiometry, metering and local exposure, bloom that moves light, tone curves from ACES to Gran Turismo 7's operator, SDR and HDR encoding, and dither.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 14">
+            <li><a href="14-display.html#referred"><span class="sn">14.1</span>Scene-referred and display-referred</a></li>
+            <li><a href="14-display.html#exposure"><span class="sn">14.2</span>Exposure from a physical camera</a></li>
+            <li><a href="14-display.html#metering"><span class="sn">14.3</span>Metering and adaptation</a></li>
+            <li><a href="14-display.html#local"><span class="sn">14.4</span>Local exposure</a></li>
+            <li><a href="14-display.html#bloom"><span class="sn">14.5</span>Bloom</a></li>
+            <li><a href="14-display.html#curves"><span class="sn">14.6</span>Tone curves</a></li>
+            <li><a href="14-display.html#gt7"><span class="sn">14.7</span>Gran Turismo 7's operator</a></li>
+            <li><a href="14-display.html#pixel"><span class="sn">14.8</span>Gamut and encoding</a></li>
+            <li><a href="14-display.html#dither"><span class="sn">14.9</span>Dither</a></li>
+            <li><a href="14-display.html#choice"><span class="sn">14.10</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="15-bc6h.html"><span class="n">15</span><span class="t">Compressing light</span>
+          <span class="d">BC6H: the half float as a logarithm, what each of the fourteen modes can hold, a real-time encoder's search, and where the field encodes its maps.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 15">
+            <li><a href="15-bc6h.html#cost"><span class="sn">15.1</span>What a high-dynamic-range texture costs</a></li>
+            <li><a href="15-bc6h.html#half"><span class="sn">15.2</span>A half float is a logarithm in disguise</a></li>
+            <li><a href="15-bc6h.html#block"><span class="sn">15.3</span>The block</a></li>
+            <li><a href="15-bc6h.html#decode"><span class="sn">15.4</span>Decoding, exactly</a></li>
+            <li><a href="15-bc6h.html#modes"><span class="sn">15.5</span>What each mode can hold</a></li>
+            <li><a href="15-bc6h.html#encode"><span class="sn">15.6</span>Encoding is a search</a></li>
+            <li><a href="15-bc6h.html#choice"><span class="sn">15.7</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+        <li>
+          <a class="ch" href="16-specular-aa.html"><span class="n">16</span><span class="t">Specular anti-aliasing</span>
+          <span class="d">Widening the normal distribution by what a pixel covers, in two halves that add, roughness mips and screen-space derivatives; and alpha mips that keep their coverage.</span></a>
+          <ol class="secs" aria-label="Sections of chapter 16">
+            <li><a href="16-specular-aa.html#sparkle"><span class="sn">16.1</span>Why highlights sparkle</a></li>
+            <li><a href="16-specular-aa.html#filtering"><span class="sn">16.2</span>Filtering a distribution of normals</a></li>
+            <li><a href="16-specular-aa.html#mips"><span class="sn">16.3</span>The texture side: roughness in the mips</a></li>
+            <li><a href="16-specular-aa.html#geometry"><span class="sn">16.4</span>The geometric side: what the pixel covers</a></li>
+            <li><a href="16-specular-aa.html#alpha"><span class="sn">16.5</span>A neighbour: coverage in alpha-tested mips</a></li>
+            <li><a href="16-specular-aa.html#choice"><span class="sn">16.6</span>The state of the art, and OHAO's choice</a></li>
+          </ol>
+        </li>
+      </ol>
+    </section>
+    <!--/CONTENTS-->
+  </div>
+
+  <h2 id="figures">Figures to try</h2>
+  <p>One figure from each chapter that answers to its controls, as a way into the book.</p>
+  <ol class="figlist">
+    <li><a href="01-light.html#fig-1-6"><span class="n">1.6</span>A sphere light as Nusselt saw it: the shadow it casts on the disc is its irradiance, clipped at the horizon</a></li>
+    <li><a href="02-rendering-equation.html#fig-2-9"><span class="n">2.9</span>Random walks in a flatland room, ended by roulette or by a cap, against the exact answer</a></li>
+    <li><a href="03-microfacets.html#fig-3-7"><span class="n">3.7</span>Sampling the visible normals from a spherical cap, full and bounded</a></li>
+    <li><a href="04-fresnel-and-energy.html#fig-4-7"><span class="n">4.7</span>The energy ledger of a rough metal in a white furnace, by each method and by the random walk</a></li>
+    <li><a href="05-rough-diffuse.html#fig-5-1"><span class="n">5.1</span>Lambert, Fujii, EON and the Moon&rsquo;s law on four spheres, with a white furnace to switch on</a></li>
+    <li><a href="06-layers.html#fig-6-8"><span class="n">6.8</span>A thin film's colour against its thickness, at three wavelengths, spectrally and in Fourier space</a></li>
+    <li><a href="07-subsurface.html#fig-7-7"><span class="n">7.7</span>Random walks below a surface becoming Burley's profile</a></li>
+    <li><a href="08-path-tracing.html#fig-8-3"><span class="n">8.3</span>A path tracer in flatland, with five estimators, a sun through an opening and a glass ball</a></li>
+    <li><a href="09-area-lights.html#fig-9-3"><span class="n">9.3</span>A rectangular light sinking through the horizon, and what the edge sum does there</a></li>
+    <li><a href="10-many-lights.html#fig-10-3"><span class="n">10.3</span>Lamps sharing shadow channels, coloured live by a conflict graph</a></li>
+    <li><a href="11-indirect-light.html#fig-11-6"><span class="n">11.6</span>A radiance cache that learns a bounce a frame, checked against the exact solution</a></li>
+    <li><a href="12-baked-light.html#fig-12-7"><span class="n">12.7</span>How probes beside a wall leak light, and what each fix does</a></li>
+    <li><a href="13-time.html#fig-13-5"><span class="n">13.5</span>Clamping against clipping a history to its neighbourhood's colours</a></li>
+    <li><a href="14-display.html#fig-14-10"><span class="n">14.10</span>Gran Turismo 7's tone curve on logarithmic axes, for any display's peak</a></li>
+    <li><a href="15-bc6h.html#fig-15-8"><span class="n">15.8</span>A sky encoded to BC6H in the page, decoded exactly and inspected block by block</a></li>
+    <li><a href="16-specular-aa.html#fig-16-1"><span class="n">16.1</span>Sun on wavy water, unfiltered, filtered three ways, and converged</a></li>
+  </ol>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

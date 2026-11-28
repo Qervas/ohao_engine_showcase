@@ -1,0 +1,1191 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Path tracing | Drawing Light</title>
+<meta name="description" content="Path tracing: the integral over paths, BSDF sampling and why it makes fireflies, next-event estimation, multiple importance sampling and its optimality, Russian roulette, the whole estimator in a flatland tracer, lights by power, the environment, glass, caustics a camera path cannot find, light tracing and manifold solvers, and path guiding.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch08.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 8</p>
+    <h1>Path tracing</h1>
+    <p class="lede">A path tracer estimates the rendering equation in the most direct way there is: it follows light
+    backwards from the camera, one random path at a time, and asks the lights at every bounce. It is slow, it is
+    simple, and it is right, which is why OHAO keeps one as the reference its real-time frame is judged against.
+    This chapter builds it: the integral over paths, the two ways of finding a light, the weights that combine
+    them, and the light a camera path can never find.</p>
+  </header>
+
+  <h2 id="paths"><span class="sn">8.1</span>The integral over paths</h2>
+  <p>The rendering equation of <a href="02-rendering-equation.html">chapter 2</a> is recursive: the radiance
+  arriving at one point is the radiance leaving another. To unroll it, first change what it integrates over. A small
+  patch \(\dd A(\mathbf y)\) at distance \(r\) from \(\x\), tilted by \(\theta_{\mathbf y}\) from the line between
+  them, fills the solid angle \(\dd\omega=|\cos\theta_{\mathbf y}|\,\dd A(\mathbf y)/r^2\) seen from \(\x\), by
+  equation <a href="01-light.html#solid-angle">(1.1)</a>. The integral over directions at \(\x\) can then be written over the surfaces \(\mathcal M\) of the
+  scene instead, provided a visibility term removes the points \(\x\) cannot see. This is the equation's area form:</p>
+  $$\qb{L}(\x'\to\x)=\qy{L_e}(\x'\to\x)+\int_{\mathcal M}\qp{f}(\x''\to\x'\to\x)\,\qb{L}(\x''\to\x')\,
+    \qo{G}(\x'\leftrightarrow\x'')\,\dd A(\x''), \tag{8.1}$$
+  <p>where \(f(\x''\to\x'\to\x)\) is the BSDF at \(\x'\) for light arriving from \(\x''\) and leaving toward \(\x\),
+  and the geometry term collects the rendering equation's cosine, the change of measure and the visibility:</p>
+  $$\qo{G}(\x\leftrightarrow\mathbf y)=V(\x\leftrightarrow\mathbf y)\,
+    \frac{|\cos\theta_{\x}|\,|\cos\theta_{\mathbf y}|}{\|\x-\mathbf y\|^2}. \tag{8.2}$$
+  <p>\(V\) is 1 if the two points see each other and 0 if not, and each angle is measured from its point's normal.
+  Substitute (8.1) into itself, again and again, and the radiance through a pixel becomes a sum over paths of every
+  length (Veach <a class="cite" href="#r-veach97">1997</a>). Number a path's vertices from the camera: \(\x_0\) on
+  the lens, \(\x_1\) the surface the pixel sees, and \(\x_k\) on an emitter. For a pinhole camera and one point in
+  the pixel, which fixes \(\x_1\),</p>
+  $$\begin{aligned}\qb{L}(\x_1\to\x_0)&=\sum_{k\ge1}\int_{\mathcal M^{k-1}} C(\bar{\x})\;\dd A(\x_2)\cdots\dd A(\x_k),\\
+    C(\bar{\x})&=\qy{L_e}(\x_k\to\x_{k-1})\prod_{i=1}^{k-1}
+    \qp{f}(\x_{i+1}\to\x_i\to\x_{i-1})\,\qo{G}(\x_i\leftrightarrow\x_{i+1}).\end{aligned} \tag{8.3}$$
+  <p>\(C(\bar{\x})\) is the path's <em id="def-contribution">contribution</em>: what light emitted at \(\x_k\) delivers to the camera
+  along \(\bar{\x}=(\x_0,\dots,\x_k)\), through \(k-1\) scatterings. The \(k=1\) term is an emitter the camera sees
+  directly. Veach writes the same integral from the light's end and includes the camera's own response and the first
+  edge, \(\x_0\) to \(\x_1\) (section 8.10 needs them). Either way it is one integral, of a contribution over the space
+  of all paths, and Monte Carlo estimates it by drawing a path with some density and dividing:</p>
+  $$\frac{C(\bar{\x})}{\qv{p}(\bar{\x})},\qquad
+    \qv{p}(\bar{\x})=\qv{p_A}(\x_2)\,\qv{p_A}(\x_3\mid\x_2)\cdots\qv{p_A}(\x_k\mid\x_2,\dots,\x_{k-1}). \tag{8.4}$$
+  <p>A path built one vertex at a time has the product of the area densities with which each vertex was chosen,
+  given the ones before it. The rest of the chapter turns on this: two ways of building a path that agree on all but
+  one vertex differ only in that vertex's density. Everything that follows is a choice of how to draw the path.</p>
+  <p>The paths here touch surfaces only. In fog, smoke or skin light also scatters inside a volume, and the path
+  integral extends to vertices in a medium, with transmittance in place of \(V\) (Novák et al.
+  <a class="cite" href="#r-novak18">2018</a>); its null-scattering form (Miller, Georgiev and Jarosz
+  <a class="cite" href="#r-miller19">2019</a>) is the one current renderers build on, and
+  <a href="07-subsurface.html">chapter 7</a> walked one such path.</p>
+
+  <h2 id="bsdf"><span class="sn">8.2</span>Growing a path by sampling the BSDF</h2>
+  <p>The natural way to build a path is to grow it. At \(\x_i\), draw a direction \(\omega_i\) from a density
+  \(p_\omega\) that follows the BSDF times the cosine, as closely as the material allows (for GGX, the visible
+  normals of <a href="03-microfacets.html">chapter 3</a>), trace a ray, and let \(\x_{i+1}\) be what it hits. A
+  density over directions at \(\x_i\) is a density over area at \(\x_{i+1}\), by <a href="01-light.html#solid-angle">(1.1)</a> again:</p>
+  $$\qv{p_A}(\x_{i+1})=\qv{p_\omega}(\omega_i)\,\frac{\qo{|\cos\theta_{\x_{i+1}}|}}{\|\x_i-\x_{i+1}\|^2}. \tag{8.5}$$
+  <p>Divide the geometry term by it and the distance and the far cosine cancel, while \(V=1\) because the ray
+  found \(\x_{i+1}\): \(G/p_A = |\cos\theta_{\x_i}|/p_\omega\). The estimate (8.4) of a path of \(k\) vertices is then
+  the emitted radiance it ends on, times a <em>throughput</em> built one bounce at a time:</p>
+  $$\beta_k=\prod_{i=1}^{k-1}\frac{\qp{f}(\x_{i+1}\to\x_i\to\x_{i-1})\,\qo{|\cos\theta_{\x_i}|}}{\qv{p_\omega}(\omega_i)},
+    \qquad \text{estimate} = \beta_k\,\qy{L_e}(\x_k\to\x_{k-1}). \tag{8.6}$$
+  <p>When \(p_\omega\) is proportional to \(f\cos\theta\), each factor is the surface's albedo, at most 1 for a
+  reflection (a refraction adds the factor of <a href="#glass">section 8.9</a>), and the throughput never
+  explodes.</p>
+  <p>The trouble is finding a light. Suppose a light fills a small solid angle \(\Omega_L\) seen from \(\x_i\), small
+  enough that \(p_\omega\) and the rest of the integrand are nearly constant across it, and let \(\mu\) be the light
+  it contributes. A BSDF ray hits it with probability \(P\approx p_\omega\,\Omega_L\) and then returns about
+  \(\mu/P\), so that the average is right; otherwise it returns nothing. The estimate is a scaled coin toss, and its
+  relative variance is</p>
+  $$\frac{V[F]}{\mu^2}=\frac{P(\mu/P)^2-\mu^2}{\mu^2}=\frac{1-P}{P}\approx\frac{1}{\qv{p_\omega}\,\Omega_L}. \tag{8.7}$$
+  <p>A large sky is found at every bounce. A lamp across the room, found by one path in a thousand, gives a
+  relative variance near a thousand, a relative error of about 30 per sample: most pixels miss it, and the few that
+  hit it carry all of its light at once, the bright specks called <em>fireflies</em>. A point light, of zero solid
+  angle, is never found at all: \(P=0\), and the estimate is always zero.</p>
+
+  <h2 id="nee"><span class="sn">8.3</span>Next-event estimation</h2>
+  <p>The fix is to ask the light. At every vertex \(\x_i\), also pick a point \(\mathbf y\) on a light with some
+  density \(p_A(\mathbf y)\) over its area, and add the contribution of the path that ends there:</p>
+  $$\beta_i\;\qp{f}(\mathbf y\to\x_i\to\x_{i-1})\;\qy{L_e}(\mathbf y\to\x_i)\;
+    \frac{\qo{G}(\x_i\leftrightarrow\mathbf y)}{\qv{p_A}(\mathbf y)}. \tag{8.8}$$
+  <p>The visibility inside \(G\) is a <em id="def-shadow-ray">shadow ray</em> from \(\x_i\) toward \(\mathbf y\). This is the same
+  path of length \(i+1\) as before; only its last vertex was chosen on the light instead of found by a ray, so by
+  (8.4) it differs from the BSDF-sampled path to the same point in that one density. In solid angle at \(\x_i\),
+  (8.5) read backwards, the density is</p>
+  $$\qv{p_\omega^{\,\text{light}}}(\omega)=\qv{p_A}(\mathbf y)\,\frac{\|\x_i-\mathbf y\|^2}{\qo{|\cos\theta_{\mathbf y}|}}. \tag{8.9}$$
+  <p>The simplest light sampler picks a light \(\ell\) with probability \(P(\ell)\) and a point uniformly on its
+  area, \(p_A = P(\ell)/A_\ell\). Its weakness is the mirror image of BSDF sampling's. The estimate (8.8) then
+  carries \(G/p_A = A_\ell\,|\cos\theta_{\x_i}|\,|\cos\theta_{\mathbf y}|/\big(P(\ell)\,r^2\big)\), which changes across
+  the light with the cosine at \(\mathbf y\) and the inverse square of the distance: by a factor of sixteen for a light
+  whose near edge is four times closer than its far edge. A large light close to a surface, a window beside a wall, is
+  sampled with noise.</p>
+  <p>Sampling the solid angle the light fills removes both factors. Directions uniform in a cone of half-angle
+  \(\theta_{\max}\), \(\sin\theta_{\max}=r/d\), cover a sphere's visible cap (<a href="01-light.html#fig-1-6">figure
+  1.6</a>) with density \(1/\big(2\pi(1-\cos\theta_{\max})\big)\), and every one of them hits it. Arvo
+  (<a class="cite" href="#r-arvo95">1995</a>) samples the spherical triangle a triangle subtends, and Ureña, Fajardo and
+  King (<a class="cite" href="#r-urena13">2013</a>) a rectangle's; Hart et al. (<a class="cite" href="#r-hart20">2020</a>)
+  then warp the sample by a bilinear fit of the cosine at \(\x_i\), as pbrt-v4 does for its triangle lights, and Peters
+  (<a class="cite" href="#r-peters21">2021</a>) samples a polygon's projected solid angle exactly, cosine included.
+  Whatever density the light sampler uses, the MIS weights of the next section must use that same density, for the
+  light sample and for a BSDF ray that happens to hit the light: for a sphere, the cone's, not the area's.</p>
+  <p>Two kinds of scattering need special care. A <em>delta light</em>, a point, spot or directional light, has no
+  area: a BSDF ray finds it with probability zero, so it exists for the path tracer only through a light sample, at
+  full weight. Its estimate is the limit of (8.8) in which \(L_eG/p_A\) becomes the light's intensity times
+  \(|\cos\theta_{\x_i}|\) over the squared distance (for a directional light, its irradiance times the cosine), with
+  the shadow ray's visibility. A <em id="def-delta-bsdf">delta BSDF</em>, a perfect mirror or smooth glass, scatters into one direction:
+  a light sample evaluates it as zero almost surely, so at such a vertex the tracer sends no shadow ray and counts, at
+  full weight, the emission its next ray hits.</p>
+  <p>Real materials mix the two. A smooth coat over a rough base (<a href="06-layers.html">chapter 6</a>) is a delta
+  lobe and a rough one, chosen between at random. A light sample can only meet the rough part, so its MIS weight uses
+  the density of the rough lobes alone, times the probability of choosing them; a BSDF ray that took the delta lobe
+  and hits a light builds a path no light sample can, and counts at full weight. Getting this wrong is a classic bug:
+  the coat's highlight of a lamp then appears twice, or not at all.</p>
+  <p>Everywhere else there are now two ways to reach every light (figure 8.1), and adding both at full weight would
+  count the light twice. Dropping one is wasteful, because each is good where the other is bad: BSDF sampling fails
+  as a coin toss (8.7) when the light is small, and light sampling fails through \(G/p_A\) when the light is large and
+  near, or the surface so glossy that its BSDF changes across the light faster than the light's density does.</p>
+
+  <figure class="wide" id="fig-8-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="Two copies of one room with a small lamp in the ceiling and a camera on the left. In the first, a path grown by BSDF sampling bounces off the floor, the right wall and the floor, and reaches the lamp by luck. In the second, the same path sends a dashed shadow ray to the lamp from each of its three vertices, drawn nearly opaque because light sampling carries most of the weight, while the final BSDF ray that reaches the lamp is drawn faint, its MIS weight small. In both, the lines thin as the throughput falls.">
+        <defs>
+          <marker id="a81b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+          <marker id="a81g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <radialGradient id="g81"><stop offset="0" stop-color="#f2cd5c" stop-opacity=".5"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <g>
+          <ellipse cx="192" cy="54" rx="70" ry="22" fill="url(#g81)"/>
+          <path d="M10 286H360V50H10" class="surf" stroke-width="1.5" opacity=".8"/>
+          <path d="M172 50H212" class="s-y" stroke-width="6"/>
+          <path d="M34 170L106.5 281.5" class="s-g" stroke-width="2.6" marker-end="url(#a81g)"/>
+          <path d="M110 286L354.6 163.8" class="s-b" stroke-width="2.3" marker-end="url(#a81b)"/>
+          <path d="M360 160L243.8 281.6" class="s-b" stroke-width="1.8" marker-end="url(#a81b)"/>
+          <path d="M240 286L201.6 57.4" class="s-b" stroke-width="1.4" marker-end="url(#a81b)"/>
+          <circle cx="34" cy="170" r="7" class="f-g"/>
+          <circle cx="110" cy="286" r="4" class="f-w"/><circle cx="360" cy="160" r="4" class="f-w"/><circle cx="240" cy="286" r="4" class="f-w"/>
+          <circle cx="201" cy="51" r="6" class="s-w nf" stroke-width="1.5"/>
+          <text x="34" y="200" class="m t-g" font-size="17" text-anchor="middle">x<tspan font-size="12" dy="4" font-style="normal">0</tspan></text>
+          <text x="110" y="308" class="m" font-size="17" text-anchor="middle">x<tspan font-size="12" dy="4" font-style="normal">1</tspan></text>
+          <text x="344" y="150" class="m" font-size="17" text-anchor="end">x<tspan font-size="12" dy="4" font-style="normal">2</tspan></text>
+          <text x="240" y="308" class="m" font-size="17" text-anchor="middle">x<tspan font-size="12" dy="4" font-style="normal">3</tspan></text>
+          <text x="218" y="78" class="t-b" font-size="14">found by luck</text>
+          <text x="10" y="28" class="lab" font-size="16">(a) BSDF sampling alone</text>
+        </g>
+        <g transform="translate(390 0)">
+          <ellipse cx="192" cy="54" rx="70" ry="22" fill="url(#g81)"/>
+          <path d="M10 286H360V50H10" class="surf" stroke-width="1.5" opacity=".8"/>
+          <path d="M172 50H212" class="s-y" stroke-width="6"/>
+          <path d="M110 286L181 50M360 160L208 50M240 286L192 50" class="s-y" stroke-width="1.6" stroke-dasharray="6 4" opacity=".95"/>
+          <path d="M34 170L106.5 281.5" class="s-g" stroke-width="2.6" marker-end="url(#a81g)"/>
+          <path d="M110 286L354.6 163.8" class="s-b" stroke-width="2.3" marker-end="url(#a81b)"/>
+          <path d="M360 160L243.8 281.6" class="s-b" stroke-width="1.8" marker-end="url(#a81b)"/>
+          <path d="M240 286L201.6 57.4" class="s-b" stroke-width="1.4" marker-end="url(#a81b)" opacity=".3"/>
+          <circle cx="34" cy="170" r="7" class="f-g"/>
+          <circle cx="110" cy="286" r="4" class="f-w"/><circle cx="360" cy="160" r="4" class="f-w"/><circle cx="240" cy="286" r="4" class="f-w"/>
+          <text x="132" y="210" class="t-y" font-size="14">w</text><text x="141" y="214" class="t-y" font-size="10">light</text>
+          <text x="212" y="78" class="t-b" font-size="14" opacity=".75">w</text><text x="221" y="82" class="t-b" font-size="10" opacity=".75">BSDF</text>
+          <text x="10" y="28" class="lab" font-size="16">(b) a light sample at every vertex, weighted</text>
+        </g>
+        <text x="10" y="336" font-size="15"><tspan class="t-m">bounce: </tspan><tspan class="m">β</tspan> ← <tspan class="m">β</tspan> <tspan class="m t-p">f</tspan> <tspan class="t-o">|cos <tspan class="m">θ</tspan>|</tspan> / <tspan class="m t-v">p</tspan><tspan class="t-v" font-size="11" dy="3">ω</tspan></text>
+        <text x="262" y="336" font-size="15"><tspan class="t-m">each vertex: </tspan>+ <tspan class="m">β w</tspan><tspan font-size="11" dy="3">light</tspan><tspan dy="-3"> </tspan><tspan class="m t-p">f</tspan> <tspan class="m t-y">L</tspan><tspan class="t-y" font-size="11" dy="3">e</tspan><tspan dy="-3"> </tspan><tspan class="m t-o">G</tspan> / <tspan class="m t-v">p</tspan><tspan class="t-v" font-size="11" dy="3">A</tspan></text>
+        <text x="560" y="336" font-size="15"><tspan class="t-m">a hit: </tspan>+ <tspan class="m">β w</tspan><tspan font-size="11" dy="3">BSDF</tspan><tspan dy="-3"> </tspan><tspan class="m t-y">L</tspan><tspan class="t-y" font-size="11" dy="3">e</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 8.1</span> (a) Grown by BSDF sampling alone, a path finds a small lamp only by
+    luck, and then carries all of its light. (b) With a light sample at every vertex, each vertex adds the lamp
+    through a shadow ray, and the BSDF ray that reaches the lamp at the end would add it again: MIS weights, drawn here
+    as opacity, split every path between the two techniques so that they sum to one. Line width is the throughput
+    \(\beta\), falling at each bounce.</figcaption>
+  </figure>
+
+  <h2 id="mis"><span class="sn">8.4</span>Multiple importance sampling</h2>
+  <p>Veach and Guibas (<a class="cite" href="#r-veach95">1995</a>) combine sampling techniques by weighting
+  their samples. To estimate \(\int g(x)\,\dd x\) with \(n_i\) samples \(X_{i,j}\) from technique \(i\), of density
+  \(p_i\),</p>
+  $$F=\sum_i\frac{1}{n_i}\sum_{j=1}^{n_i} w_i(X_{i,j})\,\frac{g(X_{i,j})}{\qv{p_i}(X_{i,j})}. \tag{8.10}$$
+  <p>The integrand is written \(g\) because, in a path tracer, it is a whole path's contribution, not the BSDF. The
+  estimator's expectation is \(\sum_i\int w_i g\,\dd x\), which is \(\int g\,\dd x\) whenever the weights sum to one
+  wherever \(g \ne 0\) and each \(w_i\) is zero where \(p_i\) is. Within that freedom, the <em id="def-balance-heuristic">balance
+  heuristic</em> is</p>
+  $$w_i(x)=\frac{n_i\,\qv{p_i}(x)}{\sum_k n_k\,\qv{p_k}(x)}. \tag{8.11}$$
+  <p>Put it into (8.10) and every sample, whichever technique drew it, contributes
+  \(g(x)/\sum_k n_k p_k(x)\): the estimate behaves as if all the samples had come from the mixture of the
+  techniques, a density that is large wherever any one of them is large. No sample divides by a density that is
+  small where \(g\) is large, which is where variance comes from. Veach proved that no other non-negative weights do
+  much better (Veach <a class="cite" href="#r-veach97">1997</a>, theorem 9.2): for any such weights \(w\),</p>
+  $$V[F_{\text{balance}}]\le V[F_w]+\Big(\frac{1}{\min_i n_i}-\frac{1}{\sum_i n_i}\Big)\mu^2, \tag{8.12}$$
+  <p>with \(\mu\) the integral. The proof needs the weights to be non-negative. Without that condition the optimal
+  weights can be negative, act like a control variate, and beat the balance heuristic by more than (8.12) allows
+  (Kondapaneni et al. <a class="cite" href="#r-kondapaneni19">2019</a>).</p>
+  <p>The slack in (8.12) is additive. It barely matters when the best technique is itself noisy, and it shows clearly
+  next to a technique that is nearly exact: there the balance heuristic still gives the other technique some weight,
+  and that technique's samples are noisy there (Veach 1997, section 9.2.3). The <em id="def-power-heuristic">power heuristic</em> sharpens the
+  weights:</p>
+  $$w_i(x)=\frac{\big(n_i\,\qv{p_i}(x)\big)^{2}}{\sum_k \big(n_k\,\qv{p_k}(x)\big)^{2}}. \tag{8.13}$$
+  <p>With the exponent 2, which Veach found a reasonable value, a sample's contribution \(w_i g/(n_i p_i)\) is
+  proportional to \(p_i\), so it fades gradually as its own technique becomes the worse one, where under the balance
+  heuristic it would be the same whichever technique drew it. pbrt-v4 uses it (Pharr, Jakob and Humphreys
+  <a class="cite" href="#r-pharr23">2023</a>), as do many production renderers.</p>
+  <p>A second model chooses the technique itself at random: technique \(i\) with probability \(c_i\), then one sample
+  \(X\) from it, and</p>
+  $$F=\frac{w_I(X)\,g(X)}{c_I\,\qv{p_I}(X)}. \tag{8.14}$$
+  <p>In this <em>one-sample model</em> the balance heuristic is optimal outright (Veach 1997, theorem 9.4), and the
+  estimate is exactly \(g(X)/\sum_k c_k p_k(X)\), one sample from the mixture. It is how a BSDF of several lobes
+  chooses one (section 8.3) and how a path guide is mixed with the BSDF (<a href="#guiding">section 8.11</a>).</p>
+  <p>In a path tracer the two techniques at each vertex are one light sample and one BSDF sample, both measured in
+  solid angle at \(\x_i\), the one vertex in which, by (8.4), the paths they build differ. A light sample is weighted
+  with its own density (8.9) and the density the BSDF sampler would have had for the same direction; a BSDF ray that
+  hits an emitter is weighted with its own density and the density the light sampler would have had for the point it
+  hit. Evaluating the other technique's density is what MIS costs. Figure 8.2 shows what it buys.</p>
+
+  <figure class="wide" id="fig-8-2">
+    <div class="plate" id="mis-fig">
+      <svg viewBox="0 0 760 616" role="img" aria-label="Interactive. Top left: over a slice of directions, on one logarithmic scale, the light sampler's density, a box over each light, and the BSDF sampler's density, a glossy lobe around the mirror direction; dashed lines mark where the two densities cross and the weights swap. Below: the integrand over the lit directions, split between the two techniques by their MIS weights, and the weights themselves. Right: the relative error of light sampling alone, BSDF sampling alone, and MIS with the balance and the power heuristics. Bottom: four maps of each estimator's error over light size and roughness, with the current setting marked.">
+        <text x="70" y="22" class="t-m" font-size="14">densities, on one scale</text>
+        <g id="mis-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Light half-width <input type="range" id="mis-size" min="1" max="60" step="1" value="12"><output id="mis-size-o"></output></label>
+        <label>Light direction <input type="range" id="mis-pos" min="-60" max="60" step="1" value="12"><output id="mis-pos-o"></output></label>
+        <label>Roughness <input type="range" id="mis-rough" min="0.02" max="0.8" step="0.01" value="0.3"><output id="mis-rough-o"></output></label>
+        <span role="group" aria-label="Heuristic drawn" class="group">
+          <button type="button" id="mis-balance" aria-pressed="false">Balance</button>
+          <button type="button" id="mis-power" aria-pressed="true">Power</button>
+        </span>
+        <button type="button" id="mis-two" aria-pressed="false">A second light</button>
+      </div>
+      <p class="readout" id="mis-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 8.2</span> Each sampler wins somewhere: light sampling for a small light on a
+    rough surface, BSDF sampling for a large light on a glossy one. Weighted by MIS, the pair is never worse than the
+    worse of the two and far better wherever the two differ, and it stays close to the better wherever the better is
+    itself noisy. Where one technique is nearly exact, MIS cannot match it, because half its samples come from the
+    other (the additive term of (8.12)); the power heuristic narrows that gap. The second light, eight degrees wide and 160 times brighter, sits in the lobe's tail;
+    lights are chosen in proportion to their power. Errors are integrated by quadrature on a fine grid, for one light
+    sample and one BSDF sample against two samples of either technique alone; the maps are white where the error is
+    large.</figcaption>
+  </figure>
+
+  <p>The figure reproduces, in one dimension, Veach's classic test: four glossy plates of increasing smoothness lit
+  by four spheres of increasing size. Light sampling renders the small lights on the rough plates well and the big
+  lights on the smooth plates with noise; BSDF sampling does the opposite; MIS renders all sixteen pairs well. The
+  maps under the plot are those sixteen plates, finer. Notice too the case of a large light in the lobe's tail:
+  neither density resembles the integrand there, so neither does their mixture, and MIS, which behaves like sampling
+  from that mixture, stays noisy too. MIS is only as good as the mixture of its techniques. Where each technique
+  matches a different part of the integrand, that mixture can beat both: add the second light, a small bright lamp
+  that only light sampling finds, beside a broad glow that only BSDF sampling follows, and MIS is several times better
+  than either.</p>
+  <p>MIS also changes what each technique should be. A technique that will be combined need not follow the whole
+  integrand, only the part the others miss; <a href="#environment">section 8.8</a> sharpens an environment's density
+  for exactly this reason.</p>
+
+  <h2 id="length"><span class="sn">8.5</span>How long a path runs</h2>
+  <p>Every path could go on bouncing, each bounce adding less. <a href="02-rendering-equation.html#roulette">Chapter
+  2</a>'s Russian roulette ends it without bias: after a few vertices, continue with a probability \(q\) and divide the
+  throughput by \(q\) if the path survives. Its price is variance, since the second moment of what the rest of the path
+  returns grows to \(\mathbb E[F^2]/q\), so roulette is a trade of variance for time. It pays where a path's expected
+  contribution is small, and a good \(q\) therefore follows the throughput: the largest of its three channels, without
+  the factors of refraction, clamped to 1, so that a path that can still carry a lot of light rarely dies and a dim one
+  soon does. The factors of refraction are left out because they are not a loss. A camera path that enters glass
+  carries the \(1/\eta^2\) of section 8.9 and gains \(\eta^2\) when it leaves, and neither says how much light it will
+  bring back; pbrt-v4 keeps their product apart for this reason (Pharr, Jakob and Humphreys 2023). Roulette usually
+  waits a few vertices, so the first bounces, which carry most of the image, are never cut short.</p>
+  <p>A cap on the number of bounces remains as a guard. It is a bias, the light that needs more bounces than the cap:
+  in an enclosure of albedo \(\rho\) it removes the fraction \(\rho^{\,n+1}\) of the light at a cap of \(n\) bounces
+  (<a href="02-rendering-equation.html#bounces">table 2.1</a>). For ordinary albedos and a cap of a few dozen bounces
+  that is far below the noise, but near-white enclosures need more: a cap of 64 bounces still loses 3.6% of the light of
+  a box of albedo 0.95. The cap is needed at all because roulette by throughput can fail to end a path. A ray caught by
+  total internal reflection inside clear glass keeps a throughput near 1 at every bounce, and so does a ray between two
+  mirrors. Production renderers also bound each kind of scattering on its own: Cycles has separate limits for diffuse,
+  glossy and transmission bounces, and Arnold for diffuse, specular and transmission ones.</p>
+  <p>Throughput is only a proxy. What a path is worth is its expected contribution to its pixel, the throughput times
+  the light still ahead of it, relative to the pixel's value. Adjoint-driven Russian roulette and splitting (Vorba and
+  Křivánek <a class="cite" href="#r-vorba16">2016</a>) reads that light from a learned cache of incident radiance, the
+  kind path guiding keeps (section 8.11), and ends paths worth little while splitting paths worth much. EARS (Rath et
+  al. <a class="cite" href="#r-rath22">2022</a>) chooses the factor that maximises efficiency, the inverse of variance
+  times cost, from learned estimates of both.</p>
+
+  <h2 id="estimator"><span class="sn">8.6</span>The whole estimator</h2>
+  <p>With a light sample and a BSDF sample at every vertex, their MIS weights, and roulette, one camera path
+  returns</p>
+  $$\begin{aligned}\langle \qb{L}\rangle&=\sum_{i\ge1}\beta_i\Big[\,w^{\text{BSDF}}_i\,\qy{L_e}(\x_i\to\x_{i-1})
+    +w^{\text{light}}_i\,\frac{\qp{f}(\mathbf y_i\to\x_i\to\x_{i-1})\,\qy{L_e}(\mathbf y_i\to\x_i)\,
+    \qo{G}(\x_i\leftrightarrow\mathbf y_i)}{\qv{p_A}(\mathbf y_i)}\Big],\\
+    \beta_1&=1,\qquad \beta_{i+1}=\beta_i\,\frac{\qp{f}(\x_{i+1}\to\x_i\to\x_{i-1})\,\qo{|\cos\theta_{\x_i}|}}
+    {\qv{p_\omega}(\omega_i)\,q_i}.\end{aligned} \tag{8.15}$$
+  <p>The first term is the emission the path's own rays meet, \(\x_i\) found from \(\x_{i-1}\). Its weight compares the
+  BSDF's density at \(\x_{i-1}\) with the light sampler's for \(\x_i\), and it is 1 for \(i=1\), where the camera sees
+  an emitter directly, and after a delta vertex. The second term is the light sample \(\mathbf y_i\) at \(\x_i\), its
+  weight zero at a delta vertex and 1 for a delta light. \(q_i\) is the probability that the path survived roulette at
+  \(\x_i\), 1 before roulette starts, and the sum ends when roulette ends the path or a ray leaves the scene, where the
+  environment (section 8.8) is the emitter it meets. Everything else in this chapter refines a factor of (8.15): which
+  light \(\mathbf y_i\) is, how \(\omega_i\) is drawn, and which paths are handed to another estimator.</p>
+  <p>Figure 8.3 runs (8.15) in a flat world, where the experiment takes seconds. Its room has a lamp in the ceiling,
+  an opening the sun shines through and a glass ball that focuses the sun onto the floor, and its controls switch the
+  techniques of the last four sections on and off.</p>
+
+  <figure class="wide" id="fig-8-3">
+    <div class="plate" id="flat-fig">
+      <svg id="flat-svg" viewBox="0 0 760 344" role="img" aria-label="Interactive. A flat room: a floor, two walls and a ceiling with a lamp and an opening, a glass ball near the floor and a sun shining through the opening. A camera in the upper left sees the floor; under the floor is the image it is forming, each pixel under the patch of floor it shows; on the right, that image's radiance against the reference, converging as samples accumulate. One path can be drawn into the room, with its shadow rays.">
+        <defs>
+          <marker id="a83y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+        </defs>
+        <g id="flat-sun"></g>
+        <path d="M37.1 59L80.8 268M37.1 59L252.6 268" class="s-g" stroke-width="1" stroke-dasharray="3 4" opacity=".45"/>
+        <path d="M20 268H400M20 268V40M400 268V40M20 40H248M354.4 40H400" class="surf" stroke-width="1.6"/>
+        <circle cx="253.7" cy="222.4" r="30.4" class="f-w s-w" fill-opacity=".08" stroke-width="1.5"/>
+        <path d="M290 4l-10.6 32.3M316 4l-10.6 32.3M342 4l-10.6 32.3" class="s-y" stroke-width="1.6" marker-end="url(#a83y)"/>
+        <text x="354" y="16" class="t-y" font-size="13">sun</text>
+        <text x="270" y="190" class="t-m" font-size="12">glass</text>
+        <circle cx="37.1" cy="59" r="5.5" class="f-g"/>
+        <text x="46" y="56" class="t-g" font-size="13">camera</text>
+        <g id="flat-lamp"></g>
+        <g id="flat-strip"></g>
+        <g id="flat-path"></g>
+        <text x="446" y="36" class="t-m" font-size="13">radiance along the floor the camera sees:</text>
+        <text x="446" y="52" font-size="13"><tspan class="t-b">the estimate</tspan><tspan class="t-m">, against </tspan><tspan>the reference</tspan></text>
+        <g id="flat-plot"></g>
+        <g font-size="12" class="t-m">
+          <path d="M20 312h18" class="s-g" stroke-width="2.4"/><text x="44" y="316">camera ray</text>
+          <path d="M120 312h18" class="s-b" stroke-width="2.4"/><text x="144" y="316">BSDF ray (width: throughput)</text>
+          <path d="M322 312h18" class="s-y" stroke-width="1.8" stroke-dasharray="4 3"/><text x="346" y="316">shadow ray (opacity: its MIS weight)</text>
+          <path d="M586 312h18" class="s-r" stroke-width="1.8" stroke-dasharray="2 3"/><text x="610" y="316">blocked</text>
+          <path d="M20 334h18" class="s-y" stroke-width="2"/><text x="44" y="338">light path from the sun</text>
+          <path d="M200 334h18" class="s-g" stroke-width="1.8" stroke-dasharray="5 4"/><text x="224" y="338">its connection to the camera</text>
+          <text x="446" y="338">under the floor: the camera's image</text>
+        </g>
+      </svg>
+      <div class="controls">
+        <span role="group" aria-label="Estimator" class="group">
+          <button type="button" data-mode="bsdf" aria-pressed="false">BSDF only</button>
+          <button type="button" data-mode="nee" aria-pressed="false">Light samples</button>
+          <button type="button" data-mode="mis" aria-pressed="true">MIS</button>
+          <button type="button" data-mode="both" aria-pressed="false">Both, unweighted</button>
+          <button type="button" data-mode="lt" aria-pressed="false">MIS and light tracing</button>
+        </span>
+        <span role="group" aria-label="Sun" class="group">
+          <button type="button" data-sun="point" aria-pressed="true">Point sun</button>
+          <button type="button" data-sun="disc" aria-pressed="false">Disc sun</button>
+        </span>
+        <label>Lamp width <input type="range" id="flat-lamp-w" min="0" max="3" step="1" value="1"><output id="flat-lamp-w-o"></output></label>
+        <label>Floor roughness <input type="range" id="flat-rough" min="0" max="3" step="1" value="1"><output id="flat-rough-o"></output></label>
+        <span class="group">
+          <button type="button" id="flat-show">Draw one path</button>
+          <button type="button" id="flat-again">Start again</button>
+        </span>
+      </div>
+      <p class="readout" id="flat-readout"></p>
+    </div>
+    <figcaption><span class="fn">Figure 8.3</span> The whole estimator, (8.15), in a flat room. The camera sees the floor
+    from \(x=1.6\) to \(6.1\); its image is drawn under the floor it shows and, on the right, against a reference
+    rendered with 65,536 samples a pixel by camera paths and a light tracer that together cover every path. BSDF
+    sampling alone misses a point sun outright; light samples and MIS find the lamp and the sun, but not the caustic;
+    counting both techniques at full weight converges to the wrong image; light tracing (section 8.10) restores the
+    caustic. The disc sun is 4° across, about eight times the real sun, so that its fireflies show. In flatland
+    \(G=|\cos\theta_{\x}|\,|\cos\theta_{\mathbf y}|/r\), one power of the distance fewer than in three dimensions.
+    Computed in your browser.</figcaption>
+  </figure>
+
+  <p>The estimator assumes exact geometry, and real geometry is not exact. A ray leaving a surface can hit that same
+  surface again through rounding, so its origin is moved off the surface by a bound on the hit point's error (Wächter
+  and Binder <a class="cite" href="#r-wachter19">2019</a>). On a coarse mesh with interpolated normals, the shading
+  cosine says a point near the shadow line is lit while the flat triangles shadow it, and the shadow's edge comes out
+  hard and faceted, the <em id="def-shadow-terminator">shadow terminator</em>; Chiang, Li and Burley (<a class="cite" href="#r-chiang19">2019</a>)
+  soften it with a shadowing term, and Hanika (<a class="cite" href="#r-hanika21">2021</a>) by starting shadow rays
+  from the smooth surface the normals describe. A shading normal also breaks the symmetry of the BSDF, which a path
+  traced from the lights must correct (Veach <a class="cite" href="#r-veach96">1996</a>).</p>
+
+  <h2 id="power"><span class="sn">8.7</span>Lights in proportion to their power</h2>
+  <p>A scene can hold thousands of emitters: every triangle of an emissive mesh is a light. The light sampler
+  must choose among them, and the cheap good choice is in proportion to power. A triangle of area \(A_t\) emitting
+  radiance \(L_e\), uniform and Lambertian, has exitance \(\pi L_e\) (<a href="01-light.html#hemisphere">section
+  1.6</a>) and power</p>
+  $$\Phi_t=\pi\,\qy{\bar{L}_{e,t}}\,A_t, \tag{8.16}$$
+  <p>with \(\bar L_{e,t}\) its emission averaged over the triangle (a texture's mean over it, when the emission is
+  textured). Choose triangle \(t\) with probability \(P(t)=\Phi_t/\sum_s\Phi_s\) and a point uniformly on it, at
+  density \(1/A_t\), and the area density of the whole sampler is \(P(t)/A_t=\pi\bar L_{e,t}/\sum_s\Phi_s\): points
+  are drawn in proportion to their triangle's mean radiance, which is the best one can do without looking at the
+  shading point. The density is one division, exact at any point a BSDF ray happens to hit, which is what that ray's
+  MIS weight needs.</p>
+  <p>Two structures draw from a discrete distribution quickly (figure 8.4). An <em id="def-alias-table">alias table</em> (Walker
+  <a class="cite" href="#r-walker77">1977</a>) redistributes the \(N\) probabilities into \(N\) columns of equal
+  height \(1/N\), each holding at most two lights: its own, with the share \(q_i\) of the column, and one
+  <em>alias</em>. Draw a column uniformly and a uniform number \(\xi\), and return the column's light if
+  \(\xi\lt q_i\) and its alias otherwise. Vose (<a class="cite" href="#r-vose91">1991</a>) builds the table in linear
+  time, in one pass that tops up short columns with the surplus of tall ones. A draw is one memory read.</p>
+  <p>A <em>pyramid</em> of sums draws from the same distribution another way. Store each triangle's power in a texel
+  of an image and sum it down a mip chain, each texel of a level the sum of four below. To draw, start at the top and
+  pick one of the four children in proportion to its sum, then one of its four children, and so on; the probabilities
+  telescope, so the product of the choices down to a texel is its power over the total. This is hierarchical sample
+  warping (McCool and Harwood <a class="cite" href="#r-mccool97">1997</a>; Clarberg et al.
+  <a class="cite" href="#r-clarberg05">2005</a>), and one uniform number serves every level: having chosen a child of
+  probability \(c\) after siblings whose probabilities sum to \(c_{\lt}\), rescale \(\xi\leftarrow(\xi-c_{\lt})/c\)
+  and use it again. The descent costs \(\log_4 N\) steps instead of one. In exchange, the pyramid is built by the
+  parallel reduction that makes any mip chain, where Vose's construction is sequential, and a change to one emitter
+  updates only its \(\log_4 N\) ancestors, so emitters can move, animate and change every frame. Wyman and Panteleev
+  (<a class="cite" href="#r-wyman21">2021</a>) sample environment maps this way, down a mip chain of each texel's
+  luminance times its solid angle, in the resampler whose code NVIDIA publishes in its RTXDI library: an alias table
+  over a large map took far longer to build than the chain. Table 8.1 sets the three ways side by side, with the cumulative sums of the next
+  section.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 8.1. Three ways to draw one of \(N\) entries in proportion to its weight.</caption>
+      <thead><tr><th>Structure</th><th>Build</th><th>Draw</th><th>Keeps strata</th><th>Change one entry</th></tr></thead>
+      <tbody>
+        <tr><td>Cumulative sums, inverted by binary search</td><td>\(O(N)\), a prefix sum</td><td>\(O(\log N)\)</td><td>yes: the map is monotone</td><td>\(O(N)\): every later sum changes</td></tr>
+        <tr><td>Alias table (Walker; Vose)</td><td>\(O(N)\), sequential</td><td>\(O(1)\)</td><td>no: neighbours scatter</td><td>a rebuild</td></tr>
+        <tr><td>Pyramid of sums, descended</td><td>\(O(N)\), a parallel reduction</td><td>\(O(\log_4 N)\)</td><td>yes, in the descent's order</td><td>\(O(\log_4 N)\)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="wide" id="fig-8-4">
+    <div class="plate">
+<svg viewBox="0 0 760 560" role="img" aria-label="Left: a pyramid of summed powers, a 4 by 4 grid of triangle powers, its 2 by 2 sums, and the total of 50. A violet path descends from the total to the quadrant of 29 with probability 29 over 50, then to the texel of 12 with probability 12 over 29, so the texel is drawn with probability 12 over 50. Below, interactive: sixteen stratified numbers pushed through the descent and through an alias table built over the same sixteen texels, each landing as a dot in its texel, with a line joining consecutive strata: short and orderly for the descent, long and scattered for the alias table. Right: an alias table for five lights of powers 5, 1, 2, 9 and 3, five columns of equal height, each split between its own light and one alias.">
+        <defs>
+          <marker id="a83v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-v"/></marker>
+        </defs>
+        <g font-size="15" text-anchor="middle" style="paint-order:stroke" stroke="#1c2230" stroke-width="3">
+          <rect x="30" y="126" width="56" height="56" rx="2" class="f-y" fill-opacity=".8" stroke="none"/>
+          <text x="58" y="160" stroke="#1c2230">50</text>
+          <rect x="120" y="104" width="46" height="46" rx="2" class="f-y" fill-opacity=".13" stroke="none"/><text x="143" y="132">2</text>
+          <rect x="168" y="104" width="46" height="46" rx="2" class="f-y" fill-opacity=".83" stroke="none"/><text x="191" y="132">29</text>
+          <rect x="120" y="152" width="46" height="46" rx="2" class="f-y" fill-opacity=".52" stroke="none"/><text x="143" y="180">17</text>
+          <rect x="168" y="152" width="46" height="46" rx="2" class="f-y" fill-opacity=".13" stroke="none"/><text x="191" y="180">2</text>
+          <rect x="262" y="78" width="40" height="40" rx="2" class="f-y" fill-opacity=".14" stroke="none"/><text x="282" y="103">1</text>
+          <rect x="304" y="78" width="40" height="40" rx="2" class="f-y" fill-opacity=".08" stroke="none"/><text x="324" y="103">0</text>
+          <rect x="346" y="78" width="40" height="40" rx="2" class="f-y" fill-opacity=".2" stroke="none"/><text x="366" y="103">2</text>
+          <rect x="388" y="78" width="40" height="40" rx="2" class="f-y" fill-opacity=".64" stroke="none"/><text x="408" y="103">9</text>
+          <rect x="262" y="120" width="40" height="40" rx="2" class="f-y" fill-opacity=".08" stroke="none"/><text x="282" y="145">0</text>
+          <rect x="304" y="120" width="40" height="40" rx="2" class="f-y" fill-opacity=".14" stroke="none"/><text x="324" y="145">1</text>
+          <rect x="346" y="120" width="40" height="40" rx="2" class="f-y" fill-opacity=".45" stroke="none"/><text x="366" y="145">6</text>
+          <rect x="388" y="120" width="40" height="40" rx="2" class="f-y" fill-opacity=".83" stroke="none"/><text x="408" y="145">12</text>
+          <rect x="262" y="162" width="40" height="40" rx="2" class="f-y" fill-opacity=".26" stroke="none"/><text x="282" y="187">3</text>
+          <rect x="304" y="162" width="40" height="40" rx="2" class="f-y" fill-opacity=".2" stroke="none"/><text x="324" y="187">2</text>
+          <rect x="346" y="162" width="40" height="40" rx="2" class="f-y" fill-opacity=".08" stroke="none"/><text x="366" y="187">0</text>
+          <rect x="388" y="162" width="40" height="40" rx="2" class="f-y" fill-opacity=".14" stroke="none"/><text x="408" y="187">1</text>
+          <rect x="262" y="204" width="40" height="40" rx="2" class="f-y" fill-opacity=".58" stroke="none"/><text x="282" y="229">8</text>
+          <rect x="304" y="204" width="40" height="40" rx="2" class="f-y" fill-opacity=".33" stroke="none"/><text x="324" y="229">4</text>
+          <rect x="346" y="204" width="40" height="40" rx="2" class="f-y" fill-opacity=".14" stroke="none"/><text x="366" y="229">1</text>
+          <rect x="388" y="204" width="40" height="40" rx="2" class="f-y" fill-opacity=".08" stroke="none"/><text x="408" y="229">0</text>
+        </g>
+        <rect x="168" y="104" width="46" height="46" rx="2" class="s-v nf" stroke-width="2.6"/>
+        <rect x="345" y="77" width="84" height="84" rx="2" class="s-v nf" stroke-width="1.4" stroke-dasharray="5 4"/>
+        <rect x="388" y="120" width="40" height="40" rx="2" class="s-v nf" stroke-width="3"/>
+        <path d="M70 124C88 70 150 66 186 100" class="s-v nf" stroke-width="1.8" marker-end="url(#a83v)"/>
+        <text x="110" y="70" class="t-v" font-size="16">29/50</text>
+        <path d="M206 102C240 34 330 30 372 73" class="s-v nf" stroke-width="1.8" marker-end="url(#a83v)"/>
+        <text x="436" y="145" class="t-v" font-size="16">12/29</text>
+        <g class="t-m" font-size="14" text-anchor="middle">
+          <text x="58" y="206">total</text>
+          <text x="167" y="222">sums of four</text>
+          <text x="345" y="266">a power per triangle</text>
+        </g>
+        <text x="30" y="306" class="t-v" font-size="17">P = 29/50 × 12/29 = 12/50, its share of the power</text>
+        <!-- the alias table -->
+        <text x="500" y="82" class="t-m" font-size="14">an alias table: equal columns</text>
+        <g font-size="15" text-anchor="middle">
+          <rect x="500" y="175" width="38" height="75" class="f-y" fill-opacity=".8"/><rect x="500" y="100" width="38" height="75" class="f-v" fill-opacity=".35"/>
+          <rect x="546" y="212.5" width="38" height="37.5" class="f-y" fill-opacity=".8"/><rect x="546" y="100" width="38" height="112.5" class="f-v" fill-opacity=".35"/>
+          <rect x="592" y="175" width="38" height="75" class="f-y" fill-opacity=".8"/><rect x="592" y="100" width="38" height="75" class="f-v" fill-opacity=".35"/>
+          <rect x="638" y="100" width="38" height="150" class="f-y" fill-opacity=".8"/>
+          <rect x="684" y="137.5" width="38" height="112.5" class="f-y" fill-opacity=".8"/><rect x="684" y="100" width="38" height="37.5" class="f-v" fill-opacity=".35"/>
+          <text x="519" y="218" style="fill:#1c2230">0</text><text x="519" y="143">3</text>
+          <text x="565" y="236" style="fill:#1c2230">1</text><text x="565" y="162">0</text>
+          <text x="611" y="218" style="fill:#1c2230">2</text><text x="611" y="143">3</text>
+          <text x="657" y="180" style="fill:#1c2230">3</text>
+          <text x="703" y="199" style="fill:#1c2230">4</text><text x="703" y="124">3</text>
+        </g>
+        <g class="t-m" font-size="15" text-anchor="middle">
+          <text x="519" y="274">5</text><text x="565" y="274">1</text><text x="611" y="274">2</text><text x="657" y="274">9</text><text x="703" y="274">3</text>
+        </g>
+        <text x="492" y="274" class="t-m" font-size="13" text-anchor="end">power</text>
+        <text x="500" y="302" class="t-m" font-size="14">pick a column, then its own light</text>
+        <text x="500" y="320" class="t-m" font-size="14">(yellow) or its alias (violet)</text>
+        <path d="M30 336H730" class="grid" stroke-width="1"/>
+        <text x="70" y="360" class="t-m" font-size="14">sixteen stratified numbers, by descent</text>
+        <text x="430" y="360" class="t-m" font-size="14">by an alias table over the same texels</text>
+        <g class="t-m" font-size="13">
+          <text x="612" y="400">one dot per stratum,</text>
+          <text x="612" y="418">darker as <tspan class="m">ξ</tspan> grows;</text>
+          <text x="612" y="436">the line joins them</text>
+          <text x="612" y="454">in order</text>
+        </g>
+        <g id="strata-dyn"></g>
+      </svg>
+      <div class="controls">
+        <button type="button" id="strata-draw">New draw</button>
+      </div>
+      <p class="readout" id="strata-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 8.4</span> Both structures draw a light in proportion to its power: the pyramid
+    by a descent whose probabilities multiply to the light's share, the alias table in one step from columns of equal
+    height. Light 3, with nine twentieths of the power, owns a whole column and the tops of three others. Below,
+    sixteen stratified numbers, one in each sixteenth of the unit interval, go through each structure, built over the
+    sixteen texels above; the line joins consecutive strata. The descent keeps them in order, so neighbouring strata
+    land in neighbouring texels; the alias table scatters them, and an estimate made with them is noisier (the
+    readout). The gap is modest here, where sixteen numbers meet sixteen columns, one each.</figcaption>
+  </figure>
+
+  <p>A uniform point on the chosen triangle, with corners \(\mathbf a,\mathbf b,\mathbf c\), comes from two uniform
+  numbers. Measure the distance from \(\mathbf a\) by \(t\in[0,1]\), the fraction of the way to the opposite edge. The
+  triangle's width at \(t\) grows linearly, so the marginal density of \(t\) is \(2t\), its cumulative distribution
+  \(t^2\), and inverting it gives \(t=\sqrt{\xi_1}\); across that width the point is uniform. This is the square-root
+  map (Turk <a class="cite" href="#r-turk90">1990</a>; Osada et al. <a class="cite" href="#r-osada02">2002</a>):</p>
+  $$\mathbf y=(1-\sqrt{\xi_1})\,\mathbf a+\sqrt{\xi_1}(1-\xi_2)\,\mathbf b+\sqrt{\xi_1}\,\xi_2\,\mathbf c. \tag{8.17}$$
+  <p>Its square root stretches the unit square unevenly, so points stratified on the square arrive less evenly on
+  the triangle, the same loss the polar map of a disk suffers. Heitz (<a class="cite" href="#r-heitz19">2019</a>) gives
+  a map that is piecewise linear and needs no square root. With barycentric weights \(b_0\) on \(\mathbf a\) and \(b_1\)
+  on \(\mathbf b\),</p>
+  $$(b_0,b_1)=\begin{cases}\big(\tfrac12\xi_1,\;\xi_2-\tfrac12\xi_1\big) & \xi_1\lt\xi_2,\\[0.2em]
+    \big(\xi_1-\tfrac12\xi_2,\;\tfrac12\xi_2\big) & \text{otherwise,}\end{cases}\qquad
+    \mathbf y=b_0\,\mathbf a+b_1\,\mathbf b+(1-b_0-b_1)\,\mathbf c. \tag{8.18}$$
+  <p>Each half of the square, on either side of its diagonal, moves to one half of the triangle with a constant
+  Jacobian, so the density is exactly \(1/A_t\), and nearby points stay nearby; pbrt-v4 uses it.</p>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Power ignores where the shading point is. A light four times
+    farther away gives a sixteenth of the light but is drawn as often, and a light behind the surface is drawn although
+    it gives nothing. That costs variance, never bias: every light is still sampled, at the density the estimator
+    divides by. Light trees remove most of the waste by bounding each cluster's contribution at the shading point
+    (Conty Estevez and Kulla <a class="cite" href="#r-conty18">2018</a>). pbrt-v4's default light sampler is one, and
+    Blender's Cycles has used one since 2023; in real time they are traversed per pixel (Moreau, Pharr and Clarberg
+    <a class="cite" href="#r-moreau19">2019</a>; Lin and Yuksel <a class="cite" href="#r-lin20">2020</a>), and
+    <a href="10-many-lights.html">chapter 10</a> resamples instead.</p>
+  </div>
+
+  <h2 id="environment"><span class="sn">8.8</span>The environment</h2>
+  <p>A sky is stored as an equirectangular image: the column is the azimuth, \(u=\phi/2\pi\), the row the polar
+  angle, \(v=\theta/\pi\), with row 0 the zenith. A texel near a pole covers less of the sphere than one at the
+  horizon: by <a href="01-light.html#solid-angle">(1.2)</a>, \(\dd\omega=\sin\theta\,\dd\theta\,\dd\phi=2\pi^2\sin\theta\,\dd u\,\dd v\). To draw directions
+  in proportion to the light they bring, give each texel the weight \(L(u,v)\sin\theta\) and draw in two steps
+  (figure 8.5): a row from the <em>marginal</em> distribution of the rows' sums, then a texel from that row's
+  <em>conditional</em> distribution, each by inverting its cumulative sum with a binary search, then a uniform point
+  inside the texel. The density over the image is piecewise constant, and over directions it is</p>
+  $$\qv{p}(\omega)=\frac{\qv{p}(u,v)}{2\pi^2\sin\theta}. \tag{8.19}$$
+  <p>The environment is then one more light: its samples are weighted by MIS against BSDF samples, and a BSDF ray
+  that leaves the scene evaluates (8.19) for its weight. A sun must be counted once: a sky image that already
+  contains the sun, plus a separate directional light for it, counts the sun twice, once through each, so one of the
+  two has to go.</p>
+
+  <figure class="wide" id="fig-8-5">
+    <div class="plate">
+<svg viewBox="0 0 760 360" role="img" aria-label="An equirectangular sky map, sixteen texels wide and eight tall, bright near the horizon and brightest at the sun. Beside it, bars give each row&#39;s probability, the row sums weighted by the sine of the polar angle; below, bars give the chosen row&#39;s probabilities texel by texel. The sun&#39;s texel is yellow, an emitter&#39;s colour.">
+<rect x="70.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="93.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="116.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="139.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="162.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="185.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="208.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="231.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="254.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="277.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="300.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="323.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="346.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="369.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="392.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="415.0" y="40.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.37"/>
+<rect x="70.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="93.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="116.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="139.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="162.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="185.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="208.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="231.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="254.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="277.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="300.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.46"/>
+<rect x="323.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.52"/>
+<rect x="346.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.40"/>
+<rect x="369.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="392.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="415.0" y="64.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.39"/>
+<rect x="70.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="93.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="116.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="139.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="162.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="185.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="208.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="231.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="254.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="277.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.44"/>
+<rect x="300.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.79"/>
+<rect x="323.0" y="88.0" width="22.0" height="23.0" class="f-y" fill-opacity="0.95"/>
+<rect x="346.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.50"/>
+<rect x="369.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="392.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="415.0" y="88.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.43"/>
+<rect x="70.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="93.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="116.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="139.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="162.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="185.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="208.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="231.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="254.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="277.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="300.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="323.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="346.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="369.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="392.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="415.0" y="112.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.51"/>
+<rect x="70.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="93.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="116.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="139.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="162.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="185.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="208.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="231.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="254.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="277.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="300.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="323.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="346.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="369.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="392.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="415.0" y="136.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="70.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="93.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="116.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="139.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="162.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="185.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="208.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="231.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="254.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="277.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="300.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="323.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="346.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="369.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="392.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="415.0" y="160.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="70.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="93.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="116.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="139.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="162.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="185.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="208.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="231.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="254.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="277.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="300.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="323.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="346.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="369.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="392.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="415.0" y="184.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="70.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="93.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="116.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="139.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="162.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="185.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="208.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="231.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="254.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="277.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="300.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="323.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="346.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="369.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="392.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="415.0" y="208.0" width="22.0" height="23.0" class="f-b" fill-opacity="0.27"/>
+<rect x="69.0" y="87.0" width="369.0" height="25.0" class="s-v nf" stroke-width="2"/>
+<rect x="322.0" y="87.0" width="24.0" height="25.0" class="s-v nf" stroke-width="3.2"/>
+<text x="254.0" y="28.0" class="t-m" font-size="16" text-anchor="middle"><tspan class="m">u</tspan> = <tspan class="m">ϕ</tspan> / 2π</text>
+<text x="58.0" y="50.0" class="t-m" font-size="14" text-anchor="end">zenith</text>
+<text x="58.0" y="228.0" class="t-m" font-size="14" text-anchor="end">nadir</text>
+<text x="58.0" y="141.0" class="t-m" font-size="16" text-anchor="end"><tspan class="m">v</tspan> = <tspan class="m">θ</tspan> / π</text>
+<rect x="456.0" y="44.0" width="8.0" height="15.0" class="f-v" fill-opacity="0.55"/>
+<rect x="456.0" y="68.0" width="28.9" height="15.0" class="f-v" fill-opacity="0.55"/>
+<rect x="456.0" y="92.0" width="80.5" height="15.0" class="f-v" fill-opacity="0.95"/>
+<rect x="456.0" y="116.0" width="88.0" height="15.0" class="f-v" fill-opacity="0.55"/>
+<rect x="456.0" y="140.0" width="17.0" height="15.0" class="f-v" fill-opacity="0.55"/>
+<rect x="456.0" y="164.0" width="14.4" height="15.0" class="f-v" fill-opacity="0.55"/>
+<rect x="456.0" y="188.0" width="9.6" height="15.0" class="f-v" fill-opacity="0.55"/>
+<rect x="456.0" y="212.0" width="3.4" height="15.0" class="f-v" fill-opacity="0.55"/>
+<text x="456.0" y="28.0" class="t-v" font-size="17"><tspan class="m">p</tspan>(<tspan class="m">v</tspan>)</text>
+<rect x="74.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="97.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="120.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="143.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="166.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="189.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="212.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="235.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="258.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="281.0" y="292.4" width="14.0" height="9.6" class="f-v" fill-opacity="0.55"/>
+<rect x="304.0" y="265.0" width="14.0" height="37.0" class="f-v" fill-opacity="0.55"/>
+<rect x="327.0" y="240.0" width="14.0" height="62.0" class="f-v" fill-opacity="0.95"/>
+<rect x="350.0" y="288.9" width="14.0" height="13.1" class="f-v" fill-opacity="0.55"/>
+<rect x="373.0" y="293.0" width="14.0" height="9.0" class="f-v" fill-opacity="0.55"/>
+<rect x="396.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<rect x="419.0" y="293.1" width="14.0" height="8.9" class="f-v" fill-opacity="0.55"/>
+<path d="M70.0 302.0H438.0" class="ax" stroke-width="1"/>
+<text x="452.0" y="298.0" class="t-v" font-size="17"><tspan class="m">p</tspan>(<tspan class="m">u</tspan> | <tspan class="m">v</tspan>)</text>
+<text x="572" y="128" class="t-m" font-size="15">a texel covers</text>
+<text x="572" y="154" font-size="17">d<tspan class="m">ω</tspan> = 2π² sin<tspan class="m"> θ</tspan> d<tspan class="m">u</tspan> d<tspan class="m">v</tspan></text>
+<text x="572" y="202" class="t-m" font-size="15">so over directions</text>
+<text x="572" y="230" class="t-v" font-size="17"><tspan class="m">p</tspan>(<tspan class="m">ω</tspan>) =</text>
+<text x="586" y="258" class="t-v" font-size="17"><tspan class="m">p</tspan>(<tspan class="m">u</tspan>, <tspan class="m">v</tspan>) / (2π² sin<tspan class="m"> θ</tspan>)</text>
+</svg>
+    </div>
+    <figcaption><span class="fn">Figure 8.5</span> Inverting the marginal over rows, then the chosen row's
+    conditional, draws a texel in proportion to its radiance times \(\sin\theta\); dividing by
+    \(2\pi^2\sin\theta\) turns that into a density over directions, and the sun's texel (yellow) is drawn most
+    often.</figcaption>
+  </figure>
+
+  <p>A luminance table knows the sky and nothing of the shading point. In a room lit through a window it sends most of
+  its samples toward bright sky that the walls hide, and their shadow rays come back black. Portal-masked sampling
+  (Bitterli, Novák and Jarosz <a class="cite" href="#r-bitterli15">2015</a>) restricts the table to the directions a
+  window lets through, as seen from the shading point, and sampling the product of the environment and the BSDF
+  (Clarberg et al. 2005) brings in the cosine and the lobe.</p>
+  <p>Because the environment is combined with BSDF sampling, it should not even be sampled in proportion to its
+  radiance. Under the balance heuristic the effective density is the mixture of the two, and the BSDF already covers
+  the sky's flat part; the environment's samples are best spent on what stands above it. Karlík et al.
+  (<a class="cite" href="#r-karlik19">2019</a>) derive this <em>MIS compensation</em>, and its practical form subtracts
+  a multiple of the mean luminance \(\bar L\) from the table before normalising it:</p>
+  $$\qv{p'}(\omega)\;\propto\;\max\!\big(0,\;L(\omega)-2(1-c)\,\bar L\big), \tag{8.20}$$
+  <p>with \(c\) the fraction of samples given to the environment, so that with one sample of each the mean itself is
+  subtracted (and each texel's weight is again multiplied by \(\sin\theta\)). Dim regions are left to the BSDF
+  entirely. The change is made once, when the table is built; in their equal-time comparisons on three production scenes
+  lit by environment maps it lowered the normalised mean squared error by 1.16 to 2.75 times, the most under the map of
+  highest contrast.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The environment's table is a marginal and a conditional cumulative
+    distribution, inverted by search, rather than an alias table. Inversion is monotone: neighbouring sample points
+    map to neighbouring directions, so the stratification of the low-discrepancy points of
+    <a href="02-rendering-equation.html#qmc">chapter 2</a> survives the warp. An alias table draws faster but scatters
+    neighbours across the map, and measured noisier.</p>
+  </div>
+
+  <h2 id="glass"><span class="sn">8.9</span>Glass</h2>
+  <p>A smooth dielectric splits light into a reflection, with the Fresnel probability \(F\), and a refraction with
+  \(1-F\) (<a href="04-fresnel-and-energy.html">chapter 4</a>). A path tracer picks one in proportion to its
+  probability, so the throughput stays near 1. Rough glass refracts through microfacets
+  (<a href="03-microfacets.html">chapter 3</a>; Walter et al. <a class="cite" href="#r-walter07">2007</a>). Five
+  details make glass right.</p>
+  <p><em>Radiance changes across the interface.</em> What is conserved is a beam's étendue,
+  \(n^2\cos\theta\,\dd A\,\dd\omega\) (figure 8.6). Differentiate Snell's law \(n_i\sin\theta_i=n_t\sin\theta_t\) to
+  get \(n_i\cos\theta_i\,\dd\theta_i=n_t\cos\theta_t\,\dd\theta_t\); the azimuth does not change, \(\dd\phi_i=\dd\phi_t\);
+  multiply the two by Snell's law itself, and with \(\dd\omega=\sin\theta\,\dd\theta\,\dd\phi\),</p>
+  $$n_i^2\,\qo{\cos\theta_i}\,\dd\omega_i=n_t^2\,\qo{\cos\theta_t}\,\dd\omega_t. \tag{8.21}$$
+  <p>The power through \(\dd A\), \(L\cos\theta\,\dd A\,\dd\omega\), is conserved apart from the reflected fraction,
+  so</p>
+  $$\qb{L_t}=(1-\qp{F})\,\Big(\frac{n_t}{n_i}\Big)^2\,\qb{L_i}, \tag{8.22}$$
+  <p>and \(L/n^2\), not \(L\), stays constant along a ray through glass. A path that carries radiance from the camera
+  includes the squared ratio of the indices at each refraction; a path that carries power from a light, a light
+  particle in Veach's terms, does not,
+  which is why the two directions of transport are not symmetric (Veach <a class="cite" href="#r-veach96">1996</a>).</p>
+
+  <figure class="wide" id="fig-8-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 290" role="img" aria-label="A horizontal interface between air above and glass below, with its normal drawn dashed. A narrow cone of light from the upper left meets a small patch of the interface and continues into the glass as a narrower cone, bent toward the normal. Beside it, the two equations that follow from Snell's law: in the plane, the cone's angular width shrinks by the ratio of n cos theta, and across the plane by the ratio of n sin theta, so n squared times cos theta times the solid angle is the same on both sides.">
+        <path d="M40 150H420" class="surf" stroke-width="1.6"/>
+        <path d="M230 30V270" class="ax" stroke-width="1" stroke-dasharray="4 4"/>
+        <path d="M230 150L138.1 58.1L112.2 95.1Z" class="f-b" fill-opacity=".28"/>
+        <path d="M230 150L138.1 58.1M230 150L112.2 95.1" class="s-b" stroke-width="1.6"/>
+        <path d="M230 150L291.2 264.7L308.6 253.5Z" class="f-b" fill-opacity=".5"/>
+        <path d="M230 150L291.2 264.7M230 150L308.6 253.5" class="s-b" stroke-width="1.6"/>
+        <path d="M214 150H246" class="s-o" stroke-width="5"/>
+        <path d="M230 100A50 50 0 0 0 189 121.3" class="s-o nf" stroke-width="1.4"/>
+        <path d="M230 200A50 50 0 0 0 257.3 191.9" class="s-o nf" stroke-width="1.4"/>
+        <text x="196" y="96" class="m t-o" font-size="16">θ<tspan font-size="11" dy="4" font-style="normal">i</tspan></text>
+        <text x="240" y="222" class="m t-o" font-size="16">θ<tspan font-size="11" dy="4" font-style="normal">t</tspan></text>
+        <text x="92" y="74" class="t-b" font-size="16">d<tspan class="m">ω</tspan><tspan font-size="11" dy="4">i</tspan></text>
+        <text x="318" y="268" class="t-b" font-size="16">d<tspan class="m">ω</tspan><tspan font-size="11" dy="4">t</tspan></text>
+        <text x="250" y="142" class="t-o" font-size="14">d<tspan class="m">A</tspan></text>
+        <text x="44" y="140" class="t-m" font-size="14">air, <tspan class="m">n</tspan><tspan font-size="10" dy="3">i</tspan></text>
+        <text x="44" y="172" class="t-m" font-size="14">glass, <tspan class="m">n</tspan><tspan font-size="10" dy="3">t</tspan><tspan dy="-3"> = 1.5</tspan></text>
+        <g font-size="16">
+          <text x="450" y="78" class="t-m" font-size="14">in the plane, from Snell's law:</text>
+          <text x="450" y="104"><tspan class="m">n</tspan><tspan font-size="11" dy="4">i</tspan><tspan dy="-4"> cos </tspan><tspan class="m t-o">θ</tspan><tspan font-size="11" dy="4">i</tspan><tspan dy="-4"> d</tspan><tspan class="m t-o">θ</tspan><tspan font-size="11" dy="4">i</tspan><tspan dy="-4"> = </tspan><tspan class="m">n</tspan><tspan font-size="11" dy="4">t</tspan><tspan dy="-4"> cos </tspan><tspan class="m t-o">θ</tspan><tspan font-size="11" dy="4">t</tspan><tspan dy="-4"> d</tspan><tspan class="m t-o">θ</tspan><tspan font-size="11" dy="4">t</tspan></text>
+          <text x="450" y="146" class="t-m" font-size="14">across it, the same law:</text>
+          <text x="450" y="172"><tspan class="m">n</tspan><tspan font-size="11" dy="4">i</tspan><tspan dy="-4"> sin </tspan><tspan class="m t-o">θ</tspan><tspan font-size="11" dy="4">i</tspan><tspan dy="-4"> d</tspan><tspan class="m">ϕ</tspan><tspan dy="0"> = </tspan><tspan class="m">n</tspan><tspan font-size="11" dy="4">t</tspan><tspan dy="-4"> sin </tspan><tspan class="m t-o">θ</tspan><tspan font-size="11" dy="4">t</tspan><tspan dy="-4"> d</tspan><tspan class="m">ϕ</tspan></text>
+          <text x="450" y="214" class="t-m" font-size="14">their product, the étendue:</text>
+          <text x="450" y="240"><tspan class="m">n</tspan><tspan font-size="11" dy="-7">2</tspan><tspan dy="7"> cos </tspan><tspan class="m t-o">θ</tspan><tspan class="t-b"> d</tspan><tspan class="m t-b">ω</tspan><tspan> is the same on both sides</tspan></text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 8.6</span> A beam entering glass bends toward the normal and narrows: its solid
+    angle shrinks by \(n_i^2\cos\theta_i/(n_t^2\cos\theta_t)\), so the same power through the same patch is carried
+    by a higher radiance. The cones are drawn to scale for \(\theta_i=55^\circ\) in this cross-section, where only the
+    in-plane factor shows.</figcaption>
+  </figure>
+
+  <p><em>Glass absorbs.</em> Inside a solid, light is absorbed with distance by the Beer–Lambert law,
+  \(T(d)=e^{-\sigma_a d}\). A material is easier to describe by the colour \(\mathbf c\) its interior takes on at a
+  depth \(d_0\); then \(\sigma_a=-\ln\mathbf c/d_0\), per channel, and light that travels \(d_0\) inside is tinted
+  exactly \(\mathbf c\).</p>
+  <p><em>A light seen through glass counts once.</em> A light seen through glass is reached by a path whose vertex just
+  before the light lies on the smooth glass, a delta BSDF, and no light sample is taken at such a vertex (section
+  8.3). A shadow ray from the rough vertex in front of the glass builds a different, straight path, and the glass
+  blocks it: that is correct physics, not an approximation. So the light-sampling technique has zero density for the
+  path through the glass, and under (8.11) or (8.13) the BSDF-sampled path's weight is 1: the emission met right after
+  a smooth crossing counts in full. At the next rough vertex, light sampling and MIS resume.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> A window pane would block every shadow ray through it, and a
+    room behind glass would go dark. A thin pane with parallel faces does not bend a ray; it only shifts it sideways,
+    so shadow rays are allowed through it, multiplied by its transmittance at the ray's angle. This ignores that shift,
+    and the slight focusing of a curved thin shell, and applies only to thin-walled glass with a nearly smooth surface.
+    For the estimate to stay consistent, a BSDF ray that passes through such a pane to a light must then be weighted by
+    MIS against that shadow ray, as if the pane were not there; counted in full, the light behind the pane would be
+    counted twice.</p>
+  </div>
+  <p><em>Glass needs its own allowance.</em> A ray inside a cut gem or a glass block can be trapped by total internal
+  reflection and reflect many times before it leaves, with its throughput near 1 throughout, so roulette by throughput
+  does not end it (section 8.5); renderers give transmission a bounce limit of its own.</p>
+  <p><em>The index depends on wavelength.</em> A renderer that carries three colour channels along one path gives them
+  one direction, so a prism does not split white light and a diamond shows no fire. Spectral renderers sample
+  wavelengths instead. Hero-wavelength sampling (Wilkie et al. <a class="cite" href="#r-wilkie14">2014</a>) carries a
+  few wavelengths along each path, the first choosing the directions and all of them weighted by MIS over wavelength,
+  so colour noise stays low wherever nothing disperses, and RGB inputs become spectra through a smooth
+  low-dimensional basis (Jakob and Hanika <a class="cite" href="#r-jakob19">2019</a>). pbrt-v4 and Manuka are
+  spectral.</p>
+
+  <h2 id="caustics"><span class="sn">8.10</span>Light a camera path cannot find</h2>
+  <p>Put a glass ball in sunlight over a diffuse floor (figure 8.7). The ball focuses the sun into a bright
+  caustic. Now try to render it from the camera. A camera ray hits the floor; its shadow ray toward the sun stops
+  at the glass; its BSDF ray may pass through the ball, but it leaves in some direction that is, with probability
+  one, not the sun's, because the sun is a delta light. In Heckbert's notation for light paths
+  (<a class="cite" href="#r-heckbert90">1990</a>), read from the light \(L\) to the eye \(E\) through smooth \(S\) and
+  rough \(D\) vertices, the path light, specular, specular, diffuse, eye (\(LSSDE\); \(LS^{+}DE\) in general) has no
+  camera-side sampler that can build it. This is not noise that more samples would average away: the light is
+  missing, as figure 8.3 shows.</p>
+  <p>A real sun is not a delta light, but it is close to one. Its disc, about 0.53° across, fills
+  \(6.7\times10^{-5}\) sr. Through the ball a point of the caustic sees the sun's image magnified by the ball's
+  concentration, and a BSDF ray from the floor finds that image with the probability \(P\) of (8.7). Where the ball
+  concentrates the sun a hundredfold, a cosine-weighted bounce finds that image, if it lies near the normal, with
+  \(P\approx100\times6.7\times10^{-5}/\pi\approx2\times10^{-3}\): the caustic
+  arrives as fireflies, one path in five hundred carrying all of it. The delta idealisation turns very noisy into
+  impossible; either way, the camera is the wrong end to start from.</p>
+
+  <figure class="wide" id="fig-8-7">
+    <div class="plate">
+      <svg viewBox="0 0 760 360" role="img" aria-label="Two panels of the same scene: parallel sunlight from the upper right passes through a glass ball and converges to a caustic on a diffuse floor; a profile under each floor shows the irradiance. In the first panel, from the camera: the camera ray reaches the caustic, the shadow ray toward the sun stops at the glass, a bounce through the ball leaves near the sun's direction but not on it, and the profile shows the ball's shadow with no caustic in it. In the second, from the sun: one sun ray refracts into the ball and out of it onto the floor, and a dashed line connects that floor point to the camera, the path labelled L S S D E; the profile shows the caustic's peak inside the shadow.">
+        <defs>
+          <marker id="a87y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="a87g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="a87p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-p"/></marker>
+          <clipPath id="c87a"><rect x="0" y="0" width="370" height="360"/></clipPath>
+          <clipPath id="c87b"><rect x="0" y="0" width="370" height="360"/></clipPath>
+        </defs>
+        <g transform="translate(0 0)" clip-path="url(#c87a)">
+        <path d="M199.3 46.0L163.8 138.4L163.6 253.5L181.3 300.0M202.0 46.0L167.3 136.4L163.5 253.4L178.1 300.0M204.6 46.0L170.6 134.7L163.6 253.4L175.5 300.0M207.3 46.0L173.8 133.3L163.8 253.6L173.3 300.0M209.9 46.0L176.9 132.1L164.1 253.8L171.5 300.0M212.6 46.0L179.9 131.0L164.5 254.0L169.9 300.0M215.2 46.0L182.9 130.2L164.9 254.2L168.5 300.0M217.8 46.0L185.8 129.5L165.4 254.5L167.4 300.0M220.5 46.0L188.7 129.0L165.9 254.8L166.3 300.0M223.1 46.0L191.5 128.5L166.5 255.2L165.5 300.0M225.8 46.0L194.2 128.2L167.1 255.5L164.7 300.0M228.4 46.0L196.9 128.1L167.7 255.8L164.0 300.0M231.1 46.0L199.6 128.0L168.4 256.2L163.4 300.0M233.7 46.0L202.3 128.0L169.0 256.5L162.9 300.0M236.4 46.0L204.8 128.2L169.7 256.9L162.5 300.0M239.0 46.0L207.4 128.4L170.4 257.2L162.1 300.0M241.7 46.0L209.9 128.7L171.1 257.6L161.7 300.0M244.3 46.0L212.4 129.1L171.9 257.9L161.4 300.0M247.0 46.0L214.9 129.6L172.6 258.2L161.1 300.0M249.6 46.0L217.3 130.2L173.3 258.6L160.8 300.0M252.3 46.0L219.7 130.9L174.1 258.9L160.6 300.0M254.9 46.0L222.0 131.7L174.9 259.2L160.3 300.0M257.6 46.0L224.4 132.5L175.6 259.5L160.1 300.0M260.2 46.0L226.7 133.4L176.4 259.8L159.8 300.0M262.9 46.0L228.9 134.5L177.2 260.1L159.6 300.0M265.5 46.0L231.1 135.6L177.9 260.3L159.3 300.0M268.2 46.0L233.3 136.7L178.7 260.6L159.0 300.0M270.8 46.0L235.5 138.0L179.5 260.8L158.6 300.0M273.5 46.0L237.6 139.4L180.3 261.1L158.3 300.0M276.1 46.0L239.7 140.8L181.0 261.3L157.8 300.0M278.8 46.0L241.8 142.4L181.8 261.5L157.3 300.0M281.4 46.0L243.8 144.0L182.5 261.7L156.7 300.0M284.1 46.0L245.8 145.7L183.2 261.9L156.0 300.0M286.7 46.0L247.7 147.6L184.0 262.1L155.1 300.0M289.4 46.0L249.6 149.5L184.6 262.2L154.2 300.0M292.0 46.0L251.5 151.6L185.3 262.4L153.0 300.0M294.7 46.0L253.3 153.8L186.0 262.5L151.6 300.0M297.3 46.0L255.1 156.1L186.5 262.7L149.9 300.0M300.0 46.0L256.8 158.5L187.1 262.8L147.8 300.0M302.6 46.0L258.4 161.2L187.6 262.9L145.3 300.0M305.3 46.0L260.0 164.0L188.0 262.9L142.2 300.0M307.9 46.0L261.5 166.9L188.4 263.0L138.3 300.0M310.6 46.0L262.9 170.2L188.6 263.0L133.2 300.0M313.2 46.0L264.2 173.6L188.7 263.1L126.3 300.0M315.8 46.0L265.4 177.4L188.6 263.0L116.7 300.0M78.4 46.0L-19.1 300.0M98.8 46.0L1.3 300.0M119.2 46.0L21.7 300.0M139.6 46.0L42.1 300.0M160.0 46.0L62.5 300.0M180.4 46.0L82.9 300.0M334.8 46.0L237.3 300.0M355.2 46.0L257.7 300.0M375.6 46.0L278.1 300.0M396.0 46.0L298.5 300.0M416.4 46.0L318.9 300.0M436.8 46.0L339.3 300.0" class="s-y nf" stroke-width="1" opacity=".32"/>
+        <path d="M13.0 308.0L13.0 312.2L15.0 312.2L17.0 312.3L19.0 312.2L21.0 312.3L23.0 312.2L25.0 312.3L27.0 312.2L29.0 312.3L31.0 312.2L33.0 312.3L35.0 312.2L37.0 312.2L39.0 312.2L41.0 312.2L43.0 312.3L45.0 312.2L47.0 312.3L49.0 312.2L51.0 312.3L53.0 312.2L55.0 312.3L57.0 312.2L59.0 312.2L61.0 312.2L63.0 312.2L65.0 312.3L67.0 312.2L69.0 312.3L71.0 312.2L73.0 312.3L75.0 312.2L77.0 312.3L79.0 312.2L81.0 312.3L83.0 312.2L85.0 311.7L87.0 310.3L89.0 308.9L91.0 308.0L93.0 308.0L95.0 308.0L97.0 308.0L99.0 308.0L101.0 308.0L103.0 308.0L105.0 308.0L107.0 308.0L109.0 308.0L111.0 308.0L113.0 308.0L115.0 308.0L117.0 308.0L119.0 308.0L121.0 308.0L123.0 308.0L125.0 308.0L127.0 308.0L129.0 308.0L131.0 308.0L133.0 308.0L135.0 308.0L137.0 308.0L139.0 308.0L141.0 308.0L143.0 308.0L145.0 308.0L147.0 308.0L149.0 308.0L151.0 308.0L153.0 308.0L155.0 308.0L157.0 308.0L159.0 308.0L161.0 308.0L163.0 308.0L165.0 308.0L167.0 308.0L169.0 308.0L171.0 308.0L173.0 308.0L175.0 308.0L177.0 308.0L179.0 308.0L181.0 308.0L183.0 308.0L185.0 308.0L187.0 308.0L189.0 308.0L191.0 308.0L193.0 308.0L195.0 308.0L197.0 308.0L199.0 308.0L201.0 308.0L203.0 308.0L205.0 308.0L207.0 308.0L209.0 308.0L211.0 308.0L213.0 308.0L215.0 308.0L217.0 308.0L219.0 308.0L221.0 308.0L223.0 308.0L225.0 308.0L227.0 308.0L229.0 308.0L231.0 308.8L233.0 310.2L235.0 311.6L237.0 312.2L239.0 312.3L241.0 312.2L243.0 312.3L245.0 312.2L247.0 312.3L249.0 312.2L251.0 312.2L253.0 312.2L255.0 312.2L257.0 312.3L259.0 312.2L261.0 312.3L263.0 312.2L265.0 312.3L267.0 312.2L269.0 312.3L271.0 312.2L273.0 312.3L275.0 312.2L277.0 312.2L279.0 312.2L281.0 312.2L283.0 312.3L285.0 312.2L287.0 312.3L289.0 312.2L291.0 312.3L293.0 312.2L295.0 312.3L297.0 312.2L299.0 312.2L301.0 312.2L303.0 312.2L305.0 312.3L307.0 312.2L309.0 312.3L311.0 312.2L313.0 312.3L315.0 312.2L317.0 312.3L319.0 312.2L321.0 312.3L323.0 312.2L325.0 312.2L327.0 312.2L329.0 312.2L331.0 312.3L333.0 312.2L335.0 312.3L337.0 312.2L339.0 312.3L341.0 312.2L343.0 312.3L345.0 312.2L347.0 312.2L349.0 312.2L351.0 312.2L353.0 312.3L355.0 312.2L357.0 312.2L357.0 308.0Z" class="f-y" fill-opacity=".55"/>
+        <path d="M12 308.0 H358" class="ax" stroke-width="1"/>
+        <circle cx="200.0" cy="196.0" r="68.0" class="f-w s-w" fill-opacity=".08" stroke-width="1.6"/>
+        <path d="M12 300.0H358" class="surf" stroke-width="1.6"/>
+        <circle cx="42.0" cy="74.0" r="7" class="f-g"/>
+        <path d="M42.0 74.0L156.0 292.5" class="s-g" stroke-width="2" marker-end="url(#a87g)"/>
+        <path d="M160.0 300.0L175.6 259.5" class="s-y" stroke-width="1.8" stroke-dasharray="5 4"/>
+        <path d="M170.1 254.0l11 11M181.1 254.0l-11 11" class="s-r" stroke-width="2.6"/>
+        <path d="M160.0 300.0L197.3 263.9L257.1 159.1L273.4 91.0" class="s-p nf" stroke-width="1.7" stroke-dasharray="6 4" marker-end="url(#a87p)"/>
+        <text x="362" y="61.0" class="t-p" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="14" text-anchor="end">a bounce leaves near</text>
+        <text x="362" y="78.0" class="t-p" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="14" text-anchor="end">the sun, never on it</text>
+        <text x="187.6" y="277.5" class="t-r" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="14" text-anchor="start">stops at the glass</text>
+        <text x="14" y="342" class="t-m" font-size="14">irradiance the camera side finds</text>
+        <text x="14" y="24" font-size="16" class="lab">(a) from the camera</text>
+        </g>
+        <g transform="translate(390 0)" clip-path="url(#c87b)">
+        <path d="M199.3 46.0L163.8 138.4L163.6 253.5L181.3 300.0M202.0 46.0L167.3 136.4L163.5 253.4L178.1 300.0M204.6 46.0L170.6 134.7L163.6 253.4L175.5 300.0M207.3 46.0L173.8 133.3L163.8 253.6L173.3 300.0M209.9 46.0L176.9 132.1L164.1 253.8L171.5 300.0M212.6 46.0L179.9 131.0L164.5 254.0L169.9 300.0M215.2 46.0L182.9 130.2L164.9 254.2L168.5 300.0M217.8 46.0L185.8 129.5L165.4 254.5L167.4 300.0M220.5 46.0L188.7 129.0L165.9 254.8L166.3 300.0M223.1 46.0L191.5 128.5L166.5 255.2L165.5 300.0M225.8 46.0L194.2 128.2L167.1 255.5L164.7 300.0M228.4 46.0L196.9 128.1L167.7 255.8L164.0 300.0M231.1 46.0L199.6 128.0L168.4 256.2L163.4 300.0M233.7 46.0L202.3 128.0L169.0 256.5L162.9 300.0M236.4 46.0L204.8 128.2L169.7 256.9L162.5 300.0M239.0 46.0L207.4 128.4L170.4 257.2L162.1 300.0M241.7 46.0L209.9 128.7L171.1 257.6L161.7 300.0M244.3 46.0L212.4 129.1L171.9 257.9L161.4 300.0M247.0 46.0L214.9 129.6L172.6 258.2L161.1 300.0M249.6 46.0L217.3 130.2L173.3 258.6L160.8 300.0M252.3 46.0L219.7 130.9L174.1 258.9L160.6 300.0M254.9 46.0L222.0 131.7L174.9 259.2L160.3 300.0M257.6 46.0L224.4 132.5L175.6 259.5L160.1 300.0M260.2 46.0L226.7 133.4L176.4 259.8L159.8 300.0M262.9 46.0L228.9 134.5L177.2 260.1L159.6 300.0M265.5 46.0L231.1 135.6L177.9 260.3L159.3 300.0M268.2 46.0L233.3 136.7L178.7 260.6L159.0 300.0M270.8 46.0L235.5 138.0L179.5 260.8L158.6 300.0M273.5 46.0L237.6 139.4L180.3 261.1L158.3 300.0M276.1 46.0L239.7 140.8L181.0 261.3L157.8 300.0M278.8 46.0L241.8 142.4L181.8 261.5L157.3 300.0M281.4 46.0L243.8 144.0L182.5 261.7L156.7 300.0M284.1 46.0L245.8 145.7L183.2 261.9L156.0 300.0M286.7 46.0L247.7 147.6L184.0 262.1L155.1 300.0M289.4 46.0L249.6 149.5L184.6 262.2L154.2 300.0M292.0 46.0L251.5 151.6L185.3 262.4L153.0 300.0M294.7 46.0L253.3 153.8L186.0 262.5L151.6 300.0M297.3 46.0L255.1 156.1L186.5 262.7L149.9 300.0M300.0 46.0L256.8 158.5L187.1 262.8L147.8 300.0M302.6 46.0L258.4 161.2L187.6 262.9L145.3 300.0M305.3 46.0L260.0 164.0L188.0 262.9L142.2 300.0M307.9 46.0L261.5 166.9L188.4 263.0L138.3 300.0M310.6 46.0L262.9 170.2L188.6 263.0L133.2 300.0M313.2 46.0L264.2 173.6L188.7 263.1L126.3 300.0M315.8 46.0L265.4 177.4L188.6 263.0L116.7 300.0M78.4 46.0L-19.1 300.0M98.8 46.0L1.3 300.0M119.2 46.0L21.7 300.0M139.6 46.0L42.1 300.0M160.0 46.0L62.5 300.0M180.4 46.0L82.9 300.0M334.8 46.0L237.3 300.0M355.2 46.0L257.7 300.0M375.6 46.0L278.1 300.0M396.0 46.0L298.5 300.0M416.4 46.0L318.9 300.0M436.8 46.0L339.3 300.0" class="s-y nf" stroke-width="1" opacity=".32"/>
+        <path d="M13.0 308.0L13.0 312.3L15.0 312.3L17.0 312.3L19.0 312.3L21.0 312.4L23.0 312.3L25.0 312.3L27.0 312.3L29.0 312.4L31.0 312.3L33.0 312.4L35.0 312.3L37.0 312.3L39.0 312.3L41.0 312.3L43.0 312.4L45.0 312.4L47.0 312.4L49.0 312.3L51.0 312.4L53.0 312.4L55.0 312.4L57.0 312.4L59.0 312.4L61.0 312.4L63.0 312.4L65.0 312.5L67.0 312.4L69.0 312.5L71.0 312.5L73.0 312.5L75.0 312.5L77.0 312.5L79.0 312.5L81.0 312.6L83.0 312.6L85.0 312.0L87.0 310.6L89.0 309.3L91.0 308.5L93.0 308.5L95.0 308.5L97.0 308.6L99.0 308.5L101.0 308.6L103.0 308.6L105.0 308.7L107.0 308.7L109.0 308.7L111.0 308.8L113.0 308.9L115.0 308.9L117.0 309.0L119.0 309.0L121.0 309.1L123.0 309.2L125.0 309.3L127.0 309.5L129.0 309.6L131.0 309.7L133.0 309.9L135.0 310.1L137.0 310.3L139.0 310.6L141.0 310.9L143.0 311.4L145.0 311.9L147.0 312.6L149.0 313.6L151.0 314.9L153.0 317.2L155.0 321.1L157.0 329.8L159.0 339.0L161.0 339.5L163.0 333.7L165.0 324.0L167.0 319.2L169.0 316.6L171.0 314.9L173.0 313.8L175.0 312.9L177.0 312.2L179.0 311.6L181.0 311.2L183.0 310.8L185.0 310.5L187.0 310.2L189.0 310.0L191.0 309.8L193.0 309.6L195.0 309.5L197.0 309.4L199.0 309.2L201.0 309.1L203.0 309.0L205.0 308.9L207.0 308.9L209.0 308.8L211.0 308.7L213.0 308.6L215.0 308.6L217.0 308.5L219.0 308.5L221.0 308.5L223.0 308.4L225.0 308.4L227.0 308.3L229.0 308.3L231.0 309.1L233.0 310.4L235.0 311.8L237.0 312.4L239.0 312.4L241.0 312.3L243.0 312.4L245.0 312.3L247.0 312.4L249.0 312.3L251.0 312.3L253.0 312.3L255.0 312.2L257.0 312.3L259.0 312.2L261.0 312.3L263.0 312.2L265.0 312.3L267.0 312.3L269.0 312.3L271.0 312.3L273.0 312.3L275.0 312.2L277.0 312.1L279.0 312.3L281.0 312.3L283.0 312.3L285.0 312.1L287.0 312.2L289.0 312.2L291.0 312.3L293.0 312.2L295.0 312.3L297.0 312.2L299.0 312.3L301.0 312.2L303.0 312.2L305.0 312.2L307.0 312.2L309.0 312.3L311.0 312.2L313.0 312.2L315.0 312.1L317.0 312.3L319.0 312.2L321.0 312.3L323.0 312.1L325.0 312.1L327.0 312.2L329.0 312.2L331.0 312.3L333.0 312.1L335.0 312.3L337.0 312.2L339.0 312.3L341.0 312.1L343.0 312.2L345.0 312.2L347.0 312.2L349.0 312.2L351.0 312.1L353.0 312.2L355.0 312.1L357.0 312.2L357.0 308.0Z" class="f-y" fill-opacity=".55"/>
+        <path d="M12 308.0 H358" class="ax" stroke-width="1"/>
+        <circle cx="200.0" cy="196.0" r="68.0" class="f-w s-w" fill-opacity=".08" stroke-width="1.6"/>
+        <path d="M12 300.0H358" class="surf" stroke-width="1.6"/>
+        <circle cx="42.0" cy="74.0" r="7" class="f-g"/>
+        <path d="M258.4 46.0L225.1 132.8L175.9 259.6L162.2 294.4" class="s-y nf" stroke-width="2.6" marker-end="url(#a87y)"/>
+        <path d="M160.0 300.0L48.0 83.0" class="s-g" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a87g)"/>
+        <circle cx="225.1" cy="132.8" r="4" class="f-w"/>
+        <text x="235.1" y="130.8" class="m" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="17">S</text>
+        <circle cx="175.9" cy="259.6" r="4" class="f-w"/>
+        <text x="157.9" y="263.6" class="m" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="17">S</text>
+        <circle cx="160.0" cy="300.0" r="4" class="f-w"/>
+        <text x="130.0" y="324.0" class="m" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="17">D</text>
+        <text x="36.0" y="61.0" class="m t-g" style="paint-order:stroke" stroke="#1c2230" stroke-width="4" font-size="17">E</text>
+        <text x="14" y="342" class="t-m" font-size="14">irradiance with light traced from the sun</text>
+        <text x="14" y="24" font-size="16" class="lab">(b) from the sun</text>
+        <text x="210" y="24" font-size="16" class="t-y"><tspan class="m">L S S D E</tspan>, connected</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 8.7</span> (a) Sunlight focused by glass onto a diffuse floor reaches the
+    camera along no path a camera ray can build: the shadow ray stops at the glass, and a bounce through the glass
+    meets a single-direction sun with probability zero, so the camera side finds the ball's shadow and nothing in it.
+    (b) Traced from the sun, the same light lands where the rays crowd together, and one connection to the camera
+    completes the path \(LSSDE\). The rays are traced through the ball with Snell's law at \(\eta=1.5\), and the
+    profiles under the floors are histograms of where they land.</figcaption>
+  </figure>
+
+  <p>Two families of methods find it. <em id="def-light-tracing">Light tracing</em> starts at the light: from the sun, trace rays through
+  the smooth surfaces, and where one first meets a rough surface, the floor here, connect that point to the camera.
+  Doing so needs the camera's half of the measurement that (8.3) left out. A pixel measures
+  \(I=\iint \qg{W_e}(\x_1\to\x_0)\,\qb{L}(\x_1\to\x_0)\,\qo{G}(\x_0\leftrightarrow\x_1)\,\dd A(\x_0)\,\dd A(\x_1)\), with
+  \(W_e\) the camera's <em>importance</em>. For a pinhole, \(\x_0\) is fixed, and \(W_e\) follows from asking that the
+  pixel average radiance over its footprint. Let \(A_{\text{pix}}\) be the pixel's area on an image plane at unit
+  distance. A direction at angle \(\theta\) from the camera's axis meets that plane at distance \(1/\cos\theta\), so
+  \(\dd\omega=\cos^3\theta\,\dd A_{\text{film}}\), and \(\int W_e\cos\theta\,\dd\omega=1\) over the pixel gives</p>
+  $$\qg{W_e}=\frac{1}{A_{\text{pix}}\cos^4\theta} \tag{8.23}$$
+  <p>inside the pixel and 0 outside (Pharr, Jakob and Humphreys 2023). A camera ray through a uniform point of the
+  pixel divides by exactly this, which is why a path tracer never sees \(W_e\). A light path does. If it reaches a
+  rough point \(\mathbf y\) with throughput \(\alpha\), the emitted power its starting point stands for, times the
+  factors \(f|\cos\theta|/p_\omega\) of its bounces so far, then connecting \(\mathbf y\) to the camera adds, to the
+  pixel \(\mathbf y\) projects to,</p>
+  $$\alpha\;\qp{f}(\mathbf z\to\mathbf y\to\x_0)\;\qo{G}(\mathbf y\leftrightarrow\x_0)\;\qg{W_e}
+    =\frac{\alpha\;\qp{f}\;\qo{|\cos\theta_{\mathbf y}|}}{A_{\text{pix}}\,\|\mathbf y-\x_0\|^2\,\cos^3\theta_c}, \tag{8.24}$$
+  <p>where \(\mathbf z\) is the vertex before \(\mathbf y\), \(\theta_c\) the connection's angle from the camera's axis,
+  and the connection is unoccluded. The image is the sum of these over all light paths divided by their number,
+  splatted through the pixel filter when there is one. If the camera's estimator then drops exactly the paths that the
+  light tracer covers, the two partition path space between them and nothing is counted twice (table 8.2).</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 8.2. Which estimator builds which light paths, in a scene lit through glass. A partition gives every
+      family one owner, or MIS weights where two share it.</caption>
+      <thead><tr><th>Paths</th><th>Built by</th><th>Weight</th></tr></thead>
+      <tbody>
+        <tr><td>\(LE\), \(LS^{+}E\)</td><td>the camera ray, through any smooth vertices (a light with area only)</td><td>1</td></tr>
+        <tr><td>\(LD(D|S)^{*}E\): the vertex next to the light is rough</td><td>a light sample at that vertex, and, for a light with area, a BSDF ray that hits it</td><td>MIS; 1 for a delta light</td></tr>
+        <tr><td>\(LS^{+}DE\): through glass onto what the camera sees</td><td>light tracing, connected to the camera; the camera drops these paths</td><td>1</td></tr>
+        <tr><td>\(LS^{+}D(D|S)^{+}E\): the caustic's light bounced on, or seen in a mirror</td><td>neither, for a delta light; BSDF rays through the glass, as fireflies, for a small one. A light tracer that connects every rough vertex reaches those whose last vertex before the eye is rough; \(LS^{+}DS^{+}E\), a caustic seen in a mirror, is beyond any connection to a pinhole</td><td>1, where built; for a delta light, missing</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em id="def-manifold-methods">Manifold methods</em> solve for the specular vertex instead. A path from a shading point \(\x\) to a light
+  point \(\mathbf y\) through one smooth reflector touches it at a point \(\mathbf z\) where the reflector's normal
+  equals the half vector of the directions toward \(\x\) and \(\mathbf y\); that constraint defines \(\mathbf z\), and
+  Newton's method on it finds \(\mathbf z\) from a starting guess. The light such a connection carries is not given by
+  (8.2): its geometry term is the generalised one of Jakob and Marschner (<a class="cite" href="#r-jakob12">2012</a>),
+  which relates the solid angle at \(\x\) to the area at \(\mathbf y\) through the whole chain, is computed from the
+  same Jacobian Newton's method uses, and is large exactly where the chain focuses, on the caustic. Manifold next-event
+  estimation (Hanika, Droske and Fascione <a class="cite" href="#r-hanika15">2015</a>) seeds the search
+  deterministically, from the straight line between \(\x\) and \(\mathbf y\), and finds at most one solution. Specular
+  manifold sampling (Zeltner, Georgiev and Jakob <a class="cite" href="#r-zeltner20">2020</a>) seeds it randomly, which
+  finds every solution with some probability \(p\), and then needs \(1/p\), which no unbiased estimate of \(p\) gives,
+  since \(\mathbb E[1/\hat p]\ne1/\mathbb E[\hat p]\). It counts instead: it repeats walks from new random seeds until
+  the same solution is found again, and the number of trials \(K\) is geometric,</p>
+  $$\mathbb E[K]=\frac1p,\qquad V[K]=\frac{1-p}{p^2}, \tag{8.25}$$
+  <p>an unbiased estimate of exactly the reciprocal needed (after Booth <a class="cite" href="#r-booth07">2007</a>),
+  whose variance grows as solutions become hard to find.</p>
+  <p>Since 2020 the frontier has moved from one seed at a time to a systematic search over the scene's triangles.
+  Path cuts (Wang, Hašan and Yan <a class="cite" href="#r-wang20">2020</a>) prune a hierarchy over path space with
+  interval bounds until each region holds at most one solution, and solve each region by Newton's method; specular
+  polynomials (Fan et al. <a class="cite" href="#r-fan24">2024</a>) recast the constraints of a chain over triangles as
+  polynomial equations and find all their roots, with no Newton iteration and no seed; Bernstein bounds for caustics
+  (Fan et al. <a class="cite" href="#r-fan25">2025</a>) bound the irradiance each tuple of triangles can deliver and
+  sample tuples in proportion to it, without bias, so that the search need not visit them all. Manifold path guiding
+  (Fan et al. <a class="cite" href="#r-fan23">2023</a>) keeps the seeds and learns, from the chains already found,
+  where they should start. Photon methods take the light's end of the problem. Photon mapping (Jensen
+  <a class="cite" href="#r-jensen96">1996</a>) splits caustic paths from the rest, much as table 8.2 does, and
+  estimates them by density estimation over stored photons; vertex connection and merging (Georgiev et al.
+  <a class="cite" href="#r-georgiev12">2012</a>) weighs that merging by MIS against every bidirectional connection,
+  and lightweight photon mapping (Grittmann et al. <a class="cite" href="#r-grittmann18">2018</a>) traces only the
+  photons a path tracer could not sample well, the caustics and the light they bounce on. Merging is consistent, not
+  unbiased: it blurs by a kernel radius that shrinks only as the samples grow.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The offline path tracer traces light from each directional light, which covers
+    the sun reaching a camera ray's first rough surface through smooth ones, and the camera side drops exactly those
+    paths. A manifold solver adds the sun through one smooth reflection onto rough surfaces, finding every solution
+    rather than one.</p>
+  </div>
+
+  <h2 id="guiding"><span class="sn">8.11</span>Path guiding</h2>
+  <p>BSDF sampling knows the surface and nothing of where the light is; light sampling knows the lights and nothing
+  of what blocks them. <em id="def-path-guiding">Path guiding</em> learns, as rendering proceeds, the distribution of light arriving at
+  points of the scene, and samples it. Vorba et al. (<a class="cite" href="#r-vorba14">2014</a>) fit parametric
+  mixtures to it online. Practical path guiding (Müller, Gross and Novák <a class="cite" href="#r-muller17">2017</a>)
+  learns it in a spatial and directional tree, and its production form also learns, region by region, how often to
+  trust the guide over the BSDF (Müller <a class="cite" href="#r-muller19">2019</a>). Rath et al.
+  (<a class="cite" href="#r-rath20">2020</a>) show that guiding toward incident radiance times the BSDF does not
+  minimise variance once the rest of the path is itself noisy, and guide toward a variance-aware target; Dodik et al.
+  (<a class="cite" href="#r-dodik22">2022</a>) learn mixtures over position and direction together. Intel's Open Path
+  Guiding Library brought guiding to Blender's Cycles in 2022.</p>
+  <p>Alber, Hanika and Dachsbacher (<a class="cite" href="#r-alber25">2025</a>) make it real-time, after work on
+  learned distributions for real-time next-event estimation and guiding (Dittebrandt, Hanika and Dachsbacher
+  <a class="cite" href="#r-dittebrandt20">2020</a>) and for real-time direct light (Dittebrandt et al.
+  <a class="cite" href="#r-dittebrandt23">2023</a>). World-space hash grids hold a population of Markov chain states,
+  each describing one von Mises–Fisher lobe of incident light. At a vertex, a few states are read from nearby cells,
+  and one of them, chosen in proportion to the light it predicts, gives the direction; with a small probability the
+  BSDF does instead. An acceptance test then decides whether the chosen state is updated, by a maximum-likelihood step
+  toward the directions from which paths found light, and written back to the grid. The full mixture's density is
+  unknown, so the estimate divides by the average density of the lobes it read, which is stochastic multiple
+  importance sampling (West et al. <a class="cite" href="#r-west20">2020</a>), a randomized form of (8.11). Whatever
+  the grid has learned, the estimate stays unbiased. ReSTIR PG (Zeng et al.
+  <a class="cite" href="#r-zeng25">2025</a>) trains a guide on the paths that real-time resampling has already
+  found.</p>
+  <p>Guiding joins the other techniques in two layers. The guide and the BSDF form one one-sample mixture,
+  \(q=\alpha\,p_{\text{BSDF}}+(1-\alpha)\,p_{\text{guide}}\), which is the balance heuristic of (8.14) between them, and
+  that mixture is weighted by MIS against the light sample as a single technique. The BSDF's share \(\alpha\) is a
+  defence (Hesterberg <a class="cite" href="#r-hesterberg95">1995</a>): since \(q\ge\alpha\,p_{\text{BSDF}}\),</p>
+  $$\mathbb E_q\Big[\Big(\frac{g}{q}\Big)^2\Big]=\int\frac{g^2}{q}\,\dd x\;\le\;
+    \frac1\alpha\int\frac{g^2}{\qv{p_{\text{BSDF}}}}\,\dd x=\frac1\alpha\,\mathbb E_{p_{\text{BSDF}}}\Big[\Big(\frac{g}{\qv{p_{\text{BSDF}}}}\Big)^2\Big], \tag{8.26}$$
+  <p>so a guide that has learned nothing useful, or something wrong, raises the second moment at most \(1/\alpha\)
+  times above BSDF sampling's, while one that has learned well can lower the error by orders of magnitude. Which
+  happens is a property of the scene. In an open space, where light and BSDF sampling already do well, guiding can
+  only add its cost of learning and some of that factor; in a room lit through a small opening, where most directions
+  see nothing, it can win by far.</p>
+  <p>One subtlety: Russian roulette by throughput kills exactly the paths guiding aims at a small source, because such
+  a path has a large guiding density and so a small throughput. One remedy is to base roulette on the throughput the
+  path would have had without guiding; another drives roulette by an estimate of the path's expected contribution
+  (Vorba and Křivánek 2016), which the guide's own record of incident light can supply.</p>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The reference does not guide. Measured, guiding lowered the error of a room lit
+    through a small opening and raised it on a large open atrium, so the reference is the unguided tracer.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">8.12</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> Film renderers are unidirectional path tracers at their core, with next-event
+  estimation and MIS: Arnold (Georgiev et al. <a class="cite" href="#r-georgiev18">2018</a>), Sony Pictures Imageworks'
+  Arnold (Kulla et al. <a class="cite" href="#r-kulla18">2018</a>), Disney's Hyperion (Burley et al.
+  <a class="cite" href="#r-burley18">2018</a>), Weta's spectral Manuka (Fascione et al.
+  <a class="cite" href="#r-fascione18">2018</a>), and RenderMan, which also ships bidirectional and vertex-merging
+  integrators (Christensen et al. <a class="cite" href="#r-christensen18">2018</a>). pbrt-v4 defaults to the power
+  heuristic and a light tree (Pharr, Jakob and Humphreys 2023), and Blender's Cycles added a light tree and Open PGL's
+  guiding. Caustics are handled by bidirectional methods and vertex connection and merging (Georgiev et al. 2012), by
+  Markov chains that move between sampling strategies (Hachisuka, Kaplanyan and Dachsbacher
+  <a class="cite" href="#r-hachisuka14">2014</a>), and lately by systematic searches for the specular vertices over
+  the scene's triangles (Wang, Hašan and Yan 2020; Fan et al. 2024, 2025). In real time, resampled path tracing reuses whole paths across pixels
+  and frames (Lin et al. <a class="cite" href="#r-lin22">2022</a>), now with conditional resampling (Kettunen et al.
+  <a class="cite" href="#r-kettunen23">2023</a>) and reuse across the lens and the pixel's area (Zhang et al.
+  <a class="cite" href="#r-zhang24">2024</a>).</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 8.3. The choices of this chapter: what the field does, what OHAO's tracer takes, and why.</caption>
+      <thead><tr><th>Question</th><th>The field</th><th>OHAO</th><th>Why</th><th>§</th></tr></thead>
+      <tbody>
+        <tr><td>Light and BSDF samples</td><td>MIS, the power heuristic; optimal weights and compensated densities in research</td><td>one of each at every vertex, the power heuristic</td><td>never far from the better technique, unbiased while the weights sum to one</td><td class="num">8.4</td></tr>
+        <tr><td>Path length</td><td>roulette by throughput; driven by a learned cache in guided renderers</td><td>roulette by throughput, a bounce cap as a guard</td><td>unbiased, and needs nothing learned</td><td class="num">8.5</td></tr>
+        <tr><td>Choosing a light</td><td>light trees offline; resampling in real time</td><td>emissive triangles by power, down a pyramid of sums</td><td>costs variance, never bias; its density is one division at any point</td><td class="num">8.7</td></tr>
+        <tr><td>The environment</td><td>a luminance table; portals; MIS compensation</td><td>marginal and conditional distributions, inverted by search</td><td>monotone, so strata survive; an alias table measured noisier</td><td class="num">8.8</td></tr>
+        <tr><td>Glass</td><td>Fresnel-sampled delta lobes; spectral transport for dispersion</td><td>emission after a smooth crossing counted in full; thin panes pass shadow rays</td><td>no light sample reaches a light through glass; a room behind a window would go dark</td><td class="num">8.9</td></tr>
+        <tr><td>Caustics</td><td>bidirectional methods, vertex merging, Markov chains, manifold and exhaustive specular solvers</td><td>light tracing from directional lights, partitioned against the camera; a manifold solver for one smooth reflection</td><td>the one strategy a camera path cannot replace, and unbiased</td><td class="num">8.10</td></tr>
+        <tr><td>Guiding</td><td>Open PGL in production; Markov chain guiding in real time</td><td>none in the reference</td><td>measured, it helped under a small opening and hurt in an open atrium</td><td class="num">8.11</td></tr>
+        <tr><td>Reuse across pixels</td><td>ReSTIR PT and its successors, in real time</td><td>none in the tracer itself</td><td>its gain is at a few samples a pixel, and a reference runs to convergence</td><td class="num">8.12</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>Why.</em> This tracer's job is to be right. It is held to closed forms (a white furnace, a closed box of
+  emitting walls, a light over a floor), and the real-time frame is then held to it
+  (<a href="02-rendering-equation.html#referee">chapter 2</a>). That job sets three tests. The first is that every piece is an estimator whose expectation can be argued on paper: MIS with weights that sum to
+  one, densities divided out exactly, roulette, and a split of path space with no double counting. Photon mapping and
+  vertex merging fail it, since they are consistent but biased by a kernel radius at any finite sample count, and so do
+  clamping and path-space regularisation (Kaplanyan and Dachsbacher <a class="cite" href="#r-kaplanyan13">2013</a>),
+  which are biased by design. The second is that every density MIS needs can be
+  evaluated exactly where it is needed: the light sampler's density at whatever point a BSDF ray happened to hit, the
+  BSDF's for whatever direction the light sampler chose. Power sampling gives it in one division; a light tree must
+  walk down from its root to the light that was hit, from the shading point, to know it; a guide made of resampled
+  Markov chain states has no density in closed form, and needs stochastic MIS to stay unbiased. Every such density
+  is one more place where sampling and weighting must agree exactly, which is where MIS bugs hide. The third is that a
+  cleverer sampler earns its place only when it is measured to lower the error across scenes.</p>
+  <p>The strongest objection is that a light tree, bidirectional transport and guiding are all unbiased too, so the
+  first test does not exclude them. It does not, and it is not meant to. For a referee, a better sampler changes how
+  long convergence takes, never the answer, so the bar such a sampler must clear is the third test, and its cost is
+  counted by the second. Power sampling ignores distance and orientation, and that costs variance, never bias (section
+  8.7). Guiding was measured and did not clear the bar, and (8.26) says why the result is mixed: where light and BSDF
+  sampling already do well, guiding can only add its learning and some of the factor \(1/\alpha\), and only a scene
+  that hides its light, as the small opening does, pays for it.</p>
+  <p>Light tracing clears the bar trivially, because without it the sun's caustics are missing, not noisy. It is the
+  smallest piece of bidirectional transport that a camera path cannot replace. Splitting path space with it, instead of
+  weighting every bidirectional strategy by MIS, pays for light paths only on the family that needs them,
+  \(LS^{+}DE\), and stays unbiased, unlike merging. The split has a boundary, which is a property of the method rather
+  than an oversight: \(LS^{+}D(D|S)^{+}E\), the caustic's own light bounced on or seen in a mirror, lies beyond it
+  (table 8.2).</p>
+  <p>The same tracer runs in real time, its paths ended in the radiance cache of
+  <a href="11-indirect-light.html">chapter 11</a> and denoised by DLSS Ray Reconstruction. Its second role does not
+  change its first: what the reference computes is the integral (8.3), and what the real-time frame approximates is
+  measured against it. Every piece of the reference is an estimator whose expectation can be argued on paper and whose
+  densities are evaluated exactly, and no cleverer sampler is kept unless a measurement pays for it.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-alber25">Lucas Alber, Johannes Hanika and Carsten Dachsbacher. 2025. Real-time Markov chain path guiding for global illumination and single scattering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 8(1), article 15 (I3D 2025). <a href="https://doi.org/10.1145/3728296">doi:10.1145/3728296</a>.</li>
+      <li id="r-arvo95">James Arvo. 1995. Stratified sampling of spherical triangles. <i>Proceedings of SIGGRAPH 95.</i></li>
+      <li id="r-bitterli15">Benedikt Bitterli, Jan Novák and Wojciech Jarosz. 2015. Portal-masked environment map sampling. <i>Computer Graphics Forum</i> 34(4) (EGSR 2015).</li>
+      <li id="r-booth07">Thomas E. Booth. 2007. Unbiased Monte Carlo estimation of the reciprocal of an integral. <i>Nuclear Science and Engineering</i> 156(3).</li>
+      <li id="r-burley18">Brent Burley et al. 2018. The design and evolution of Disney's Hyperion renderer. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-chiang19">Matt Jen-Yuan Chiang, Yining Karl Li and Brent Burley. 2019. Taming the shadow terminator. <i>SIGGRAPH 2019 Talks.</i></li>
+      <li id="r-christensen18">Per Christensen et al. 2018. RenderMan: an advanced path-tracing architecture for movie rendering. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-clarberg05">Petrik Clarberg, Wojciech Jarosz, Tomas Akenine-Möller and Henrik Wann Jensen. 2005. Wavelet importance sampling: efficiently evaluating products of complex functions. <i>ACM Transactions on Graphics</i> 24(3) (SIGGRAPH 2005).</li>
+      <li id="r-conty18">Alejandro Conty Estevez and Christopher Kulla. 2018. Importance sampling of many lights with adaptive tree splitting. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 1(2) (HPG 2018).</li>
+      <li id="r-dittebrandt20">Addis Dittebrandt, Johannes Hanika and Carsten Dachsbacher. 2020. Temporal sample reuse for next event estimation and path guiding for real-time path tracing. <i>Eurographics Symposium on Rendering 2020</i> (DL-only track). <a href="https://doi.org/10.2312/sr.20201135">doi:10.2312/sr.20201135</a>.</li>
+      <li id="r-dittebrandt23">Addis Dittebrandt, Vincent Schüßler, Johannes Hanika, Sebastian Herholz and Carsten Dachsbacher. 2023. Markov chain mixture models for real-time direct illumination. <i>Computer Graphics Forum</i> 42(4) (EGSR 2023).</li>
+      <li id="r-dodik22">Ana Dodik, Marios Papas, Cengiz Öztireli and Thomas Müller. 2022. Path guiding using spatio-directional mixture models. <i>Computer Graphics Forum</i> 41(1).</li>
+      <li id="r-fan23">Zhimin Fan, Pengpei Hong, Jie Guo, Changqing Zou, Yanwen Guo and Ling-Qi Yan. 2023. Manifold path guiding for importance sampling specular chains. <i>ACM Transactions on Graphics</i> 42(6) (SIGGRAPH Asia 2023).</li>
+      <li id="r-fan24">Zhimin Fan, Jie Guo, Yiming Wang, Tianyu Xiao, Hao Zhang, Chenxi Zhou, Zhenyu Chen, Pengpei Hong, Yanwen Guo and Ling-Qi Yan. 2024. Specular polynomials. <i>ACM Transactions on Graphics</i> 43(4) (SIGGRAPH 2024).</li>
+      <li id="r-fan25">Zhimin Fan, Chen Wang, Yiming Wang, Boxuan Li, Yuxuan Guo, Ling-Qi Yan, Yanwen Guo and Jie Guo. 2025. Bernstein bounds for caustics. <i>ACM Transactions on Graphics</i> 44(4) (SIGGRAPH 2025).</li>
+      <li id="r-fascione18">Luca Fascione, Johannes Hanika, Mark Leone, Marc Droske, Jorge Schwarzhaupt, Tomáš Davidovič, Andrea Weidlich and Johannes Meng. 2018. Manuka: a batch-shading architecture for spectral path tracing in movie production. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-georgiev12">Iliyan Georgiev, Jaroslav Křivánek, Tomáš Davidovič and Philipp Slusallek. 2012. Light transport simulation with vertex connection and merging. <i>ACM Transactions on Graphics</i> 31(6) (SIGGRAPH Asia 2012).</li>
+      <li id="r-georgiev18">Iliyan Georgiev et al. 2018. Arnold: a brute-force production path tracer. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-grittmann18">Pascal Grittmann, Arsène Pérard-Gayot, Philipp Slusallek and Jaroslav Křivánek. 2018. Efficient caustic rendering with lightweight photon mapping. <i>Computer Graphics Forum</i> 37(4) (EGSR 2018).</li>
+      <li id="r-hachisuka14">Toshiya Hachisuka, Anton S. Kaplanyan and Carsten Dachsbacher. 2014. Multiplexed Metropolis light transport. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014).</li>
+      <li id="r-hanika15">Johannes Hanika, Marc Droske and Luca Fascione. 2015. Manifold next event estimation. <i>Computer Graphics Forum</i> 34(4) (EGSR 2015).</li>
+      <li id="r-hanika21">Johannes Hanika. 2021. Hacking the shadow terminator. In <i>Ray Tracing Gems II</i>, Apress.</li>
+      <li id="r-hart20">David Hart, Matt Pharr, Thomas Müller, Ward Lopes, Morgan McGuire and Peter Shirley. 2020. Practical product sampling by fitting and composing warps. <i>Computer Graphics Forum</i> 39(4) (EGSR 2020).</li>
+      <li id="r-heckbert90">Paul S. Heckbert. 1990. Adaptive radiosity textures for bidirectional ray tracing. <i>Proceedings of SIGGRAPH 90.</i></li>
+      <li id="r-heitz19">Eric Heitz. 2019. A low-distortion map between triangle and square. Technical report, Unity Technologies; HAL hal-02073696.</li>
+      <li id="r-hesterberg95">Tim Hesterberg. 1995. Weighted average importance sampling and defensive mixture distributions. <i>Technometrics</i> 37(2).</li>
+      <li id="r-jakob12">Wenzel Jakob and Steve Marschner. 2012. Manifold exploration: a Markov chain Monte Carlo technique for rendering scenes with difficult specular transport. <i>ACM Transactions on Graphics</i> 31(4) (SIGGRAPH 2012).</li>
+      <li id="r-jakob19">Wenzel Jakob and Johannes Hanika. 2019. A low-dimensional function space for efficient spectral upsampling. <i>Computer Graphics Forum</i> 38(2) (Eurographics 2019).</li>
+      <li id="r-jensen96">Henrik Wann Jensen. 1996. Global illumination using photon maps. <i>Rendering Techniques '96</i> (Eurographics Workshop on Rendering).</li>
+      <li id="r-kaplanyan13">Anton S. Kaplanyan and Carsten Dachsbacher. 2013. Path space regularization for holistic and robust light transport. <i>Computer Graphics Forum</i> 32(2) (Eurographics 2013).</li>
+      <li id="r-karlik19">Ondřej Karlík, Martin Šik, Petr Vévoda, Tomáš Skřivan and Jaroslav Křivánek. 2019. MIS compensation: optimizing sampling techniques in multiple importance sampling. <i>ACM Transactions on Graphics</i> 38(6) (SIGGRAPH Asia 2019).</li>
+      <li id="r-kettunen23">Markus Kettunen, Daqi Lin, Ravi Ramamoorthi, Thomas Bashford-Rogers and Chris Wyman. 2023. Conditional resampled importance sampling and ReSTIR. <i>SIGGRAPH Asia 2023 Conference Papers.</i></li>
+      <li id="r-kondapaneni19">Ivo Kondapaneni, Petr Vévoda, Pascal Grittmann, Tomáš Skřivan, Philipp Slusallek and Jaroslav Křivánek. 2019. Optimal multiple importance sampling. <i>ACM Transactions on Graphics</i> 38(4) (SIGGRAPH 2019).</li>
+      <li id="r-kulla18">Christopher Kulla, Alejandro Conty, Clifford Stein and Larry Gritz. 2018. Sony Pictures Imageworks Arnold. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-lin20">Daqi Lin and Cem Yuksel. 2020. Real-time stochastic lightcuts. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 3(1) (I3D 2020).</li>
+      <li id="r-lin22">Daqi Lin, Markus Kettunen, Benedikt Bitterli, Jacopo Pantaleoni, Cem Yuksel and Chris Wyman. 2022. Generalized resampled importance sampling: foundations of ReSTIR. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-mccool97">Michael D. McCool and Peter K. Harwood. 1997. Probability trees. <i>Graphics Interface '97.</i></li>
+      <li id="r-miller19">Bailey Miller, Iliyan Georgiev and Wojciech Jarosz. 2019. A null-scattering path integral formulation of light transport. <i>ACM Transactions on Graphics</i> 38(4) (SIGGRAPH 2019).</li>
+      <li id="r-moreau19">Pierre Moreau, Matt Pharr and Petrik Clarberg. 2019. Dynamic many-light sampling for real-time ray tracing. <i>High-Performance Graphics 2019</i> (short papers).</li>
+      <li id="r-muller17">Thomas Müller, Markus Gross and Jan Novák. 2017. Practical path guiding for efficient light-transport simulation. <i>Computer Graphics Forum</i> 36(4) (EGSR 2017).</li>
+      <li id="r-muller19">Thomas Müller. 2019. Practical path guiding in production. In Jiří Vorba et al., <i>Path guiding in production</i>, ACM SIGGRAPH 2019 Courses.</li>
+      <li id="r-novak18">Jan Novák, Iliyan Georgiev, Johannes Hanika and Wojciech Jarosz. 2018. Monte Carlo methods for volumetric light transport simulation. <i>Computer Graphics Forum</i> 37(2) (Eurographics 2018).</li>
+      <li id="r-osada02">Robert Osada et al. 2002. Shape distributions. <i>ACM Transactions on Graphics</i> 21(4).</li>
+      <li id="r-peters21">Christoph Peters. 2021. BRDF importance sampling for polygonal lights. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021).</li>
+      <li id="r-pharr23">Matt Pharr, Wenzel Jakob and Greg Humphreys. 2023. <i>Physically Based Rendering: From Theory to Implementation</i>, 4th edition. MIT Press. <a href="https://pbr-book.org/">pbr-book.org</a>.</li>
+      <li id="r-rath20">Alexander Rath, Pascal Grittmann, Sebastian Herholz, Petr Vévoda, Philipp Slusallek and Jaroslav Křivánek. 2020. Variance-aware path guiding. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020).</li>
+      <li id="r-rath22">Alexander Rath, Pascal Grittmann, Sebastian Herholz, Philippe Weier and Philipp Slusallek. 2022. EARS: efficiency-aware Russian roulette and splitting. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-turk90">Greg Turk. 1990. Generating random points in triangles. In Andrew S. Glassner (ed.), <i>Graphics Gems</i>, Academic Press.</li>
+      <li id="r-urena13">Carlos Ureña, Marcos Fajardo and Alan King. 2013. An area-preserving parametrization for spherical rectangles. <i>Computer Graphics Forum</i> 32(4) (EGSR 2013).</li>
+      <li id="r-veach95">Eric Veach and Leonidas J. Guibas. 1995. Optimally combining sampling techniques for Monte Carlo rendering. <i>Proceedings of SIGGRAPH 95.</i></li>
+      <li id="r-veach96">Eric Veach. 1996. Non-symmetric scattering in light transport algorithms. <i>Rendering Techniques '96</i> (Eurographics Workshop on Rendering).</li>
+      <li id="r-veach97">Eric Veach. 1997. <i>Robust Monte Carlo Methods for Light Transport Simulation.</i> PhD thesis, Stanford University. Chapter 9 holds the theorems on multiple importance sampling.</li>
+      <li id="r-vorba14">Jiří Vorba, Ondřej Karlík, Martin Šik, Tobias Ritschel and Jaroslav Křivánek. 2014. On-line learning of parametric mixture models for light transport simulation. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014).</li>
+      <li id="r-vorba16">Jiří Vorba and Jaroslav Křivánek. 2016. Adjoint-driven Russian roulette and splitting in light transport simulation. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016).</li>
+      <li id="r-vose91">Michael D. Vose. 1991. A linear algorithm for generating random numbers with a given distribution. <i>IEEE Transactions on Software Engineering</i> 17(9).</li>
+      <li id="r-wachter19">Carsten Wächter and Nikolaus Binder. 2019. A fast and robust method for avoiding self-intersection. In <i>Ray Tracing Gems</i>, Apress.</li>
+      <li id="r-walker77">Alastair J. Walker. 1977. An efficient method for generating discrete random variables with general distributions. <i>ACM Transactions on Mathematical Software</i> 3(3).</li>
+      <li id="r-walter07">Bruce Walter, Stephen R. Marschner, Hongsong Li and Kenneth E. Torrance. 2007. Microfacet models for refraction through rough surfaces. <i>Rendering Techniques 2007</i> (EGSR).</li>
+      <li id="r-wang20">Beibei Wang, Miloš Hašan and Ling-Qi Yan. 2020. Path cuts: efficient rendering of pure specular light transport. <i>ACM Transactions on Graphics</i> 39(6) (SIGGRAPH Asia 2020).</li>
+      <li id="r-west20">Rex West, Iliyan Georgiev, Adrien Gruson and Toshiya Hachisuka. 2020. Continuous multiple importance sampling. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020). <a href="https://doi.org/10.1145/3386569.3392436">doi:10.1145/3386569.3392436</a>.</li>
+      <li id="r-wilkie14">Alexander Wilkie, Sehera Nawaz, Marc Droske, Andrea Weidlich and Johannes Hanika. 2014. Hero wavelength spectral sampling. <i>Computer Graphics Forum</i> 33(4) (EGSR 2014).</li>
+      <li id="r-wyman21">Chris Wyman and Alexey Panteleev. 2021. Rearchitecting spatiotemporal resampling for production. <i>High-Performance Graphics 2021.</i> <a href="https://doi.org/10.2312/hpg.20211281">doi:10.2312/hpg.20211281</a>.</li>
+      <li id="r-zeltner20">Tizian Zeltner, Iliyan Georgiev and Wenzel Jakob. 2020. Specular manifold sampling for rendering high-frequency caustics and glints. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020).</li>
+      <li id="r-zeng25">Zheng Zeng, Markus Kettunen, Chris Wyman, Lifan Wu, Ravi Ramamoorthi, Ling-Qi Yan and Daqi Lin. 2025. ReSTIR PG: path guiding with spatiotemporally resampled paths. <i>SIGGRAPH Asia 2025 Conference Papers.</i></li>
+      <li id="r-zhang24">Song Zhang, Daqi Lin, Markus Kettunen, Cem Yuksel and Chris Wyman. 2024. Area ReSTIR: resampling for real-time defocus and antialiasing. <i>ACM Transactions on Graphics</i> 43(4) (SIGGRAPH 2024).</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="07-subsurface.html"><span>Chapter 7</span>Light beneath the surface</a>
+    <a class="next" href="09-area-lights.html"><span>Chapter 9</span>Area lights</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

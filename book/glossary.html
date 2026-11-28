@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Glossary | Drawing Light</title>
+<meta name="description" content="The terms and symbols of Drawing Light, the book of the rendering theory behind OHAO, each defined briefly with a link to the place where the book introduces it.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html" aria-current="page">Glossary</a></span>
+</header>
+
+<main class="page" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Glossary</p>
+    <h1>Terms and symbols</h1>
+    <p class="lede">The book's vocabulary, each term defined in a sentence or two, with a link to the place where it
+    is introduced and derived. A colour marks the same quantity here as in the chapters.</p>
+  </header>
+
+  <h2 id="symbols">Symbols</h2>
+  <p>The symbols used across chapters. A letter that a single chapter needs for something else, such as
+  \(\alpha\) for a blend weight in chapters 11 and 13, is defined where it is used.</p>
+  <div class="table-wrap">
+    <table class="symbols">
+      <thead><tr><th>Symbol</th><th>Meaning</th><th>Section</th></tr></thead>
+      <tbody>
+        <tr><td>\(\qb{L},\ \qb{L_i},\ \qb{L_o}\)</td><td>Radiance; incident; exitant</td><td><a href="01-light.html#radiance">1.4</a></td></tr>
+        <tr><td>\(\qy{L_e}\)</td><td>Emitted radiance</td><td><a href="02-rendering-equation.html#equation">2.2</a></td></tr>
+        <tr><td>\(\wi,\ \wo\)</td><td>The directions toward the light and toward the viewer, both pointing away from the surface</td><td><a href="02-rendering-equation.html#bsdf">2.1</a></td></tr>
+        <tr><td>\(\n,\ \qr{\mathbf m},\ \qr{\mathbf h}\)</td><td>The normal; a microfacet's normal; the half vector</td><td><a href="03-microfacets.html#statistics">3.1</a></td></tr>
+        <tr><td>\(\x,\ \x'\)</td><td>Points on surfaces</td><td><a href="02-rendering-equation.html#equation">2.2</a></td></tr>
+        <tr><td>\(\theta,\ \mu\)</td><td>The angle to the normal; its cosine, \(\mu = \cos\theta\)</td><td><a href="01-light.html#solid-angle">1.2</a></td></tr>
+        <tr><td>\(\omega,\ \dd\omega\)</td><td>A direction; solid angle</td><td><a href="01-light.html#solid-angle">1.2</a></td></tr>
+        <tr><td>\(\Phi,\ I,\ E,\ M,\ H\)</td><td>Flux, intensity, irradiance, radiant exitance, radiant exposure</td><td><a href="01-light.html#irradiance">1.3</a></td></tr>
+        <tr><td>\(\qp{f}\)</td><td>The BSDF; its reflecting and transmitting parts are the BRDF and the BTDF</td><td><a href="02-rendering-equation.html#bsdf">2.1</a></td></tr>
+        <tr><td>\(\qp{F},\ \qp{F_0}\)</td><td>Fresnel reflectance; its value head on</td><td><a href="04-fresnel-and-energy.html#dielectric">4.1</a></td></tr>
+        <tr><td>\(\eta,\ n;\ n + i\kappa\)</td><td>The relative index of refraction, \(\eta = n_t/n_i\), and an absolute index; a conductor's complex index</td><td><a href="04-fresnel-and-energy.html#dielectric">4.1</a></td></tr>
+        <tr><td>\(\qr{D},\ \alpha\)</td><td>The normal distribution and its roughness (GGX); OpenPBR's roughness \(r\) has \(\alpha = r^2\)</td><td><a href="03-microfacets.html#ndf">3.2</a></td></tr>
+        <tr><td>\(\qo{G_1},\ \qo{G_2},\ \qo{\Lambda}\)</td><td>Masking; masking and shadowing; Smith's auxiliary function</td><td><a href="03-microfacets.html#masking">3.4</a></td></tr>
+        <tr><td>\(\qv{D_{\omega_o}}\)</td><td>The distribution of visible normals</td><td><a href="03-microfacets.html#vndf">3.5</a></td></tr>
+        <tr><td>\(\qt{E}(\mu),\ \qt{E_{\text{avg}}}\)</td><td>Directional and average albedo. \(E\) also names irradiance, in chapters 1, 9, 12 and 14; each chapter says which it means</td><td><a href="02-rendering-equation.html#bsdf">2.1</a></td></tr>
+        <tr><td>\(\rho\)</td><td>The albedo of a Lambertian surface</td><td><a href="01-light.html#hemisphere">1.6</a></td></tr>
+        <tr><td>\(\qv{p}\)</td><td>A probability density</td><td><a href="02-rendering-equation.html#monte-carlo">2.5</a></td></tr>
+        <tr><td>\(\qo{G}\)</td><td>The geometry term between two points</td><td><a href="02-rendering-equation.html#equation">2.2</a></td></tr>
+        <tr><td>\(T,\ K\)</td><td>The transport operator and its scattering part (chapter 2); \(T\) is the tone curve in chapter 14</td><td><a href="02-rendering-equation.html#bounces">2.3</a></td></tr>
+        <tr><td>\(\sigma_a,\ \sigma_s,\ \sigma_t\)</td><td>Absorption, scattering and extinction coefficients of a medium</td><td><a href="07-subsurface.html#medium">7.1</a></td></tr>
+        <tr><td>\(\alpha\ \text{(media)},\ g,\ \ell\)</td><td>Single-scattering albedo, the mean cosine of scattering, the mean free path</td><td><a href="07-subsurface.html#medium">7.1</a></td></tr>
+        <tr><td>\(\mathrm{EV}_{100},\ \kappa\)</td><td>Exposure value at ISO 100; the exposure that scales radiance</td><td><a href="14-display.html#exposure">14.2</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="terms">Terms</h2>
+  <nav class="letters" aria-label="Terms by first letter"><a href="#l-a">A</a> <a href="#l-b">B</a> <a href="#l-c">C</a> <a href="#l-d">D</a> <a href="#l-e">E</a> <a href="#l-f">F</a> <a href="#l-g">G</a> <a href="#l-h">H</a> <a href="#l-i">I</a> <a href="#l-j">J</a> <a href="#l-k">K</a> <a href="#l-l">L</a> <a href="#l-m">M</a> <a href="#l-n">N</a> <a href="#l-o">O</a> <a href="#l-p">P</a> <a href="#l-q">Q</a> <a href="#l-r">R</a> <a href="#l-s">S</a> <a href="#l-t">T</a> <a href="#l-u">U</a> <a href="#l-v">V</a> <a href="#l-w">W</a></nav>
+  <h2 class="letter" id="l-a">A</h2>
+  <dl class="gloss">
+    <dt id="g-absorption-coefficient">Absorption coefficient <span class="sym">\(\sigma_a\)</span></dt>
+    <dd>The probability per unit length that light travelling through a medium is absorbed. With the scattering coefficient it makes the extinction coefficient. <span class="where">Introduced in <a href="07-subsurface.html#def-extinction">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-adaptation">Adaptation</dt>
+    <dd>The slow change of exposure toward what the meter asks for, eased over time as the eye adapts, to light within seconds and to the dark over minutes. <span class="where">Introduced in <a href="14-display.html#metering">section 14.3, <i>Metering and adaptation</i></a>.</span></dd>
+    <dt id="g-adding-equation">Adding equation</dt>
+    <dd>The sum over every path through a layer and the layer below it: reflected at once, or entering, scattered by the substrate and leaving after any number of round trips between them. Albedo scaling and the coat's darkening are its limits. <span class="where">Introduced in <a href="06-layers.html#adding">section 6.3, <i>Adding layers</i></a>.</span></dd>
+    <dt id="g-airy-sum">Airy sum</dt>
+    <dd>The coherent sum of the waves reflected back and forth inside a thin film, whose interference gives the film's colours. <span class="where">Introduced in <a href="06-layers.html#def-airy-sum">section 6.6, <i>Thin films</i></a>.</span></dd>
+    <dt id="g-albedo">Albedo <span class="sym">\(\qt{E},\ \rho\)</span></dt>
+    <dd>The fraction of the light arriving at a surface that it returns. For a Lambertian surface it is the constant \(\rho\); in general it depends on the direction, which makes it the directional albedo. <span class="where">Introduced in <a href="01-light.html#def-albedo">section 1.6, <i>From radiance to irradiance</i></a>; see also <a href="02-rendering-equation.html#def-directional-albedo">section 2.1, <i>How a surface scatters: the BSDF</i></a>.</span></dd>
+    <dt id="g-albedo-scaling">Albedo scaling</dt>
+    <dd>Layering by energy alone: the layer below is weighted by the fraction of light the layer above lets through, \(1 - \qt{E}\), so a stack conserves energy without tracing paths between its layers. <span class="where">Introduced in <a href="06-layers.html#def-albedo-scaling">section 6.3, <i>Adding layers</i></a>.</span></dd>
+    <dt id="g-alias-table">Alias table</dt>
+    <dd>A table that draws one of \(n\) outcomes with given probabilities in constant time: each of \(n\) equal cells holds one outcome and an alias, chosen between by one comparison. <span class="where">Introduced in <a href="08-path-tracing.html#def-alias-table">section 8.7, <i>Lights in proportion to their power</i></a>.</span></dd>
+    <dt id="g-alpha-coverage">Alpha coverage</dt>
+    <dd>The fraction of a texel that an alpha-tested surface covers. Averaged naively down a mip chain it shrinks, so foliage thins with distance; a mip can be rescaled so that its coverage at the test threshold is kept. <span class="where">Introduced in <a href="16-specular-aa.html#alpha">section 16.5, <i>A neighbour: coverage in alpha-tested mips</i></a>.</span></dd>
+    <dt id="g-anchor">Anchor</dt>
+    <dd>The texel of each region of a BC6H block whose index has its top bit implied zero, the one bit of redundancy the format removes by ordering the endpoints. <span class="where">Introduced in <a href="15-bc6h.html#def-anchor">section 15.3, <i>The block</i></a>.</span></dd>
+    <dt id="g-anisotropic-roughness">Anisotropic roughness <span class="sym">\(\alpha_t,\ \alpha_b\)</span></dt>
+    <dd>Roughness that differs along the tangent and the bitangent, stretching the highlight across grooves, as on brushed metal. <span class="where">Introduced in <a href="03-microfacets.html#def-anisotropic">section 3.2, <i>The distribution of normals</i></a>; see also <a href="06-layers.html#anisotropy">section 6.8, <i>Anisotropy</i></a>.</span></dd>
+    <dt id="g-a-trous-filter">À-trous filter</dt>
+    <dd>A wavelet filter that applies one small kernel several times with its taps spread ever further apart, 1, 2, 4 pixels and on, so that each pass reaches twice as far at the same cost; with edge-stopping weights it denoises without blurring across edges. <span class="where">Introduced in <a href="11-indirect-light.html#filtering">section 11.5, <i>Filtering estimates with heavy tails</i></a>; see also <a href="13-time.html#svgf">section 13.5, <i>Denoising with variance: SVGF</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-b">B</h2>
+  <dl class="gloss">
+    <dt id="g-backscatter">Backscatter</dt>
+    <dd>Light returned toward where it came from. A rough diffuse surface backscatters because the eye beside the light sees mostly lit faces. <span class="where">Introduced in <a href="05-rough-diffuse.html#def-backscatters">section 5.2, <i>Grooves</i></a>.</span></dd>
+    <dt id="g-balance-heuristic">Balance heuristic</dt>
+    <dd>The multiple importance sampling weight \(w_i = n_i p_i / \sum_k n_k p_k\): each technique is weighted by its share of the combined density. No other weights can do much better, by Veach's bound. <span class="where">Introduced in <a href="08-path-tracing.html#def-balance-heuristic">section 8.4, <i>Multiple importance sampling</i></a>.</span></dd>
+    <dt id="g-bc6h">BC6H</dt>
+    <dd>A block-compressed texture format for half-float RGB: each \(4\times4\) block is stored in 128 bits, a byte a texel, as endpoints, a mode, perhaps a shape, and an index a texel, decoded bit-exactly by the hardware. <span class="where">Introduced in <a href="15-bc6h.html#block">section 15.3, <i>The block</i></a>.</span></dd>
+    <dt id="g-bent-normal">Bent normal</dt>
+    <dd>The mean of the unoccluded directions above a point. With the solid angle they fill it describes the cone through which light still arrives. <span class="where">Introduced in <a href="12-baked-light.html#def-bent-normal">section 12.8, <i>Occlusion by what moves</i></a>.</span></dd>
+    <dt id="g-bilateral-grid">Bilateral grid</dt>
+    <dd>A coarse grid over the image and its log luminance in which a blur is a linear filter, so that an edge-preserving average costs only a few texture reads. It gives local exposure its base layer. <span class="where">Introduced in <a href="14-display.html#def-bilateral-grid">section 14.4, <i>Local exposure</i></a>.</span></dd>
+    <dt id="g-bloom">Bloom</dt>
+    <dd>The glow around bright things, from the light that lenses and the eye scatter. In a renderer it moves a small fraction of each pixel's light into a wide, nearly inverse-square kernel, keeping the total. <span class="where">Introduced in <a href="14-display.html#bloom">section 14.5, <i>Bloom</i></a>.</span></dd>
+    <dt id="g-brewster-s-angle">Brewster's angle</dt>
+    <dd>The angle of incidence at which a dielectric reflects no light polarised in the plane of incidence, \(\tan\theta_B = \eta\). <span class="where">Introduced in <a href="04-fresnel-and-energy.html#def-brewster-s-angle">section 4.1, <i>Fresnel at a smooth interface</i></a>.</span></dd>
+    <dt id="g-bsdf">BSDF <span class="sym">\(\qp{f}\)</span></dt>
+    <dd>The bidirectional scattering distribution function: the ratio of the radiance a surface scatters toward \(\wo\) to the irradiance arriving from \(\wi\). Its reflecting part is the BRDF and its transmitting part the BTDF. <span class="where">Introduced in <a href="02-rendering-equation.html#def-bidirectional-scattering-distribution-function">section 2.1, <i>How a surface scatters: the BSDF</i></a>.</span></dd>
+    <dt id="g-bssrdf">BSSRDF <span class="sym">\(S\)</span></dt>
+    <dd>The scattering function of a translucent surface, which returns light at a different point from where it entered, relating radiance leaving \(\mathbf x_o\) to light arriving at \(\mathbf x_i\). <span class="where">Introduced in <a href="07-subsurface.html#bssrdf">section 7.2, <i>The BSSRDF</i></a>.</span></dd>
+    <dt id="g-burley-s-normalised-diffusion">Burley's normalised diffusion <span class="sym">\(R(r)\)</span></dt>
+    <dd>A radial profile of two exponentials, \(R(r) \propto (e^{-r/d} + e^{-r/3d})/r\), normalised to integrate to one, fitted to random-walk references; its width \(d\) is set from the albedo and the mean free path. <span class="where">Introduced in <a href="07-subsurface.html#burley">section 7.4, <i>Burley's normalised diffusion</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-c">C</h2>
+  <dl class="gloss">
+    <dt id="g-camera-equation">Camera equation</dt>
+    <dd>The illuminance a lens puts on its sensor from scene radiance, \(E = \tfrac{\pi}{4}\,T\cos^4\!\theta\,L/N^2\), set by the f-number and falling off the axis as the fourth power of the cosine. <span class="where">Introduced in <a href="01-light.html#camera">section 1.7, <i>What a camera measures</i></a>; see also <a href="14-display.html#def-camera-equation">section 14.2, <i>Exposure from a physical camera</i></a>.</span></dd>
+    <dt id="g-caustic">Caustic</dt>
+    <dd>Light focused by a specular surface, a lens or a mirror, onto a diffuse one. With a point light a camera path cannot find a caustic: a shadow ray from the diffuse surface stops at the glass, and a direction sampled there reaches the light through the glass with probability zero. <span class="where">Introduced in <a href="08-path-tracing.html#caustics">section 8.10, <i>Light a camera path cannot find</i></a>.</span></dd>
+    <dt id="g-clustered-shading">Clustered shading</dt>
+    <dd>Dividing the view frustum into cells and listing in each the lights that reach it, so that a point shades only the short list of its own cell. <span class="where">Introduced in <a href="10-many-lights.html#clustered">section 10.2, <i>Exact sums over short lists</i></a>.</span></dd>
+    <dt id="g-coat">Coat</dt>
+    <dd>A smooth or rough dielectric layer over a base: it reflects by Fresnel, may absorb, and darkens and saturates what is below by trapping light under it. <span class="where">Introduced in <a href="06-layers.html#coat">section 6.4, <i>The coat</i></a>.</span></dd>
+    <dt id="g-concentric-map">Concentric map</dt>
+    <dd>Shirley and Chiu's map from the square to the disk that keeps areas and distorts little, used with Malley's method to draw cosine-weighted directions. <span class="where">Introduced in <a href="02-rendering-equation.html#def-concentric-map">section 2.6, <i>Drawing samples, and drawing them where they count</i></a>.</span></dd>
+    <dt id="g-conductor">Conductor</dt>
+    <dd>A metal: its index of refraction is complex, \(n + i\kappa\), so light that enters is absorbed within a fraction of a wavelength, and all its colour is in its reflection. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#conductors">section 4.3, <i>Conductors</i></a>.</span></dd>
+    <dt id="g-conflict-graph">Conflict graph</dt>
+    <dd>A graph whose vertices are lamps and whose edges join two lamps that some surface sees both of. Colouring it so that joined lamps differ assigns lamps to shared shadow channels. <span class="where">Introduced in <a href="10-many-lights.html#shadows">section 10.3, <i>Visibility, lamp by lamp</i></a>.</span></dd>
+    <dt id="g-conserves-energy">Conserves energy</dt>
+    <dd>Said of a BSDF whose albedo never exceeds 1 for any direction. It preserves energy when a white version returns all of it, albedo exactly 1. <span class="where">Introduced in <a href="05-rough-diffuse.html#def-conserves">section 5.1, <i>Lambert, and what it misses</i></a>.</span></dd>
+    <dt id="g-consistent-estimator">Consistent estimator</dt>
+    <dd>An estimator that converges to the right answer as its samples grow, whether or not it is unbiased at any finite count. <span class="where">Introduced in <a href="02-rendering-equation.html#def-consistent">section 2.5, <i>Monte Carlo integration</i></a>.</span></dd>
+    <dt id="g-contribution">Contribution <span class="sym">\(C(\bar x)\)</span></dt>
+    <dd>What one whole path adds to a pixel: the product of emission, the BSDFs, the geometry terms and the camera's importance along it. <span class="where">Introduced in <a href="08-path-tracing.html#def-contribution">section 8.1, <i>The integral over paths</i></a>.</span></dd>
+    <dt id="g-critical-angle">Critical angle <span class="sym">\(\theta_c\)</span></dt>
+    <dd>The angle, \(\sin\theta_c = 1/\eta\), beyond which light inside a denser medium cannot leave it and is totally reflected. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#def-critical-angle">section 4.1, <i>Fresnel at a smooth interface</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-d">D</h2>
+  <dl class="gloss">
+    <dt id="g-delta-bsdf">Delta BSDF</dt>
+    <dd>A BSDF concentrated on single directions, a perfect mirror or smooth glass: it cannot be evaluated toward an arbitrary light, only sampled. <span class="where">Introduced in <a href="08-path-tracing.html#def-delta-bsdf">section 8.3, <i>Next-event estimation</i></a>.</span></dd>
+    <dt id="g-delta-light">Delta light</dt>
+    <dd>A light of no size, a point or a direction, whose radiance is a Dirac delta. It can only be sampled, never hit, and it casts perfectly hard shadows. <span class="where">Introduced in <a href="01-light.html#def-delta-light">section 1.9, <i>The lights of a renderer</i></a>.</span></dd>
+    <dt id="g-demodulation">Demodulation</dt>
+    <dd>Dividing the noisy lighting by the surface's albedo before filtering it and multiplying back after, so that a filter blurs only the light and keeps the texture sharp. <span class="where">Introduced in <a href="13-time.html#def-demodulation">section 13.5, <i>Denoising with variance: SVGF</i></a>.</span></dd>
+    <dt id="g-diffusion-approximation">Diffusion approximation</dt>
+    <dd>Treating light deep in a strongly scattering medium as nearly isotropic, so that the radiative transfer equation becomes a diffusion equation for the fluence. Its classic solution at a surface is the dipole. <span class="where">Introduced in <a href="07-subsurface.html#dipole">section 7.3, <i>Diffusion and the dipole</i></a>.</span></dd>
+    <dt id="g-dipole">Dipole</dt>
+    <dd>A pair of point sources, one below the surface and a negative image above it, placed so that the diffusion solution meets the boundary condition; brought to subsurface scattering in graphics by Jensen et al. <span class="where">Introduced in <a href="07-subsurface.html#def-dipole">section 7.3, <i>Diffusion and the dipole</i></a>.</span></dd>
+    <dt id="g-directional-albedo">Directional albedo <span class="sym">\(\qt{E}(\wo)\)</span></dt>
+    <dd>The fraction of uniform incident light a surface reflects toward \(\wo\), equivalently, for a reciprocal BRDF, the fraction of light from \(\wo\) it reflects in all: \(E(\wo) = \int f\cos\theta_i\,\dd\wi\). <span class="where">Introduced in <a href="02-rendering-equation.html#def-directional-albedo">section 2.1, <i>How a surface scatters: the BSDF</i></a>; see also <a href="04-fresnel-and-energy.html#lost">section 4.5, <i>The energy single scattering loses</i></a>.</span></dd>
+    <dt id="g-display-referred">Display-referred</dt>
+    <dd>Values that describe the light a display should emit, bounded by its white or its peak, as opposed to the scene's light. <span class="where">Introduced in <a href="14-display.html#def-display-referred">section 14.1, <i>Scene-referred and display-referred</i></a>.</span></dd>
+    <dt id="g-dither">Dither</dt>
+    <dd>Noise added before rounding to a display's codes, so that the rounding error becomes noise independent of the signal instead of visible bands; triangular noise also makes the error's variance independent of the signal. <span class="where">Introduced in <a href="14-display.html#dither">section 14.9, <i>Dither</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-e">E</h2>
+  <dl class="gloss">
+    <dt id="g-edge-tint">Edge tint</dt>
+    <dd>The colour a metal reflects near grazing, which the F82-tint model sets as the reflectance at about 82 degrees. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#def-edge-tint">section 4.3, <i>Conductors</i></a>.</span></dd>
+    <dt id="g-effective-dimension">Effective dimension</dt>
+    <dd>The few dimensions, or low-order combinations of them, that carry most of an integrand's variance; why quasi-Monte Carlo helps a path tracer although a path has many dimensions. <span class="where">Introduced in <a href="02-rendering-equation.html#def-effective-dimension">section 2.8, <i>Better than independent: stratified and low-discrepancy points</i></a>.</span></dd>
+    <dt id="g-efficiency">Efficiency</dt>
+    <dd>An estimator's figure of merit, the inverse of its variance times its cost, so that a cheaper estimator with more variance can win. <span class="where">Introduced in <a href="02-rendering-equation.html#def-efficiency">section 2.5, <i>Monte Carlo integration</i></a>.</span></dd>
+    <dt id="g-eon">EON</dt>
+    <dd>The energy-preserving Oren–Nayar model of Portsmouth et al.: Fujii's rough diffuse lobe plus a second lobe that returns exactly the energy the first loses, so a white surface has albedo 1 at every angle. <span class="where">Introduced in <a href="05-rough-diffuse.html#eon">section 5.5, <i>EON: giving the energy back</i></a>.</span></dd>
+    <dt id="g-equivalent-cap">Equivalent cap</dt>
+    <dd>The spherical cap with the same vector integral as a polygonal light. Its irradiance clipped at the horizon has a closed form, which stands in for clipping the polygon: exact while the light and its cap both lie wholly above the horizon, and close otherwise. <span class="where">Introduced in <a href="09-area-lights.html#horizon">section 9.3, <i>The horizon</i></a>.</span></dd>
+    <dt id="g-exitant-radiance">Exitant radiance <span class="sym">\(\qb{L_o}\)</span></dt>
+    <dd>Radiance leaving a point, as opposed to incident radiance arriving at it; the two are related across empty space by \(\qb{L_i}(\x,\omega) = \qb{L_o}(\x',-\omega)\). <span class="where">Introduced in <a href="01-light.html#def-exitant-radiance">section 1.4, <i>Radiance</i></a>.</span></dd>
+    <dt id="g-exponential-moving-average">Exponential moving average</dt>
+    <dd>A running average that blends each new value into the old with a fixed weight \(\alpha\), so that a sample \(k\) frames old weighs \((1-\alpha)^k\). It is the history of temporal filters. <span class="where">Introduced in <a href="13-time.html#ema">section 13.1, <i>Borrowing from the past</i></a>.</span></dd>
+    <dt id="g-exposure">Exposure <span class="sym">\(\kappa\)</span></dt>
+    <dd>The scale that takes scene radiance to the values the tone curve reads: in a physical camera it follows from the f-number, the shutter time and the sensitivity, summed up in the exposure value. <span class="where">Introduced in <a href="14-display.html#exposure">section 14.2, <i>Exposure from a physical camera</i></a>.</span></dd>
+    <dt id="g-exposure-value">Exposure value <span class="sym">\(\mathrm{EV}_{100}\)</span></dt>
+    <dd>\(\log_2(N^2/t)\) referred to ISO 100: each step of one halves the light collected. <span class="where">Introduced in <a href="14-display.html#def-exposure-value">section 14.2, <i>Exposure from a physical camera</i></a>.</span></dd>
+    <dt id="g-extinction-coefficient">Extinction coefficient <span class="sym">\(\sigma_t\)</span></dt>
+    <dd>The probability per unit length that light travelling through a medium meets a particle, \(\sigma_t = \sigma_a + \sigma_s\); transmittance falls as \(e^{-\sigma_t t}\). <span class="where">Introduced in <a href="07-subsurface.html#def-extinction">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-f">F</h2>
+  <dl class="gloss">
+    <dt id="g-f82-tint">F82-tint</dt>
+    <dd>A model of metal reflectance that adds to Schlick's polynomial a term fitted so that the reflectance at about 82 degrees takes a chosen tint, giving metals their colour at grazing angles in closed form. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#f82">section 4.4, <i>The F82-tint model</i></a>.</span></dd>
+    <dt id="g-final-gather">Final gather</dt>
+    <dd>Reading a cache not at the shaded point but where a ray from it lands, so that the cache's coarseness is blurred by one more bounce. <span class="where">Introduced in <a href="11-indirect-light.html#def-final-gather">section 11.3, <i>A radiance cache in a spatial hash</i></a>.</span></dd>
+    <dt id="g-fireflies">Fireflies</dt>
+    <dd>Rare samples with very large values that stand out as isolated bright pixels. They come from estimators whose variance is large or infinite, where a density is small and the integrand is not. <span class="where">Introduced in <a href="02-rendering-equation.html#def-fireflies">section 2.5, <i>Monte Carlo integration</i></a>.</span></dd>
+    <dt id="g-fluence">Fluence</dt>
+    <dd>The radiance at a point integrated over all directions, the scalar quantity the diffusion approximation solves for. <span class="where">Introduced in <a href="07-subsurface.html#def-fluence">section 7.3, <i>Diffusion and the dipole</i></a>.</span></dd>
+    <dt id="g-flux">Flux <span class="sym">\(\Phi\)</span></dt>
+    <dd>Radiant power, energy per unit time, in watts. Every other radiometric quantity is a density of flux. <span class="where">Introduced in <a href="01-light.html#def-radiant-flux">section 1.1, <i>Energy and power</i></a>.</span></dd>
+    <dt id="g-f-number">f-number <span class="sym">\(N\)</span></dt>
+    <dd>A lens's focal length over its aperture's diameter. The light reaching the sensor falls as \(1/N^2\). <span class="where">Introduced in <a href="01-light.html#def-f-number">section 1.7, <i>What a camera measures</i></a>.</span></dd>
+    <dt id="g-fresnel-reflectance">Fresnel reflectance <span class="sym">\(\qp{F}\)</span></dt>
+    <dd>The fraction of light a smooth interface reflects, from Maxwell's equations, set by the indices on either side and the angle; \(F_0\) is its value head on. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#dielectric">section 4.1, <i>Fresnel at a smooth interface</i></a>.</span></dd>
+    <dt id="g-fujii-s-orennayar">Fujii's Oren–Nayar</dt>
+    <dd>Fujii's improved form of Oren and Nayar's qualitative model, which keeps its albedo below 1 at every angle; EON builds on it. <span class="where">Introduced in <a href="05-rough-diffuse.html#fujii">section 5.4, <i>Fujii's improvement</i></a>.</span></dd>
+    <dt id="g-fuzz">Fuzz</dt>
+    <dd>Sheen from fibres standing on a surface, velvet or dust, modelled as a layer whose lobe brightens toward grazing; OpenPBR fits it with a linearly transformed cosine. <span class="where">Introduced in <a href="06-layers.html#fuzz">section 6.5, <i>Fuzz: sheen from fibres</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-g">G</h2>
+  <dl class="gloss">
+    <dt id="g-generalised-half-vector">Generalised half vector <span class="sym">\(\qr{\mathbf h_t}\)</span></dt>
+    <dd>The facet normal that refracts \(\wi\) into \(\wo\), opposite to \(\eta_i\wi + \eta_o\wo\): Snell's law written as a sum of vectors. <span class="where">Introduced in <a href="03-microfacets.html#def-generalised-half-vector">section 3.6, <i>Rough refraction</i></a>.</span></dd>
+    <dt id="g-geometric-optics">Geometric optics</dt>
+    <dd>The model in which light travels along rays, bending only where the medium changes; it leaves out interference, diffraction, polarisation and fluorescence. <span class="where">Introduced in <a href="01-light.html#def-geometric-optics">section 1.1, <i>Energy and power</i></a>.</span></dd>
+    <dt id="g-geometry-term">Geometry term <span class="sym">\(\qo{G}\)</span></dt>
+    <dd>The coupling of two points by a ray, \(G = \cos\theta\cos\theta'/r^2\) times their mutual visibility, which turns an integral over directions into one over surfaces. <span class="where">Introduced in <a href="02-rendering-equation.html#equation">section 2.2, <i>The rendering equation</i></a>.</span></dd>
+    <dt id="g-ggx">GGX <span class="sym">\(\qr{D}\)</span></dt>
+    <dd>The normal distribution of Trowbridge and Reitz, named GGX by Walter et al.: the facet normals of a hemisphere squashed by the roughness \(\alpha\), with a long tail of steep facets. <span class="where">Introduced in <a href="03-microfacets.html#ndf">section 3.2, <i>The distribution of normals</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-h">H</h2>
+  <dl class="gloss">
+    <dt id="g-half-float">Half float</dt>
+    <dd>A 16-bit floating-point number: one sign bit, five exponent bits and ten mantissa bits, reaching 65,504. Read as an integer its bit pattern is very nearly a logarithm of its value. <span class="where">Introduced in <a href="15-bc6h.html#half">section 15.2, <i>A half float is a logarithm in disguise</i></a>.</span></dd>
+    <dt id="g-half-vector">Half vector <span class="sym">\(\qr{\mathbf h}\)</span></dt>
+    <dd>The unit vector halfway between \(\wi\) and \(\wo\): the only facet normal that mirrors one into the other. <span class="where">Introduced in <a href="03-microfacets.html#def-half-vector">section 3.1, <i>A surface as statistics</i></a>.</span></dd>
+    <dt id="g-heavy-tail">Heavy tail</dt>
+    <dd>A distribution whose rare large values carry a large share of its mean. An estimate with a heavy tail is mostly dark with a few fireflies, and clamping it removes light. <span class="where">Introduced in <a href="11-indirect-light.html#filtering">section 11.5, <i>Filtering estimates with heavy tails</i></a>.</span></dd>
+    <dt id="g-height-correlated-masking">Height-correlated masking <span class="sym">\(\qo{G_2}\)</span></dt>
+    <dd>Smith's joint masking and shadowing for two directions, counting that a facet high on the surface is likely visible from both; the form in common use. <span class="where">Introduced in <a href="03-microfacets.html#def-height-correlated">section 3.4, <i>Masking and shadowing</i></a>.</span></dd>
+    <dt id="g-history">History</dt>
+    <dd>The accumulated result of past frames that a temporal filter carries forward and blends with each new frame. <span class="where">Introduced in <a href="13-time.html#ema">section 13.1, <i>Borrowing from the past</i></a>.</span></dd>
+    <dt id="g-hue-skew">Hue skew</dt>
+    <dd>The shift of a colour's hue toward the primaries or secondaries when a tone curve is applied to each channel on its own: a bright orange turns yellow. <span class="where">Introduced in <a href="14-display.html#def-hue-skew">section 14.6, <i>Tone curves</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-i">I</h2>
+  <dl class="gloss">
+    <dt id="g-importance">Importance <span class="sym">\(W\)</span></dt>
+    <dd>The adjoint of radiance: how much light leaving a point in a direction would contribute to a measurement such as a pixel. A light tracer evaluates the camera's importance where it joins a light path to the camera. <span class="where">Introduced in <a href="02-rendering-equation.html#def-importance">section 2.4, <i>What a pixel measures</i></a>; see also <a href="08-path-tracing.html#caustics">section 8.10, <i>Light a camera path cannot find</i></a>.</span></dd>
+    <dt id="g-importance-sampling">Importance sampling</dt>
+    <dd>Drawing samples from a density shaped like the integrand, so that each sample's ratio \(g/p\) varies little; if \(p\) is proportional to a positive \(g\) the variance is zero. <span class="where">Introduced in <a href="02-rendering-equation.html#importance">section 2.6, <i>Drawing samples, and drawing them where they count</i></a>.</span></dd>
+    <dt id="g-incident-radiance">Incident radiance <span class="sym">\(\qb{L_i}\)</span></dt>
+    <dd>Radiance arriving at a point from a direction, the integrand of the rendering equation. <span class="where">Introduced in <a href="01-light.html#def-incident-radiance">section 1.4, <i>Radiance</i></a>.</span></dd>
+    <dt id="g-intensity">Intensity <span class="sym">\(I\)</span></dt>
+    <dd>Flux per unit solid angle from a source small compared with its distance, in watts per steradian; a point light is described by it. <span class="where">Introduced in <a href="01-light.html#def-intensity">section 1.3, <i>Irradiance and intensity</i></a>.</span></dd>
+    <dt id="g-interfaced-lambertian">Interfaced Lambertian</dt>
+    <dd>A Lambertian base under a smooth dielectric interface, solved exactly by summing the light trapped between them. <span class="where">Introduced in <a href="06-layers.html#def-interfaced-lambertian">section 6.4, <i>The coat</i></a>.</span></dd>
+    <dt id="g-inversion-method">Inversion method</dt>
+    <dd>Drawing a sample from a density by inverting its cumulative distribution at a uniform random number. <span class="where">Introduced in <a href="02-rendering-equation.html#def-inversion-method">section 2.6, <i>Drawing samples, and drawing them where they count</i></a>.</span></dd>
+    <dt id="g-irradiance">Irradiance <span class="sym">\(E\)</span></dt>
+    <dd>Flux arriving per unit area, \(E = \dd\Phi/\dd A\), in watts per square metre: radiance integrated over the hemisphere with the cosine. <span class="where">Introduced in <a href="01-light.html#def-irradiance">section 1.3, <i>Irradiance and intensity</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-j">J</h2>
+  <dl class="gloss">
+    <dt id="g-jitter">Jitter</dt>
+    <dd>A sub-pixel offset of the projection that changes every frame, so that over time each pixel's samples cover its area and temporal anti-aliasing can resolve it. <span class="where">Introduced in <a href="13-time.html#def-jitter">section 13.3, <i>Temporal anti-aliasing</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-k">K</h2>
+  <dl class="gloss">
+    <dt id="g-kullaconty-lobe">Kulla–Conty lobe <span class="sym">\(\qp{f_{\text{ms}}}\)</span></dt>
+    <dd>A second, diffuse-like lobe added to a single-scattering microfacet BRDF to return the energy multiple scattering would have, built from tabulated albedos so that a white surface reflects all its light. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#kulla-conty">section 4.6, <i>Kulla and Conty's multiple-scattering lobe</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-l">L</h2>
+  <dl class="gloss">
+    <dt id="g-lambertian">Lambertian</dt>
+    <dd>A surface that looks equally bright from every direction, BRDF \(\rho/\pi\). <span class="where">Introduced in <a href="01-light.html#def-lambertian">section 1.6, <i>From radiance to irradiance</i></a>.</span></dd>
+    <dt id="g-law-of-total-variance">Law of total variance</dt>
+    <dd>\(\mathrm{Var}(X) = \mathrm E[\mathrm{Var}(X\mid Y)] + \mathrm{Var}(\mathrm E[X\mid Y])\): the spread of normals across a pixel is the spread within each texel plus the spread of the texels' means, which is why mip roughness and screen-space roughness add. <span class="where">Introduced in <a href="16-specular-aa.html#filtering">section 16.2, <i>Filtering a distribution of normals</i></a>.</span></dd>
+    <dt id="g-lean-mapping">LEAN mapping</dt>
+    <dd>Storing the first and second moments of the normal's slopes in mipmapped textures, so that filtering yields the covariance of the slopes and with it an anisotropic roughness. <span class="where">Introduced in <a href="16-specular-aa.html#def-lean-mapping">section 16.3, <i>The texture side: roughness in the mips</i></a>.</span></dd>
+    <dt id="g-light-field">Light field</dt>
+    <dd>Radiance as a function of position and direction in empty space, where it is constant along rays and so has four dimensions. <span class="where">Introduced in <a href="01-light.html#def-light-field">section 1.5, <i>Radiance is constant along a ray</i></a>.</span></dd>
+    <dt id="g-light-tracing">Light tracing</dt>
+    <dd>Paths started at the lights and connected to the camera: it finds the caustics a camera path cannot. <span class="where">Introduced in <a href="08-path-tracing.html#def-light-tracing">section 8.10, <i>Light a camera path cannot find</i></a>.</span></dd>
+    <dt id="g-lightmap">Lightmap</dt>
+    <dd>A texture over a scene's surfaces holding light baked offline, read at run time with the surface's normal. <span class="where">Introduced in <a href="12-baked-light.html#split">section 12.1, <i>What is baked, and what is not</i></a>.</span></dd>
+    <dt id="g-linearly-transformed-cosine">Linearly transformed cosine <span class="sym">(LTC)</span></dt>
+    <dd>A clamped cosine distribution of directions transformed by a \(3\times3\) matrix and renormalised: a family of lobes whose integral over a polygon reduces to the cosine's, in closed form. <span class="where">Introduced in <a href="05-rough-diffuse.html#def-linearly-transformed-cosine">section 5.6, <i>Sampling EON</i></a>; see also <a href="09-area-lights.html#ltc">section 9.4, <i>Glossy surfaces: linearly transformed cosines</i></a>.</span></dd>
+    <dt id="g-local-exposure">Local exposure</dt>
+    <dd>An exposure that varies over the frame, compressing the large-scale contrast of a base layer while keeping the detail, so that a dim room and the sunlit window can both be seen. <span class="where">Introduced in <a href="14-display.html#local">section 14.4, <i>Local exposure</i></a>.</span></dd>
+    <dt id="g-low-discrepancy-sequence">Low-discrepancy sequence</dt>
+    <dd>Points spread more evenly than random points over the unit hypercube, such as Sobol's, whose error for smooth integrands falls nearly as \(1/N\). <span class="where">Introduced in <a href="02-rendering-equation.html#def-low-discrepancy">section 2.8, <i>Better than independent: stratified and low-discrepancy points</i></a>.</span></dd>
+    <dt id="g-luminance">Luminance <span class="sym">\(L_v\)</span></dt>
+    <dd>Radiance weighted by the eye's daylight sensitivity \(V(\lambda)\), in candelas per square metre: the photometric twin of radiance. <span class="where">Introduced in <a href="01-light.html#photometry">section 1.8, <i>Colour and the photometric units</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-m">M</h2>
+  <dl class="gloss">
+    <dt id="g-macrosurface">Macrosurface</dt>
+    <dd>The smooth surface that a microsurface's facets average to, the one a renderer's geometry describes. <span class="where">Introduced in <a href="03-microfacets.html#def-macrosurface">section 3.1, <i>A surface as statistics</i></a>.</span></dd>
+    <dt id="g-malley-s-method">Malley's method</dt>
+    <dd>Drawing cosine-weighted directions by drawing points uniformly on the unit disk and lifting them to the hemisphere. <span class="where">Introduced in <a href="02-rendering-equation.html#importance">section 2.6, <i>Drawing samples, and drawing them where they count</i></a>.</span></dd>
+    <dt id="g-manifold-methods">Manifold methods</dt>
+    <dd>Finding the specular chains that connect two points, through glass or off a mirror, by Newton's method on the constraint that each vertex obeys Snell's law. <span class="where">Introduced in <a href="08-path-tracing.html#def-manifold-methods">section 8.10, <i>Light a camera path cannot find</i></a>.</span></dd>
+    <dt id="g-masking-and-shadowing">Masking and shadowing <span class="sym">\(\qo{G_1},\ \qo{G_2}\)</span></dt>
+    <dd>The fraction of facets with a given normal that are visible from a direction (masking) and from two directions (masking and shadowing), which in Smith's model follow from the auxiliary function \(\qo{\Lambda}\). <span class="where">Introduced in <a href="03-microfacets.html#masking">section 3.4, <i>Masking and shadowing</i></a>.</span></dd>
+    <dt id="g-mean-free-path">Mean free path <span class="sym">\(\ell\)</span></dt>
+    <dd>The mean distance light travels in a medium between meetings with particles, \(1/\sigma_t\). <span class="where">Introduced in <a href="07-subsurface.html#def-mean-free-path">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-measurement-equation">Measurement equation</dt>
+    <dd>A pixel's value as the integral of radiance against the pixel's importance: the rendering equation read from the camera. <span class="where">Introduced in <a href="02-rendering-equation.html#def-measurement-equation">section 2.4, <i>What a pixel measures</i></a>.</span></dd>
+    <dt id="g-metamers">Metamers</dt>
+    <dd>Different spectra that look the same colour to the eye because they excite its three cones alike; a renderer that works in RGB treats them as one. <span class="where">Introduced in <a href="01-light.html#def-metamers">section 1.8, <i>Colour and the photometric units</i></a>.</span></dd>
+    <dt id="g-metering">Metering</dt>
+    <dd>Choosing the exposure from the frame itself, by averaging its log luminance, often over a histogram with its darkest and brightest parts discarded, so that the average lands at middle grey. <span class="where">Introduced in <a href="14-display.html#metering">section 14.3, <i>Metering and adaptation</i></a>.</span></dd>
+    <dt id="g-microfacet-model">Microfacet model</dt>
+    <dd>Reflection from a rough surface treated as reflection from many tiny mirrors, described statistically by the distribution of their normals and by how they mask and shadow one another. <span class="where">Introduced in <a href="03-microfacets.html#def-microfacet-model">section 3.1, <i>A surface as statistics</i></a>.</span></dd>
+    <dt id="g-mode">Mode</dt>
+    <dd>The part of a BC6H block's header that says how its 128 bits are split: one or two regions, the precision of the endpoints and the differences that store them. <span class="where">Introduced in <a href="15-bc6h.html#def-mode">section 15.3, <i>The block</i></a>.</span></dd>
+    <dt id="g-monte-carlo-integration">Monte Carlo integration</dt>
+    <dd>Estimating an integral as the mean of the integrand at random samples, each divided by its density. Its error falls as \(1/\sqrt N\) in any number of dimensions. <span class="where">Introduced in <a href="02-rendering-equation.html#monte-carlo">section 2.5, <i>Monte Carlo integration</i></a>.</span></dd>
+    <dt id="g-multiple-importance-sampling">Multiple importance sampling <span class="sym">(MIS)</span></dt>
+    <dd>Combining samples from several techniques, the BSDF and the light for example, with weights that sum to one wherever a path can be found, so that each region is left to the technique that samples it well. <span class="where">Introduced in <a href="02-rendering-equation.html#def-multiple-importance-sampling">section 2.6, <i>Drawing samples, and drawing them where they count</i></a>; see also <a href="08-path-tracing.html#mis">section 8.4, <i>Multiple importance sampling</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-n">N</h2>
+  <dl class="gloss">
+    <dt id="g-neumann-series">Neumann series</dt>
+    <dd>The solution of the rendering equation as a sum of bounces, \(L = \sum_k T^k L_e\), which converges because each bounce returns less light than it received. <span class="where">Introduced in <a href="02-rendering-equation.html#def-neumann-series">section 2.3, <i>The bounces: a Neumann series</i></a>.</span></dd>
+    <dt id="g-next-event-estimation">Next-event estimation</dt>
+    <dd>At each vertex of a path, sampling a point on a light and tracing a shadow ray to it, so that small lights are found every time rather than by luck. <span class="where">Introduced in <a href="08-path-tracing.html#nee">section 8.3, <i>Next-event estimation</i></a>.</span></dd>
+    <dt id="g-normal-distribution-function">Normal distribution function <span class="sym">\(\qr{D}\)</span></dt>
+    <dd>The density of facet normals over the hemisphere, per unit solid angle and projected area: \(\int D(\qr{\mathbf m})\cos\theta_m\,\dd\qr{\mathbf m} = 1\). <span class="where">Introduced in <a href="03-microfacets.html#def-normal-distribution-function">section 3.2, <i>The distribution of normals</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-o">O</h2>
+  <dl class="gloss">
+    <dt id="g-oetf-eotf-and-ootf">OETF, EOTF and OOTF</dt>
+    <dd>The standards' names for the transfers between light and signal: scene light to signal, signal to display light, and the end-to-end map from scene light to display light. <span class="where">Introduced in <a href="14-display.html#def-oetf">section 14.1, <i>Scene-referred and display-referred</i></a>.</span></dd>
+    <dt id="g-off-specular-peak">Off-specular peak</dt>
+    <dd>The maximum of a rough lobe, which lies away from the mirror direction, toward grazing. <span class="where">Introduced in <a href="03-microfacets.html#def-off-specular-peak">section 3.3, <i>The microfacet BRDF</i></a>.</span></dd>
+    <dt id="g-openpbr-surface">OpenPBR Surface</dt>
+    <dd>The Academy Software Foundation's open specification of a layered surface material, shared by offline and real-time renderers. <span class="where">Introduced in <a href="06-layers.html#openpbr">section 6.1, <i>One material for every renderer</i></a>.</span></dd>
+    <dt id="g-orennayar-model">Oren–Nayar model</dt>
+    <dd>A rough diffuse BRDF derived from V-shaped grooves of Lambertian facets, which flattens and backscatters as roughness grows. <span class="where">Introduced in <a href="05-rough-diffuse.html#oren-nayar">section 5.3, <i>Oren and Nayar</i></a>.</span></dd>
+    <dt id="g-owen-scrambling">Owen scrambling</dt>
+    <dd>Randomising a digital net by random permutations nested over its digits, which keeps its stratification, makes each point uniform and gives an unbiased estimator, with a much smaller variance for smooth integrands. <span class="where">Introduced in <a href="02-rendering-equation.html#def-owen-scrambling">section 2.8, <i>Better than independent: stratified and low-discrepancy points</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-p">P</h2>
+  <dl class="gloss">
+    <dt id="g-pairwise-mis">Pairwise MIS</dt>
+    <dd>A multiple importance sampling weight for reuse among many pixels that compares each neighbour only with the pixel being shaded, so that its cost grows linearly with the neighbours. <span class="where">Introduced in <a href="10-many-lights.html#restir">section 10.6, <i>Reuse across pixels and frames: ReSTIR</i></a>.</span></dd>
+    <dt id="g-paper-white">Paper white</dt>
+    <dd>The display luminance at which a diffuse white is shown, separate from the display's peak, which is kept for highlights. <span class="where">Introduced in <a href="14-display.html#def-paper-white">section 14.7, <i>Gran Turismo 7's operator</i></a>.</span></dd>
+    <dt id="g-partition">Partition</dt>
+    <dd>One of the 32 fixed shapes in which a two-region BC6H block divides its sixteen texels, each region with its own pair of endpoints. <span class="where">Introduced in <a href="15-bc6h.html#def-shape">section 15.3, <i>The block</i></a>.</span></dd>
+    <dt id="g-path-guiding">Path guiding</dt>
+    <dd>Learning, as rendering proceeds, where light comes from in the scene, and sampling directions from what is learned, mixed with the BSDF. <span class="where">Introduced in <a href="08-path-tracing.html#def-path-guiding">section 8.11, <i>Path guiding</i></a>.</span></dd>
+    <dt id="g-path-space">Path space</dt>
+    <dd>The set of all paths of every length from a light to the camera, with the product of surface areas as its measure; a pixel is one integral over it. <span class="where">Introduced in <a href="08-path-tracing.html#paths">section 8.1, <i>The integral over paths</i></a>.</span></dd>
+    <dt id="g-phase-function">Phase function</dt>
+    <dd>The distribution of directions into which a particle in a medium scatters light, the medium's BSDF; Henyey and Greenstein's has one parameter \(g\), the mean cosine. <span class="where">Introduced in <a href="07-subsurface.html#def-phase-function">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-power-heuristic">Power heuristic</dt>
+    <dd>The MIS weight \(w_i = p_i^\beta/\sum_k p_k^\beta\), usually with \(\beta = 2\), which favours the stronger technique more than the balance heuristic does and helps where one technique is very good. <span class="where">Introduced in <a href="08-path-tracing.html#def-power-heuristic">section 8.4, <i>Multiple importance sampling</i></a>.</span></dd>
+    <dt id="g-pre-exposure">Pre-exposure</dt>
+    <dd>Multiplying lights by the exposure before shading, so that values stay within the range of half floats. <span class="where">Introduced in <a href="14-display.html#def-pre-exposes">section 14.2, <i>Exposure from a physical camera</i></a>.</span></dd>
+    <dt id="g-preserves-energy">Preserves energy</dt>
+    <dd>Said of a BSDF whose white version returns all the light it receives, albedo exactly 1 at every angle; it then vanishes in a white furnace. <span class="where">Introduced in <a href="05-rough-diffuse.html#def-preserves">section 5.1, <i>Lambert, and what it misses</i></a>.</span></dd>
+    <dt id="g-primary-sample-space">Primary sample space</dt>
+    <dd>The unit hypercube of random numbers that a path tracer turns into a path. Which number feeds which decision decides how well a low-discrepancy sequence stratifies the paths. <span class="where">Introduced in <a href="02-rendering-equation.html#def-primary-sample-space">section 2.8, <i>Better than independent: stratified and low-discrepancy points</i></a>.</span></dd>
+    <dt id="g-probability-density">Probability density <span class="sym">\(\qv{p}\)</span></dt>
+    <dd>The density from which a sample is drawn, per unit solid angle, area or other measure; dividing by it makes a Monte Carlo estimate unbiased. <span class="where">Introduced in <a href="02-rendering-equation.html#monte-carlo">section 2.5, <i>Monte Carlo integration</i></a>.</span></dd>
+    <dt id="g-probe-grid">Probe grid</dt>
+    <dd>A lattice of points in space each storing the light arriving from every direction, interpolated for objects that move or have no lightmap. <span class="where">Introduced in <a href="12-baked-light.html#probes">section 12.7, <i>Probe grids</i></a>.</span></dd>
+    <dt id="g-projected-solid-angle">Projected solid angle</dt>
+    <dd>Solid angle weighted by the cosine to the normal, \(\cos\theta\,\dd\omega\): a patch of the hemisphere projected straight down onto the unit disk. The whole hemisphere has \(\pi\). <span class="where">Introduced in <a href="01-light.html#def-projected-solid-angle">section 1.6, <i>From radiance to irradiance</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-q">Q</h2>
+  <dl class="gloss">
+    <dt id="g-quasi-monte-carlo">Quasi-Monte Carlo</dt>
+    <dd>Monte Carlo integration with low-discrepancy points in place of random ones. <span class="where">Introduced in <a href="02-rendering-equation.html#def-quasi-monte-carlo">section 2.8, <i>Better than independent: stratified and low-discrepancy points</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-r">R</h2>
+  <dl class="gloss">
+    <dt id="g-radiance">Radiance <span class="sym">\(\qb{L}\)</span></dt>
+    <dd>Flux per unit projected area per unit solid angle, in watts per square metre per steradian: what a ray carries and what a camera's pixel measures, constant along a ray through empty space. <span class="where">Introduced in <a href="01-light.html#def-radiance">section 1.4, <i>Radiance</i></a>.</span></dd>
+    <dt id="g-radiance-cache">Radiance cache</dt>
+    <dd>A store of the light leaving surfaces, kept in world space and updated as rendering proceeds, read in place of tracing a path further. <span class="where">Introduced in <a href="11-indirect-light.html#cache">section 11.3, <i>A radiance cache in a spatial hash</i></a>.</span></dd>
+    <dt id="g-radiant-exitance">Radiant exitance <span class="sym">\(M\)</span></dt>
+    <dd>Flux leaving a surface per unit area, the counterpart of irradiance. <span class="where">Introduced in <a href="01-light.html#def-radiant-exitance">section 1.3, <i>Irradiance and intensity</i></a>.</span></dd>
+    <dt id="g-radiant-exposure">Radiant exposure <span class="sym">\(H\)</span></dt>
+    <dd>Irradiance integrated over time, \(H = \int E\,\dd t\), in joules per square metre: what a sensor collects. <span class="where">Introduced in <a href="01-light.html#def-radiant-exposure">section 1.7, <i>What a camera measures</i></a>.</span></dd>
+    <dt id="g-radiative-transfer-equation">Radiative transfer equation</dt>
+    <dd>The balance of radiance along a ray in a medium: lost to absorption and out-scattering, gained from emission and in-scattering. <span class="where">Introduced in <a href="07-subsurface.html#def-radiative-transfer-equation">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-ratio-estimator">Ratio estimator</dt>
+    <dd>An estimate of shadowed light as the unshadowed light, computed in closed form, times the ratio of two noisy estimates made with the same samples, shadowed and unshadowed, so that the noise is confined to the shadow's ratio. It is biased but consistent. <span class="where">Introduced in <a href="10-many-lights.html#def-ratio-estimator">section 10.3, <i>Visibility, lamp by lamp</i></a>.</span></dd>
+    <dt id="g-reciprocity">Reciprocity</dt>
+    <dd>The symmetry of a BSDF under exchange of its two directions, \(f(\wi,\wo) = f(\wo,\wi)\), Helmholtz's for reflection; a BTDF is symmetric only after dividing by the squared index on each side. <span class="where">Introduced in <a href="02-rendering-equation.html#def-reciprocity">section 2.1, <i>How a surface scatters: the BSDF</i></a>.</span></dd>
+    <dt id="g-rendering-equation">Rendering equation</dt>
+    <dd>The balance of light at a surface, after Kajiya and Immel et al.: the radiance leaving a point is its emission plus the integral of the incident radiance weighted by the BSDF and the cosine. <span class="where">Introduced in <a href="02-rendering-equation.html#def-rendering-equation">section 2.2, <i>The rendering equation</i></a>.</span></dd>
+    <dt id="g-representative-point">Representative point</dt>
+    <dd>The point of a sphere light nearest the reflected ray, at which the highlight is evaluated as for a point light; a factor \((\alpha/\alpha')^2\) removes most of the energy the widened lobe would add. <span class="where">Introduced in <a href="09-area-lights.html#def-representative-point">section 9.5, <i>Spheres: the representative point</i></a>.</span></dd>
+    <dt id="g-reprojection">Reprojection</dt>
+    <dd>Finding where a surface seen in a pixel now was in the previous frame, through its motion vector, so that the history can be read there. <span class="where">Introduced in <a href="13-time.html#def-reprojection">section 13.2, <i>Following a surface</i></a>.</span></dd>
+    <dt id="g-resampled-importance-sampling">Resampled importance sampling <span class="sym">(RIS)</span></dt>
+    <dd>Drawing many cheap candidates from a simple density and keeping one in proportion to a better target, such as the unshadowed contribution, with a weight that keeps the estimate unbiased. <span class="where">Introduced in <a href="10-many-lights.html#def-resampled-importance-sampling">section 10.5, <i>Resampled importance sampling</i></a>.</span></dd>
+    <dt id="g-reservoir">Reservoir</dt>
+    <dd>The state of weighted reservoir sampling: the sample kept so far, the sum of the weights seen and their count, enough to pick one of a stream of candidates in proportion to its weight. <span class="where">Introduced in <a href="10-many-lights.html#ris">section 10.5, <i>Resampled importance sampling</i></a>.</span></dd>
+    <dt id="g-restir">ReSTIR</dt>
+    <dd>Spatiotemporal reservoir resampling: each pixel's reservoir is combined with its neighbours' and with last frame's, so that a few rays a pixel draw on the candidates of many pixels and frames. <span class="where">Introduced in <a href="10-many-lights.html#restir">section 10.6, <i>Reuse across pixels and frames: ReSTIR</i></a>.</span></dd>
+    <dt id="g-roughness">Roughness <span class="sym">\(\alpha\)</span></dt>
+    <dd>The width of a microfacet distribution, for GGX the scale of its slopes. OpenPBR's roughness \(r\) maps to \(\alpha = r^2\). <span class="where">Introduced in <a href="03-microfacets.html#ndf">section 3.2, <i>The distribution of normals</i></a>.</span></dd>
+    <dt id="g-russian-roulette">Russian roulette</dt>
+    <dd>Ending a path at random with probability \(1 - q\) and dividing the survivor's contribution by \(q\): paths end without bias, trading variance for time. <span class="where">Introduced in <a href="02-rendering-equation.html#def-russian-roulette">section 2.7, <i>From the series to a random walk</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-s">S</h2>
+  <dl class="gloss">
+    <dt id="g-scattering-coefficient">Scattering coefficient <span class="sym">\(\sigma_s\)</span></dt>
+    <dd>The probability per unit length that light in a medium is scattered into a new direction. <span class="where">Introduced in <a href="07-subsurface.html#def-extinction">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-scene-referred">Scene-referred</dt>
+    <dd>Values proportional to the light in the scene, unbounded, which every computation of light uses before the display transform. <span class="where">Introduced in <a href="14-display.html#def-scene-referred">section 14.1, <i>Scene-referred and display-referred</i></a>.</span></dd>
+    <dt id="g-schlick-s-approximation">Schlick's approximation</dt>
+    <dd>\(F \approx F_0 + (1 - F_0)(1 - \cos\theta)^5\), which is affine in \(F_0\) and so lets tables and sums over Fresnel split exactly. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#schlick">section 4.2, <i>Schlick's approximation</i></a>.</span></dd>
+    <dt id="g-shadow-ray">Shadow ray</dt>
+    <dd>A ray traced between a shaded point and a point on a light to find whether anything blocks it. <span class="where">Introduced in <a href="08-path-tracing.html#def-shadow-ray">section 8.3, <i>Next-event estimation</i></a>.</span></dd>
+    <dt id="g-shadow-terminator">Shadow terminator</dt>
+    <dd>The line where a smooth-shaded mesh turns away from a light, at which shading normals and the true geometry disagree and leave a jagged edge of shadow. <span class="where">Introduced in <a href="08-path-tracing.html#def-shadow-terminator">section 8.6, <i>The whole estimator</i></a>.</span></dd>
+    <dt id="g-similarity-relation">Similarity relation</dt>
+    <dd>The replacement of a forward-scattering medium by an isotropic one with the reduced coefficient \(\sigma_s(1-g)\), which gives the same light deep inside. <span class="where">Introduced in <a href="07-subsurface.html#def-similarity-relation">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-single-scattering-albedo">Single-scattering albedo <span class="sym">\(\alpha\)</span></dt>
+    <dd>The probability that light meeting a particle in a medium is scattered rather than absorbed, \(\sigma_s/\sigma_t\). Not to be confused with the roughness \(\alpha\) of chapter 3. <span class="where">Introduced in <a href="07-subsurface.html#def-single-scattering-albedo">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-slope-space">Slope space</dt>
+    <dd>The plane one unit above the surface, where a facet normal is represented by its slopes; GGX has a power-law tail and stretching a lobe is a linear map. <span class="where">Introduced in <a href="03-microfacets.html#ndf">section 3.2, <i>The distribution of normals</i></a>.</span></dd>
+    <dt id="g-smith-s-model">Smith's model <span class="sym">\(\qo{\Lambda}\)</span></dt>
+    <dd>Masking derived on the assumption that the microsurface has no autocorrelation, so that whether a ray is blocked further on does not depend on the surface where it starts; it gives \(G_1 = 1/(1 + \Lambda)\). <span class="where">Introduced in <a href="03-microfacets.html#masking">section 3.4, <i>Masking and shadowing</i></a>.</span></dd>
+    <dt id="g-solid-angle">Solid angle <span class="sym">\(\omega\)</span></dt>
+    <dd>The area a set of directions covers on the unit sphere, in steradians; the whole sphere is \(4\pi\). <span class="where">Introduced in <a href="01-light.html#def-solid-angle">section 1.2, <i>Solid angle</i></a>.</span></dd>
+    <dt id="g-spatial-hash">Spatial hash</dt>
+    <dd>A hash table keyed by a quantised position, here with a cell size that grows with distance from the camera, that stores a radiance cache without a grid over the whole scene. <span class="where">Introduced in <a href="11-indirect-light.html#cache">section 11.3, <i>A radiance cache in a spatial hash</i></a>.</span></dd>
+    <dt id="g-specular-aliasing">Specular aliasing</dt>
+    <dd>Highlights that sparkle and flicker because a pixel's one sample sees a lobe narrower than the variation of normals across the pixel. <span class="where">Introduced in <a href="16-specular-aa.html#sparkle">section 16.1, <i>Why highlights sparkle</i></a>.</span></dd>
+    <dt id="g-spherical-harmonics">Spherical harmonics <span class="sym">(SH)</span></dt>
+    <dd>The orthonormal basis of functions on the sphere ordered by frequency. Irradiance is so smooth that bands 0 to 2, nine coefficients, describe it closely; SH L1 keeps bands 0 and 1. <span class="where">Introduced in <a href="12-baked-light.html#bases">section 12.3, <i>What a texel can store</i></a>.</span></dd>
+    <dt id="g-splitting">Splitting</dt>
+    <dd>The converse of Russian roulette: following several continuations of a valuable path, each with its contribution divided accordingly. <span class="where">Introduced in <a href="02-rendering-equation.html#def-splitting">section 2.7, <i>From the series to a random walk</i></a>.</span></dd>
+    <dt id="g-stratification">Stratification</dt>
+    <dd>Dividing the domain into cells and drawing a sample in each, which removes the variance between cells. <span class="where">Introduced in <a href="02-rendering-equation.html#qmc">section 2.8, <i>Better than independent: stratified and low-discrepancy points</i></a>.</span></dd>
+    <dt id="g-svgf">SVGF</dt>
+    <dd>Spatiotemporal variance-guided filtering: temporal accumulation of the light and its moments, then an edge-stopping à-trous filter whose luminance weight is scaled by the estimated variance. <span class="where">Introduced in <a href="13-time.html#svgf">section 13.5, <i>Denoising with variance: SVGF</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-t">T</h2>
+  <dl class="gloss">
+    <dt id="g-temporal-anti-aliasing">Temporal anti-aliasing <span class="sym">(TAA)</span></dt>
+    <dd>Accumulating jittered frames into a history that is reprojected each frame and constrained to the colours of the current neighbourhood, to anti-alias and denoise over time. <span class="where">Introduced in <a href="13-time.html#taa">section 13.3, <i>Temporal anti-aliasing</i></a>.</span></dd>
+    <dt id="g-temporal-gradient">Temporal gradient</dt>
+    <dd>The difference between this frame's shading and last frame's at the same sample with the same random numbers; where it is large the history is wrong and is let go. <span class="where">Introduced in <a href="13-time.html#gradient">section 13.6, <i>When the past is wrong: the temporal gradient</i></a>.</span></dd>
+    <dt id="g-temporal-upsampling">Temporal upsampling</dt>
+    <dd>Rendering fewer pixels than the display has and reconstructing the rest from the history, the jitter spreading the samples over the output pixels. <span class="where">Introduced in <a href="13-time.html#def-temporal-upsampler">section 13.4, <i>Rendering fewer pixels</i></a>.</span></dd>
+    <dt id="g-thin-film">Thin film</dt>
+    <dd>A layer about as thick as a wavelength of light, such as oil on water or a soap bubble, whose interfering reflections colour it. <span class="where">Introduced in <a href="06-layers.html#def-thin-film">section 6.2, <i>The stack</i></a>.</span></dd>
+    <dt id="g-thin-walled">Thin-walled</dt>
+    <dd>A surface treated as an infinitely thin shell, a leaf, a sheet of paper, a soap bubble, that light passes through without refracting into a volume. <span class="where">Introduced in <a href="06-layers.html#def-thin-walled">section 6.7, <i>Thin walls: the incoherent film</i></a>.</span></dd>
+    <dt id="g-throughput">Throughput</dt>
+    <dd>For two patches, the geometric factor \(\dd A_1\cos\theta_1\,\dd A_2\cos\theta_2/r^2\) the same seen from either end; for a path, the product of the BSDFs and cosines over the densities so far, by which its emission will be multiplied. <span class="where">Introduced in <a href="01-light.html#def-throughput">section 1.5, <i>Radiance is constant along a ray</i></a>; see also <a href="08-path-tracing.html#bsdf">section 8.2, <i>Growing a path by sampling the BSDF</i></a>.</span></dd>
+    <dt id="g-tone-curve">Tone curve <span class="sym">\(T\)</span></dt>
+    <dd>The function that takes exposed scene values to display light, compressing highlights into what a display can show. <span class="where">Introduced in <a href="14-display.html#curves">section 14.6, <i>Tone curves</i></a>.</span></dd>
+    <dt id="g-total-internal-reflection">Total internal reflection</dt>
+    <dd>Light inside a denser medium meeting its surface beyond the critical angle is reflected completely. <span class="where">Introduced in <a href="04-fresnel-and-energy.html#def-critical-angle">section 4.1, <i>Fresnel at a smooth interface</i></a>.</span></dd>
+    <dt id="g-transport-mean-free-path">Transport mean free path <span class="sym">\(\ell'\)</span></dt>
+    <dd>The distance over which light in a medium forgets its direction, \(1/\sigma_t'\) with the reduced coefficient of the similarity relation. <span class="where">Introduced in <a href="07-subsurface.html#def-transport-mean-free-path">section 7.1, <i>Light in a medium</i></a>.</span></dd>
+    <dt id="g-transport-operator">Transport operator <span class="sym">\(T\)</span></dt>
+    <dd>The operator that takes the radiance leaving surfaces to the radiance they scatter after one more bounce, \(T = KG\): propagation, then scattering. <span class="where">Introduced in <a href="02-rendering-equation.html#def-transport-operator">section 2.3, <i>The bounces: a Neumann series</i></a>.</span></dd>
+    <dt id="g-turquin-s-scaling">Turquin's scaling</dt>
+    <dd>Energy compensation by scaling a single-scattering lobe by \(1 + F_0(1-E)/E\), from one table of the albedo \(E\). <span class="where">Introduced in <a href="04-fresnel-and-energy.html#turquin">section 4.7, <i>Turquin's scaling</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-u">U</h2>
+  <dl class="gloss">
+    <dt id="g-unbiased">Unbiased</dt>
+    <dd>Said of an estimator whose expected value is the exact answer at any sample count. <span class="where">Introduced in <a href="02-rendering-equation.html#def-unbiased">section 2.5, <i>Monte Carlo integration</i></a>.</span></dd>
+    <dt id="g-unbiased-contribution-weight">Unbiased contribution weight <span class="sym">\(\qv{W}\)</span></dt>
+    <dd>The weight a resampled sample carries in place of an inverse density, chosen so that the estimate stays unbiased when the sample's true density is not known. <span class="where">Introduced in <a href="10-many-lights.html#def-unbiased-contribution-weight">section 10.5, <i>Resampled importance sampling</i></a>.</span></dd>
+    <dt id="g-unshadowed-contribution">Unshadowed contribution</dt>
+    <dd>The light a lamp would deliver to a point if nothing blocked it, computed without rays; shadows then only scale it. <span class="where">Introduced in <a href="10-many-lights.html#def-unshadowed">section 10.1, <i>The many-lights problem</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-v">V</h2>
+  <dl class="gloss">
+    <dt id="g-van-de-hulst-s-inversion">van de Hulst's inversion</dt>
+    <dd>A formula that recovers the single-scattering albedo of a medium from the colour it should show after multiple scattering, so that an artist's colour can drive a random walk. <span class="where">Introduced in <a href="07-subsurface.html#walk">section 7.6, <i>The random walk</i></a>.</span></dd>
+    <dt id="g-variance-clipping">Variance clipping</dt>
+    <dd>Clipping a reprojected history toward a box of the neighbourhood's mean plus and minus a few standard deviations of its colours, a tighter test than the box of their minimum and maximum. <span class="where">Introduced in <a href="13-time.html#taa">section 13.3, <i>Temporal anti-aliasing</i></a>.</span></dd>
+    <dt id="g-v-cavity">V-cavity</dt>
+    <dd>A microsurface model of symmetric V-shaped grooves, an alternative to Smith's for masking. <span class="where">Introduced in <a href="03-microfacets.html#def-v-cavity">section 3.4, <i>Masking and shadowing</i></a>.</span></dd>
+    <dt id="g-vector-irradiance">Vector irradiance <span class="sym">\(\mathbf F\)</span></dt>
+    <dd>The vector whose component along a normal gives the irradiance from a light, \(E = \n\cdot\mathbf F\); for a polygon it is a sum over its edges. <span class="where">Introduced in <a href="09-area-lights.html#def-vector-irradiance">section 9.2, <i>A polygon's irradiance</i></a>.</span></dd>
+    <dt id="g-visible-normals">Visible normals <span class="sym">\(\qv{D_{\omega_o}}\)</span></dt>
+    <dd>The distribution of facet normals weighted by how much of each the eye sees, \(G_1(\wo)\,\max(0,\wo\cdot\qr{\mathbf m})\,D(\qr{\mathbf m})/\cos\theta_o\); sampling it wastes no samples on hidden facets. <span class="where">Introduced in <a href="03-microfacets.html#def-distribution-of-visible-normals">section 3.5, <i>Sampling the visible normals</i></a>.</span></dd>
+  </dl>
+  <h2 class="letter" id="l-w">W</h2>
+  <dl class="gloss">
+    <dt id="g-weak-white-furnace-test">Weak white furnace test</dt>
+    <dd>Heitz's check that the facets a direction sees project to exactly the macrosurface's area: with Fresnel 1 and the masking of the view alone in place of masking and shadowing, the cosine-weighted microfacet BRDF integrates to exactly 1 over the whole sphere of light directions. A distribution and a masking function that fail it are inconsistent. <span class="where">Introduced in <a href="03-microfacets.html#def-weak-white-furnace-test">section 3.5, <i>Sampling the visible normals</i></a>.</span></dd>
+    <dt id="g-weighted-reservoir-sampling">Weighted reservoir sampling</dt>
+    <dd>Choosing one item from a stream in a single pass, each kept with probability in proportion to its weight, by keeping the new item with probability \(w/\sum w\). <span class="where">Introduced in <a href="10-many-lights.html#def-weighted-reservoir-sampling">section 10.5, <i>Resampled importance sampling</i></a>.</span></dd>
+    <dt id="g-white-furnace">White furnace</dt>
+    <dd>A test scene: an object inside a uniform environment of radiance 1. A material that reflects all its light then renders as 1 everywhere and vanishes against the background; any loss or gain shows. <span class="where">Introduced in <a href="01-light.html#def-white-furnace">section 1.6, <i>From radiance to irradiance</i></a>; see also <a href="02-rendering-equation.html#furnace">section 2.3, <i>The bounces: a Neumann series</i></a>.</span></dd>
+  </dl>
+
+  <nav class="pager" aria-label="Book">
+    <a href="index.html#contents"><span>Back to</span>The contents</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Light and its measure | Drawing Light</title>
+<meta name="description" content="Radiometry for rendering: flux, solid angle, irradiance, intensity and radiance; why radiance is constant along a ray and why a camera measures it; photometry, colour and metamerism; point, sphere, spot and directional lights, and a range for each.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch01.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 1</p>
+    <h1>Light and its measure</h1>
+    <p class="lede">A renderer measures light that does not exist. Before it can compute anything it has to know
+    what it is computing: how much light, through what area, from which directions, and what a camera makes of it.
+    This chapter builds those measures, from power to radiance, shows why radiance is the one quantity that a ray
+    and a camera both carry, and ends with the lights an engine puts in a scene.</p>
+  </header>
+
+  <h2 id="flux"><span class="sn">1.1</span>Energy and power</h2>
+  <p>Light carries energy. In the model a renderer uses, <em id="def-geometric-optics">geometric optics</em>, that energy travels along
+  rays, in straight lines through any uniform medium, bending only where the medium changes. The model holds when
+  whatever the light meets is much larger than its wavelength, 380 to 780 nanometres for visible light: a stone
+  wall, a table and a face all qualify, and finer structure, the pigment in paint or the cells of skin, enters
+  only through the scattering and absorption it causes on average (<a href="07-subsurface.html">chapter 7</a>).</p>
+  <p>It leaves four things out. <em>Interference</em> and <em>diffraction</em>, the wave behaviour of light,
+  matter where structure approaches the wavelength: the colours of a soap film, the rainbow on a compact disc, the
+  sheen of fine scratches. <em>Polarisation</em> is dropped because a ray carries one number per wavelength
+  rather than the four of a polarisation state, although reflection polarises light and a second reflection
+  depends on it. <em>Fluorescence</em> moves energy from one wavelength to another, and phosphorescence moves it
+  in time. A renderer puts back what its materials need: the colours of thin films return as a closed form in
+  <a href="06-layers.html">chapter 6</a>. Research renderers now treat the rest from first principles: polarised
+  transport (<a class="cite" href="#r-wilkie12">Wilkie and Weidlich 2012</a>), light as partially coherent waves
+  carried along rays (<a class="cite" href="#r-steinberg21">Steinberg and Yan 2021</a>;
+  <a class="cite" href="#r-steinberg22">Steinberg, Sen and Yan 2022</a>), and diffraction around the edges of
+  objects as a scattering function (<a class="cite" href="#r-steinberg24">Steinberg et al. 2024</a>).</p>
+  <p>The energy is <em>radiant energy</em> \(Q\), in joules. A frame shows light in a steady state, so what
+  matters is the rate at which energy flows, the <em id="def-radiant-flux">radiant flux</em> or power:</p>
+  $$\Phi = \frac{\dd Q}{\dd t}\qquad[\mathrm{W}].$$
+  <p>Every other quantity in this chapter is a density of flux: flux per unit area, per unit solid angle, or
+  both. Each also has a spectral version, a density per unit wavelength, to which section 1.8 returns; table 1.1
+  there collects them all.</p>
+
+  <h2 id="solid-angle"><span class="sn">1.2</span>Solid angle</h2>
+  <p>An angle in the plane is an arc length on the unit circle: an object subtends the angle its shadow covers on
+  a circle around the eye. A <em id="def-solid-angle">solid angle</em> is the same idea one dimension up, the area an object covers
+  on the unit sphere around a point, in steradians (sr). The whole sphere is \(4\pi\) sr and a hemisphere
+  \(2\pi\). A small patch of area \(\dd A\) at distance \(r\), whose normal makes the angle \(\theta'\) with the
+  line of sight, covers</p>
+  $$\dd\omega = \frac{\dd A\,\qo{\cos\theta'}}{r^2}. \tag{1.1}$$
+  <p>To integrate over directions we need coordinates on the sphere. Take the polar angle \(\theta\) from an
+  axis, usually a surface normal, and the azimuth \(\phi\) around it. A step \(\dd\theta\) moves a direction
+  along a meridian by \(\dd\theta\); a step \(\dd\phi\) moves it around a circle of radius \(\sin\theta\), by
+  \(\sin\theta\,\dd\phi\). The patch the two steps span has the area</p>
+  $$\dd\omega = \sin\theta\,\dd\theta\,\dd\phi, \tag{1.2}$$
+  <p>and the hemisphere checks out:
+  \(\int_0^{2\pi}\!\int_0^{\pi/2}\sin\theta\,\dd\theta\,\dd\phi = 2\pi\).</p>
+
+  <figure class="wide" id="fig-1-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 380" role="img" aria-label="A unit hemisphere with a small patch of directions on it, bounded by two meridians and two parallels. The patch's side along a meridian has length d theta and its side along a parallel has length sine theta d phi. Beside it the patch is drawn flat as a rectangle of those sides, whose area is d omega.">
+        <defs>
+          <marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="ah1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-m"/></marker>
+        </defs>
+        <!-- the dome -->
+        <path d="M70 270A150 150 0 0 1 370 270" class="surf" stroke-width="1.6" opacity=".75"/>
+        <path d="M70 270A150 61 0 0 1 370 270" class="ax" stroke-width="1.2" stroke-dasharray="4 5" opacity=".7"/>
+        <path d="M70 270A150 61 0 0 0 370 270" class="surf" stroke-width="1.4" opacity=".75"/>
+        <!-- the parallel and meridian through the patch -->
+        <path d="M113.5 164.5A116.6 47.4 0 1 0 329.5 167.5" class="grid" stroke-width="1.3"/>
+        <path d="M329.5 167.5A116.6 47.4 0 0 0 113.5 164.5" class="grid" stroke-width="1.1" stroke-dasharray="3 5"/>
+        <path d="M220 133L231.8 137.9L243.5 144.3L255 152L266 161.1L276.6 171.3L286.5 182.7L295.7 194.9L304.1 208.1L311.6 221.8L318 236.1L323.4 250.8L327.7 265.7L330.7 280.7L332.6 295.5L333.2 310" class="grid" stroke-width="1.3"/>
+        <!-- base-plane construction -->
+        <path d="M220 270L153.7 336.8" class="ax" stroke-width="1.2" marker-end="url(#ah1m)"/>
+        <text x="138" y="352" class="m t-m" font-size="17">x</text>
+        <path d="M220 270L308 301.1" class="ax" stroke-width="1.1" stroke-dasharray="4 4"/>
+        <path d="M308 214.9L308 301.1" class="ax" stroke-width="1.1" stroke-dasharray="4 4"/>
+        <path d="M196.4 293.8L202.6 294.6L209.1 295.2L215.6 295.6L222.2 295.6L228.8 295.4L235.2 294.9L241.5 294.1L247.6 293L253.4 291.7L258.8 290.2L263.8 288.4L266.1 287.5" class="s-o nf" stroke-width="2"/>
+        <text x="229" y="317" class="m t-o" font-size="20">ϕ</text>
+        <!-- the patch -->
+        <path d="M279 201.2L286.1 198.9L292.7 196.3L298.7 193.5L304 190.5L308.6 187.3L314 193.8L319 200.4L323.8 207.3L328.2 214.4L332.3 221.7L326.4 225.7L319.7 229.5L312.1 233.1L303.8 236.3L294.8 239.2L292 231.3L289.1 223.6L285.9 215.9L282.6 208.5Z" class="f-o s-o" fill-opacity=".38" stroke-width="1.8"/>
+        <!-- normal, direction, theta -->
+        <path d="M220 270L220 96" class="s-w" stroke-width="2" marker-end="url(#ah1)"/>
+        <text x="229" y="104" font-size="20" font-weight="bold">n</text>
+        <path d="M220 270L326 203.6" class="s-w" stroke-width="2" marker-end="url(#ah1)"/>
+        <text x="341" y="193" class="m" font-size="21">ω</text>
+        <path d="M220 217.9L224.5 219.8L228.9 222.2L233.3 225.2L237.5 228.6L241.5 232.5L245.3 236.8L248.8 241.5L252 246.5L253.4 249.1" class="s-o nf" stroke-width="2"/>
+        <text x="233" y="214" class="m t-o" font-size="20">θ</text>
+        <!-- patch labels -->
+        <text x="339" y="231" class="t-o" font-size="18">d<tspan class="m">θ</tspan></text>
+        <text x="300" y="262" class="t-o" font-size="18">sin<tspan class="m"> θ</tspan> d<tspan class="m">ϕ</tspan></text>
+        <!-- the patch, unrolled -->
+        <path d="M362 222C405 205 435 193 470 196" class="ax" stroke-width="1.1" stroke-dasharray="3 5" marker-end="url(#ah1m)"/>
+        <rect x="492" y="136" width="186" height="150" class="f-o s-o" fill-opacity=".22" stroke-width="2"/>
+        <text x="476" y="217" class="t-o" font-size="20" text-anchor="end">d<tspan class="m">θ</tspan></text>
+        <text x="585" y="312" class="t-o" font-size="20" text-anchor="middle">sin<tspan class="m"> θ</tspan> d<tspan class="m">ϕ</tspan></text>
+        <text x="585" y="219" font-size="26" text-anchor="middle">d<tspan class="m">ω</tspan></text>
+        <text x="585" y="352" font-size="19" text-anchor="middle" class="t-m">d<tspan class="m">ω</tspan> = sin<tspan class="m"> θ</tspan> d<tspan class="m">θ</tspan> d<tspan class="m">ϕ</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.1</span> A patch of directions has sides \(\dd\theta\) and
+    \(\sin\theta\,\dd\phi\), so its solid angle is \(\sin\theta\,\dd\theta\,\dd\phi\): near the pole a step in
+    \(\phi\) sweeps a smaller circle and covers less of the sphere.</figcaption>
+  </figure>
+
+  <h2 id="irradiance"><span class="sn">1.3</span>Irradiance and intensity</h2>
+  <p><em id="def-irradiance">Irradiance</em> is the flux arriving per unit area of a surface, \(E = \dd\Phi/\dd A\), in W/m²;
+  <em id="def-radiant-exitance">radiant exitance</em> \(M\) is the same density for light leaving one. <em id="def-intensity">Intensity</em> describes a
+  point source: the flux it sends per unit solid angle, \(I = \dd\Phi/\dd\omega\), in W/sr. An isotropic source
+  of power \(\Phi\) has \(I = \Phi/4\pi\). No real source is a point, but every source looks like one from far
+  enough away, and there its intensity, a function of direction \(I(\omega)\), describes it completely. That is
+  why a lamp's photometric data is a table of intensities; section 1.9 asks how far is far enough.</p>
+  <p>The two meet in the oldest laws of lighting. A patch \(\dd A\) at distance \(d\) from a point source, its
+  normal at the angle \(\theta\) to the direction of the source, covers by (1.1) the solid angle
+  \(\dd A\cos\theta/d^2\) as the source sees it. It receives \(\dd\Phi = I\,\dd A\cos\theta/d^2\), so</p>
+  $$E = \frac{I\,\qo{\cos\theta}}{d^2}. \tag{1.3}$$
+  <p>Both factors say one thing (figure 1.2): a fixed amount of power spread over more area. It spreads over
+  \(1/\cos\theta\) times more when it arrives at a slant, the cosine law that Lambert set out in his
+  <i>Photometria</i> (<a class="cite" href="#r-lambert1760">Lambert 1760</a>), and over \(d^2\) times more when it
+  has travelled farther, the inverse-square law that Kepler stated for light
+  (<a class="cite" href="#r-kepler1604">Kepler 1604</a>).</p>
+
+  <figure class="wide" id="fig-1-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Left: a beam of parallel light of width w arrives at angle theta to a surface's normal and covers a length w over cosine theta of the surface. Right: a pyramid of light from a point source crosses one square tile at distance d and a block of four such tiles at distance 2d.">
+        <defs>
+          <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="ah2y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <radialGradient id="glow2"><stop offset="0" stop-color="#f2cd5c" stop-opacity=".55"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <!-- left: the cosine law -->
+        <path d="M17.4 137.1L126.3 137.1L248.9 240L140 240Z" class="f-y" fill-opacity=".13"/>
+        <path d="M17.4 137.1L140 240M126.3 137.1L248.9 240" class="s-y" stroke-width="1.6"/>
+        <path d="M53.7 137.1L170.4 235M90 137.1L206.7 235" class="s-y" stroke-width="1.2" opacity=".7" marker-end="url(#ah2y)"/>
+        <path d="M30 240H350" class="surf" stroke-width="1.6"/>
+        <path d="M140 240H248.9" class="s-o" stroke-width="5" stroke-linecap="round"/>
+        <path d="M149.3 156.4L104.3 210" class="s-w" stroke-width="1.4" marker-start="url(#ah2)" marker-end="url(#ah2)"/>
+        <text x="103" y="176" class="m" font-size="20">w</text>
+        <path d="M194.5 240V150" class="s-w" stroke-width="1.8" marker-end="url(#ah2)"/>
+        <text x="201" y="160" font-size="19" font-weight="bold">n</text>
+        <path d="M194.5 200A40 40 0 0 0 163.9 214.3" class="s-o nf" stroke-width="2"/>
+        <text x="171" y="199" class="m t-o" font-size="19">θ</text>
+        <text x="194" y="272" class="t-o" font-size="19" text-anchor="middle"><tspan class="m">w</tspan> / cos<tspan class="m"> θ</tspan></text>
+        <!-- right: one tile at d, four at 2d -->
+        <circle cx="415" cy="150" r="24" fill="url(#glow2)"/>
+        <circle cx="415" cy="150" r="5.5" class="f-y"/>
+        <path d="M415 150L630 115L672 85Z" class="f-y" fill-opacity=".05"/>
+        <path d="M415 150L672 85L672 185Z" class="f-y" fill-opacity=".05"/>
+        <path d="M415 150L672 185L630 215Z" class="f-y" fill-opacity=".05"/>
+        <path d="M415 150L630 215L630 115Z" class="f-y" fill-opacity=".05"/>
+        <path d="M630 115L672 85L672 185L630 215Z" class="f-o s-o" fill-opacity=".16" stroke-width="2"/>
+        <path d="M630 165L672 135M651 100L651 200" class="s-o" stroke-width="1.3" opacity=".9"/>
+        <path d="M415 150L630 115" class="s-y" stroke-width="1.3" opacity=".85"/>
+        <path d="M415 150L672 85" class="s-y" stroke-width="1.3" opacity=".85"/>
+        <path d="M415 150L672 185" class="s-y" stroke-width="1.3" opacity=".85"/>
+        <path d="M415 150L630 215" class="s-y" stroke-width="1.3" opacity=".85"/>
+        <path d="M522.5 132.5L543.5 117.5L543.5 167.5L522.5 182.5Z" class="f-o s-o" fill-opacity=".42" stroke-width="2"/>
+        <text x="533.5" y="103" class="t-o" font-size="16" text-anchor="middle">one tile</text>
+        <text x="652" y="74" class="t-o" font-size="16" text-anchor="middle">four tiles</text>
+        <path d="M415 254H651M415 247V261M533 247V261M651 247V261" class="ax" stroke-width="1.2"/>
+        <text x="533" y="282" class="m" font-size="19" text-anchor="middle">d</text>
+        <text x="651" y="282" font-size="19" text-anchor="middle">2<tspan class="m">d</tspan></text>
+        <text x="415" y="282" font-size="15" text-anchor="middle" class="t-m">source</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.2</span> The same power spreads over more area when it arrives at a
+    slant, by \(1/\cos\theta\), and when it has travelled farther: the pyramid of light that crosses one tile at
+    distance \(d\) covers four at \(2d\). Irradiance, power per area, falls by both.</figcaption>
+  </figure>
+
+  <h2 id="radiance"><span class="sn">1.4</span>Radiance</h2>
+  <p>Irradiance says how much light lands on a surface but not where it comes from; intensity says where light
+  goes, but only for a point. <em id="def-radiance">Radiance</em> says both. It is flux per unit projected area and per unit solid
+  angle (<a class="cite" href="#r-nicodemus77">Nicodemus et al. 1977</a>),</p>
+  $$\qb{L}(\x,\omega) = \frac{\dd^2\Phi}{\dd A\,\qo{\cos\theta}\,\dd\omega}
+    \qquad[\mathrm{W\,m^{-2}\,sr^{-1}}], \tag{1.4}$$
+  <p>where \(\theta\) is the angle between the surface normal at \(\x\) and the direction \(\omega\). The
+  cosine matters. \(\dd A\cos\theta\) is the area of the patch as seen from \(\omega\), the cross-section of the
+  beam (figure 1.3), so radiance does not depend on how the patch that defines it is turned: it belongs to the
+  beam, not to the surface.</p>
+
+  <figure class="wide" id="fig-1-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 320" role="img" aria-label="A patch dA on a surface sends a beam toward direction omega at angle theta from its normal. Across the beam, the patch's cross-section has width dA cosine theta. A narrow cone at the beam's centre marks the solid angle d omega.">
+        <defs>
+          <marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="ah3b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+        </defs>
+        <g transform="translate(-90 0)">
+        <path d="M330 250L410 250L656 77.8L576 77.8Z" class="f-b" fill-opacity=".14"/>
+        <path d="M330 250L576 77.8M410 250L656 77.8" class="s-b" stroke-width="1.3" opacity=".8"/>
+        <path d="M370 250L610.6 69.2M370 250L620.6 79.9" class="s-b" stroke-width="1.2" opacity=".9"/>
+        <path d="M611 69.6A300 300 0 0 1 620.3 80.2" class="s-b nf" stroke-width="2"/>
+        <text x="628" y="64" class="t-b" font-size="19">d<tspan class="m">ω</tspan></text>
+        <path d="M370 250L595 92.5" class="s-b" stroke-width="2.2" marker-end="url(#ah3b)"/>
+        <text x="662" y="108" class="t-b" font-size="20"><tspan class="m">L</tspan>(<tspan font-weight="bold">x</tspan>, <tspan class="m">ω</tspan>)</text>
+        <path d="M150 250H830" class="surf" stroke-width="1.6"/>
+        <path d="M330 250H410" class="s-w" stroke-width="5" stroke-linecap="round"/>
+        <text x="370" y="279" font-size="19" text-anchor="middle">d<tspan class="m">A</tspan></text>
+        <path d="M455.1 162.3L481.5 199.9" class="s-o" stroke-width="5" stroke-linecap="round"/>
+        <text x="494" y="207" class="t-o" font-size="19">d<tspan class="m">A</tspan> cos<tspan class="m"> θ</tspan></text>
+        <path d="M370 250V120" class="s-w" stroke-width="1.8" marker-end="url(#ah3)"/>
+        <text x="354" y="132" font-size="19" font-weight="bold" text-anchor="end">n</text>
+        <path d="M370 205A45 45 0 0 1 406.9 224.2" class="s-o nf" stroke-width="2"/>
+        <text x="379" y="198" class="m t-o" font-size="19">θ</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.3</span> Radiance divides the power in a thin beam by the beam's
+    cross-section, \(\dd A\cos\theta\), and by its solid angle, \(\dd\omega\): a patch seen at a slant presents a
+    smaller cross-section, so the same radiance carries less power.</figcaption>
+  </figure>
+
+  <p>Radiance is a field. It has a value at every point and in every direction, five dimensions, three of
+  position and two of direction, and it depends on wavelength and time besides. At a surface it jumps: the light
+  arriving at a point is not the light leaving it. So the two sides get names. The <em id="def-incident-radiance">incident radiance</em>
+  \(\qb{L_i}(\x,\omega)\) is the light arriving at \(\x\) from the direction \(\omega\); the <em id="def-exitant-radiance">exitant
+  radiance</em> \(\qb{L_o}(\x,\omega)\) is the light leaving \(\x\) toward \(\omega\). In both, \(\omega\) points
+  away from \(\x\), toward where the light comes from or where it goes, and
+  <a href="02-rendering-equation.html">chapter 2</a> relates the two through the surface.</p>
+  <p>Radiance is what a renderer computes, for two reasons. The first makes ray tracing possible: in empty space
+  radiance does not change along a ray (section 1.5). The second makes the result mean something: a camera
+  measures it. Section 1.7 derives the camera equation, by which a pixel's value is the radiance along the rays it
+  sees, times factors of the camera alone, whatever the distance to the scene. An eye works the same way, so
+  luminance, radiance weighted by the eye's sensitivity (section 1.8), is what an eye measures; the brightness
+  we perceive is a nonlinear function of it that adapts to the scene, which is the business of
+  <a href="14-display.html">chapter 14</a>.</p>
+
+  <h2 id="invariance"><span class="sn">1.5</span>Radiance is constant along a ray</h2>
+  <p>Take two small patches in empty space, \(\dd A_1\) and \(\dd A_2\), a distance \(r\) apart, their normals
+  at \(\theta_1\) and \(\theta_2\) to the line between them (figure 1.4). The power leaving patch 1 toward
+  patch 2 is its radiance, times its projected area, times the solid angle (1.1) that patch 2 subtends:</p>
+  $$\dd^2\Phi = \qb{L_1}\,\dd A_1\qo{\cos\theta_1}\;\frac{\dd A_2\,\qo{\cos\theta_2}}{r^2}.$$
+  <p>Seen from patch 2, the power arriving is the radiance arriving there, times its projected area, times the
+  solid angle of patch 1:</p>
+  $$\dd^2\Phi = \qb{L_2}\,\dd A_2\qo{\cos\theta_2}\;\frac{\dd A_1\,\qo{\cos\theta_1}}{r^2}.$$
+  <p>The geometric factor is the same in both and symmetric in the two patches. It is the beam's
+  <em id="def-throughput">throughput</em>, or étendue. Nothing in empty space absorbs or adds power, so the two fluxes are equal and
+  \(L_1 = L_2\). A ray tracer therefore carries one number along a ray, and what leaves a surface toward the
+  camera is exactly what the camera receives. In the names of section 1.4: if \(\x'\) is the first surface that
+  the ray from \(\x\) in the direction \(\omega\) meets, then</p>
+  $$\qb{L_i}(\x,\omega) = \qb{L_o}(\x',-\omega),$$
+  <p>the light arriving at \(\x\) from \(\omega\) is the light leaving \(\x'\) back toward \(\x\)
+  (<a class="cite" href="#r-veach97">Veach 1997</a>). The rendering equation of
+  <a href="02-rendering-equation.html#equation">chapter 2</a> is built on this identity.</p>
+  <p>It has a consequence worth stating. In free space radiance depends on the ray alone, not on where along the
+  ray it is measured, so the field's five dimensions collapse to four. That four-dimensional function is the
+  <em id="def-light-field">light field</em> (<a class="cite" href="#r-levoy96">Levoy and Hanrahan 1996</a>;
+  <a class="cite" href="#r-gortler96">Gortler et al. 1996</a>). It is why light can be stored once and looked up
+  from anywhere, as the radiance cache and the baked light of chapters <a href="11-indirect-light.html">11</a> and
+  <a href="12-baked-light.html">12</a> do; and the radiance fields that now reconstruct photographed scenes
+  (<a class="cite" href="#r-mildenhall20">Mildenhall et al. 2020</a>;
+  <a class="cite" href="#r-kerbl23">Kerbl et al. 2023</a>) are fields of exactly this quantity, emitted and
+  absorbed along each camera ray through a medium.</p>
+  <p>Two things do change radiance along a ray. In a participating medium (fog, smoke, the inside of skin) it
+  changes by absorption, scattering and emission; <a href="07-subsurface.html">chapter 7</a> deals with that. And
+  across a change of refractive index it is \(L/n^2\), not \(L\), that is conserved
+  (<a class="cite" href="#r-nicodemus63">Nicodemus 1963</a>). Differentiate Snell's law,
+  \(n_1\sin\theta_1 = n_2\sin\theta_2\), to get \(n_1\cos\theta_1\,\dd\theta_1 = n_2\cos\theta_2\,\dd\theta_2\);
+  with \(\dd\omega = \sin\theta\,\dd\theta\,\dd\phi\) and \(\phi\) unchanged,</p>
+  $$n_1^2\,\qo{\cos\theta_1}\,\dd\omega_1 = n_2^2\,\qo{\cos\theta_2}\,\dd\omega_2 .$$
+  <p>The throughput times \(n^2\) is what survives the interface. The power is the same on both sides, less what
+  Fresnel reflection takes (<a href="04-fresnel-and-energy.html">chapter 4</a>), so the radiance entering glass of
+  index 1.5 rises by \(1.5^2 = 2.25\) while the beam's projected solid angle shrinks by the same factor
+  (figure 1.4, below). <a href="08-path-tracing.html#glass">Chapter 8</a> carries that factor through every
+  refraction.</p>
+
+  <figure class="wide" id="fig-1-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 540" role="img" aria-label="Top: two small tilted patches a distance r apart, each with its normal. A narrow cone from each patch to the other shows the solid angle each subtends from the other; the angles theta one and theta two lie between each normal and the line joining the patches. Bottom: a narrow beam crosses a flat interface into a denser medium. Above the interface its cone is wide; below, refracted toward the normal, it is narrower, and its radiance is higher by the square of the ratio of the indices.">
+        <defs>
+          <marker id="ah4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <path d="M150 200L622 87.1L598 152.9Z" class="f-b" fill-opacity=".14"/>
+        <path d="M610 120L176.8 222.5L123.2 177.5Z" class="f-b" fill-opacity=".14"/>
+        <path d="M150 200L610 120" class="ax" stroke-width="1.3" stroke-dasharray="6 5"/>
+        <text x="372" y="150" class="m" font-size="21">r</text>
+        <path d="M123.2 177.5L176.8 222.5" class="s-w" stroke-width="5" stroke-linecap="round"/>
+        <path d="M622 87.1L598 152.9" class="s-w" stroke-width="5" stroke-linecap="round"/>
+        <path d="M150 200L195.1 146.4" class="s-w" stroke-width="1.8" marker-end="url(#ah4)"/>
+        <path d="M610 120L544.3 95.9" class="s-w" stroke-width="1.8" marker-end="url(#ah4)"/>
+        <text x="182" y="140" font-size="18" font-weight="bold">n<tspan font-weight="normal" font-size="13" dy="4">1</tspan></text>
+        <text x="528" y="88" font-size="18" font-weight="bold">n<tspan font-weight="normal" font-size="13" dy="4">2</tspan></text>
+        <path d="M174.5 170.9A38 38 0 0 1 187.4 193.5" class="s-o nf" stroke-width="2"/>
+        <text x="199" y="178" class="m t-o" font-size="19">θ<tspan font-size="13" dy="4" font-style="normal">1</tspan></text>
+        <path d="M574.3 106.9A38 38 0 0 0 572.6 126.5" class="s-o nf" stroke-width="2"/>
+        <text x="552" y="124" class="m t-o" font-size="19" text-anchor="end">θ<tspan font-size="13" dy="4" font-style="normal">2</tspan></text>
+        <text x="96" y="236" font-size="18">d<tspan class="m">A</tspan><tspan font-size="13" dy="4">1</tspan></text>
+        <text x="628" y="170" font-size="18">d<tspan class="m">A</tspan><tspan font-size="13" dy="4">2</tspan></text>
+        <text x="380" y="262" font-size="17" text-anchor="middle" class="t-m">the same throughput, seen from either end:</text>
+        <text x="380" y="288" font-size="19" text-anchor="middle">d<tspan class="m">A</tspan><tspan font-size="13" dy="4">1</tspan><tspan dy="-4"> cos</tspan><tspan class="m"> θ</tspan><tspan font-size="13" dy="4">1</tspan><tspan dy="-4"> d</tspan><tspan class="m">A</tspan><tspan font-size="13" dy="4">2</tspan><tspan dy="-4"> cos</tspan><tspan class="m"> θ</tspan><tspan font-size="13" dy="4">2</tspan><tspan dy="-4"> / </tspan><tspan class="m">r</tspan><tspan font-size="13" dy="-8">2</tspan></text>
+        <path d="M30 312H730" class="grid" stroke-width="1"/>
+        <path d="M90 418H600V535H90Z" class="f-b" fill-opacity=".07"/>
+        <path d="M90 418H600" class="surf" stroke-width="1.6"/>
+        <text x="100" y="406" class="t-m" font-size="16"><tspan class="m">n</tspan><tspan font-size="12" dy="4">1</tspan></text>
+        <text x="100" y="444" class="t-m" font-size="16"><tspan class="m">n</tspan><tspan font-size="12" dy="4">2</tspan><tspan dy="-4"> &gt; </tspan><tspan class="m">n</tspan><tspan font-size="12" dy="4">1</tspan></text>
+        <path d="M330 310V526" class="ax" stroke-width="1.1" stroke-dasharray="4 4"/>
+        <path d="M246.8 328.8L330 418L227.7 351.6Z" class="f-b" fill-opacity=".2"/>
+        <path d="M246.8 328.8L330 418L227.7 351.6" class="s-b nf" stroke-width="1.4"/>
+        <path d="M380.9 517.8L330 418L392.6 510.9Z" class="f-b" fill-opacity=".38"/>
+        <path d="M380.9 517.8L330 418L392.6 510.9" class="s-b nf" stroke-width="1.4"/>
+        <path d="M314 418H346" class="s-w" stroke-width="5" stroke-linecap="round"/>
+        <path d="M330 372A46 46 0 0 0 294.8 388.4" class="s-o nf" stroke-width="2"/>
+        <text x="296" y="366" class="m t-o" font-size="18" text-anchor="end">θ<tspan font-size="12" dy="4" font-style="normal">1</tspan></text>
+        <path d="M330 464A46 46 0 0 0 353.5 457.5" class="s-o nf" stroke-width="2"/>
+        <text x="340" y="488" class="m t-o" font-size="18">θ<tspan font-size="12" dy="4" font-style="normal">2</tspan></text>
+        <text x="238.8" y="332.8" class="t-b" font-size="18" text-anchor="end"><tspan class="m">L</tspan><tspan font-size="12" dy="4">1</tspan><tspan dy="-4">, d</tspan><tspan class="m">ω</tspan><tspan font-size="12" dy="4">1</tspan></text>
+        <text x="404.6" y="508.9" class="t-b" font-size="18"><tspan class="m">L</tspan><tspan font-size="12" dy="4">2</tspan><tspan dy="-4">, d</tspan><tspan class="m">ω</tspan><tspan font-size="12" dy="4">2</tspan></text>
+        <text x="330" y="442" font-size="16" text-anchor="middle" dx="34">d<tspan class="m">A</tspan></text>
+        <text x="470" y="352" class="t-m" font-size="16">across an interface:</text>
+        <text x="470" y="380" class="t-o" font-size="18"><tspan class="m">n</tspan><tspan font-size="12" dy="4">1</tspan><tspan font-size="12" dy="-12">2</tspan><tspan dy="8"> cos</tspan><tspan class="m"> θ</tspan><tspan font-size="12" dy="4">1</tspan><tspan dy="-4"> d</tspan><tspan class="m">ω</tspan><tspan font-size="12" dy="4">1</tspan><tspan dy="-4"> =</tspan></text>
+        <text x="494" y="406" class="t-o" font-size="18"><tspan class="m">n</tspan><tspan font-size="12" dy="4">2</tspan><tspan font-size="12" dy="-12">2</tspan><tspan dy="8"> cos</tspan><tspan class="m"> θ</tspan><tspan font-size="12" dy="4">2</tspan><tspan dy="-4"> d</tspan><tspan class="m">ω</tspan><tspan font-size="12" dy="4">2</tspan></text>
+        <text x="470" y="458" class="t-b" font-size="18"><tspan class="m">L</tspan><tspan font-size="12" dy="4">2</tspan><tspan dy="-4"> / </tspan><tspan class="m">n</tspan><tspan font-size="12" dy="4">2</tspan><tspan font-size="12" dy="-12">2</tspan><tspan dy="8"> = </tspan><tspan class="m">L</tspan><tspan font-size="12" dy="4">1</tspan><tspan dy="-4"> / </tspan><tspan class="m">n</tspan><tspan font-size="12" dy="4">1</tspan><tspan font-size="12" dy="-12">2</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.4</span> Top: the power one patch sends equals the power the other
+    receives, and the throughput \(\dd A_1\cos\theta_1\,\dd A_2\cos\theta_2/r^2\) is the same seen from either end;
+    so the radiance leaving one patch is the radiance arriving at the other. Bottom: entering a denser medium, a
+    beam bends toward the normal and its projected solid angle shrinks by \((n_1/n_2)^2\), so its radiance rises by
+    \((n_2/n_1)^2\): across an interface \(L/n^2\) is what is conserved.</figcaption>
+  </figure>
+
+  <h2 id="hemisphere"><span class="sn">1.6</span>From radiance to irradiance</h2>
+  <p>Irradiance is radiance summed over the directions it arrives from, each weighted by its projected area. By
+  (1.4), light arriving through a solid angle \(\dd\omega\) gives \(\dd E = L\cos\theta\,\dd\omega\), so over the
+  hemisphere \(H^2\) above the surface</p>
+  $$E(\x) = \int_{H^2} \qb{L_i}(\x,\omega)\,\qo{\cos\theta}\,\dd\omega. \tag{1.5}$$
+  <p>The weight \(\cos\theta\,\dd\omega\) has a name of its own, the <em id="def-projected-solid-angle">projected solid angle</em>
+  \(\dd\omega^\perp,\) and over the hemisphere it totals \(\pi\), as the next lines show. If the radiance is the
+  same from every direction, a uniform sky of radiance \(L\), then</p>
+  $$E = \qb{L}\int_0^{2\pi}\!\!\int_0^{\pi/2}\qo{\cos\theta}\,\sin\theta\,\dd\theta\,\dd\phi = \pi\,\qb{L}. \tag{1.6}$$
+  <p>The \(\pi\) has a picture (figure 1.5). Project a small patch of the unit hemisphere straight down onto its
+  base: its extent along the meridian shrinks by \(\cos\theta\) and its extent around the axis does not, so the
+  projection has area \(\cos\theta\,\dd\omega\). Weighting by the cosine is measuring the shadow on the base disk,
+  and the whole hemisphere's shadow is the unit disk, of area \(\pi\). <a class="cite" href="#r-nusselt28">Nusselt drew this in 1928</a> to compute
+  radiant heat exchange between surfaces, and it remains the quickest way to see an integral of light over a
+  hemisphere.</p>
+
+  <figure class="wide" id="fig-1-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Left: a hemisphere in section with a small patch d omega at angle theta from the normal, projected straight down onto the base, where it covers cos theta d omega. Right: the base seen from above, a unit disk of area pi, with the projected patch inside it.">
+        <defs>
+          <marker id="ah5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <path d="M40 270H360" class="surf" stroke-width="1.6"/>
+        <path d="M60 270A140 140 0 0 1 340 270" class="surf" stroke-width="1.5" opacity=".75"/>
+        <path d="M200 270L290 162.8" class="ax" stroke-width="1.2" stroke-dasharray="5 5"/>
+        <path d="M200 270V112" class="s-w" stroke-width="1.8" marker-end="url(#ah5)"/>
+        <text x="207" y="122" font-size="19" font-weight="bold">n</text>
+        <path d="M200 225A45 45 0 0 1 228.9 235.5" class="s-o nf" stroke-width="2"/>
+        <text x="206" y="218" class="m t-o" font-size="19">θ</text>
+        <path d="M280.3 155.3L280.3 270M299 171L299 270" class="s-o" stroke-width="1.2" stroke-dasharray="4 4" opacity=".85"/>
+        <path d="M280.3 155.3A140 140 0 0 1 299 171" class="s-o nf" stroke-width="6" stroke-linecap="round"/>
+        <text x="306" y="156" class="t-o" font-size="19">d<tspan class="m">ω</tspan></text>
+        <path d="M280.3 270H299" class="s-o" stroke-width="6" stroke-linecap="round"/>
+        <text x="290" y="298" class="t-o" font-size="18" text-anchor="middle">cos<tspan class="m"> θ</tspan> d<tspan class="m">ω</tspan></text>
+        <!-- top view -->
+        <circle cx="565" cy="175" r="120" class="f-w s-w" fill-opacity=".06" stroke-width="1.5"/>
+        <path d="M565 175h120" class="ax" stroke-width="1" stroke-dasharray="4 4"/>
+        <text x="623" y="168" class="t-m" font-size="16" text-anchor="middle">1</text>
+        <path d="M632.8 163.0A68.8 68.8 0 0 1 632.8 187.0L648.6 189.7A84.9 84.9 0 0 0 648.6 160.3Z" class="f-o s-o" fill-opacity=".5" stroke-width="1.6"/>
+        <text x="505" y="168" font-size="34" text-anchor="middle">π</text>
+        <text x="505" y="196" class="t-m" font-size="15" text-anchor="middle">area of the disk</text>
+        <text x="565" y="320" class="t-m" font-size="16" text-anchor="middle">the base, seen from above</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.5</span> Projected straight down onto the unit disk, a patch of the
+    hemisphere of solid angle \(\dd\omega\) covers \(\cos\theta\,\dd\omega\): the cosine-weighted measure of the
+    whole hemisphere is the disk's area, \(\pi\).</figcaption>
+  </figure>
+
+  <p>Read backward, the picture is a sampler. Scatter points uniformly over the disk and lift each straight up
+  onto the hemisphere: equal areas of the disk are equal amounts of projected solid angle, so the lifted directions
+  are distributed in proportion to \(\cos\theta\), which is how a diffuse surface weighs the light it receives.
+  This is Malley's method, which <a href="02-rendering-equation.html#importance">chapter 2</a> uses to sample a
+  cosine; figure 1.6 scatters such points.</p>
+  <p>Turned around, (1.6) gives the exitance of a surface that emits the same radiance \(L\) in every
+  direction: \(M = \pi L\). A surface that reflects that way, its outgoing radiance the same in every direction,
+  is <em id="def-lambertian">Lambertian</em>. If it reflects the fraction \(\rho\) of the power it receives, its <em id="def-albedo">albedo</em>,
+  then \(M = \rho E\) and its radiance is</p>
+  $$\qb{L_o} = \frac{\rho}{\pi}\,E. \tag{1.7}$$
+  <p>Put a white Lambertian surface, \(\rho = 1\), under a uniform sky of radiance \(L\). By (1.6) and (1.7) its
+  radiance is exactly \(L\), and it vanishes against the sky. That vanishing act is the <em id="def-white-furnace">white furnace</em>,
+  and <a href="02-rendering-equation.html">chapter 2</a> makes it the first test of a renderer.</p>
+  <p>A Lambertian surface obeys a second cosine law, easily confused with the first. Seen from the angle
+  \(\theta\) to its normal, a small patch of area \(A\) and radiance \(L\) presents the area \(A\cos\theta\), so
+  its intensity is \(I(\theta) = LA\cos\theta = I_0\cos\theta\). The cosine of (1.3) belongs to the receiver:
+  power spread over a slanted area. This one belongs to the emitter: a constant radiance seen through a
+  foreshortened area.</p>
+
+  <h3>A sphere of light</h3>
+  <p>A sphere of radius \(r\) and uniform radiance \(L\), seen from \(\x\) at a distance \(d \gt r\), fills a cone
+  of half-angle \(\theta_s\) with \(\sin\theta_s = r/d\) (figure 1.6). On the unit hemisphere its directions form
+  a cap centred on the direction to the sphere's centre, at the angle \(\beta\) from the normal; \(\beta\) plays
+  the part of \(\theta\) in (1.3) for a light that has extent. By Nusselt's picture the irradiance is \(L\) times
+  the area of the cap's shadow on the base. The cap's rim is a circle of radius \(\sin\theta_s\) in a plane tilted
+  by \(\beta\), so its shadow is an ellipse of semi-axes \(\sin\theta_s\) and \(\sin\theta_s\cos\beta\), and of
+  area \(\pi\sin^2\theta_s\cos\beta\), as long as the whole cap is above the horizon,
+  \(\beta + \theta_s \le 90^\circ\). So</p>
+  $$E = \pi\,\qy{L}\,\frac{r^2}{d^2}\,\qo{\cos\beta}, \tag{1.8}$$
+  <p>exactly the point light's law with \(I = \pi r^2 L\), at every distance at which the whole sphere is above
+  the horizon, however close (<a class="cite" href="#r-howell">Howell, factor B-41</a>). Two more facts can be
+  read off the picture. The shadow lies inside the unit disk, so \(E\) never exceeds \(\pi L\), however close the
+  sphere comes. And once the sphere crosses the horizon, (1.8) is wrong: its ellipse counts the part of the cap
+  below the horizon as negative light, while the true shadow is clipped at the rim of the disk and reaches out to
+  it. The exact value then has a closed form (<a class="cite" href="#r-snyder96">Snyder 1996</a>), which the
+  figure finds as the area of the clipped shadow.</p>
+
+  <figure class="wide" id="fig-1-6">
+    <div class="plate" id="nus-fig">
+      <svg viewBox="0 0 760 360" role="img" aria-label="Interactive. Left: a glowing sphere of radius r at distance d from a point x on a surface, at elevation beta from the normal; tangent lines from x bound a cone of half-angle theta s, with sine theta s equal to r over d. Middle: Nusselt's unit hemisphere in section, with the cone's cap on it and the cap projected straight down onto the base. Right: the base seen from above, with the cap's shadow, an ellipse while the sphere is above the horizon and a shape clipped at the rim when it is not. Sliders set the size and elevation of the sphere, and a button scatters points on the base disk.">
+        <defs>
+          <marker id="ah6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <radialGradient id="glow6"><stop offset=".55" stop-color="#f2cd5c" stop-opacity=".35"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <path d="M262 40V340M512 40V340" class="grid" stroke-width="1"/>
+        <text x="20" y="26" class="lab" font-size="15">the scene</text>
+        <text x="280" y="26" class="lab" font-size="15">Nusselt’s hemisphere</text>
+        <text x="530" y="26" class="lab" font-size="15">the base, from above</text>
+        <g id="nus-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label><span>Angular size θ<sub>s</sub></span> <input type="range" id="nus-ts" min="3" max="70" step="1" value="32"><output id="nus-ts-o" for="nus-ts"></output></label>
+        <label><span>Elevation β</span> <input type="range" id="nus-b" min="0" max="100" step="1" value="35"><output id="nus-b-o" for="nus-b"></output></label>
+        <button type="button" id="nus-sample">Scatter 400 points</button>
+        <button type="button" id="nus-clear">Clear the points</button>
+      </div>
+      <p class="readout" id="nus-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 1.6</span> Left: a sphere of radius \(r\) and radiance \(L\) at distance
+    \(d\) fills a cone with \(\sin\theta_s = r/d\). Middle: on Nusselt's unit hemisphere the cone is a cap, and its
+    shadow on the base is the cap projected straight down. Right: the shadow from above, an ellipse of area
+    \(\pi\sin^2\theta_s\cos\beta\) while the cap is above the horizon; the irradiance is \(L\) times its area,
+    which is (1.8). Raise the sphere past the horizon and the shadow is clipped at the rim, away from the dashed
+    ellipse that (1.8) measures. Scattered points that lift into the cap are cosine-distributed samples, and the
+    fraction of them that do converges to \(E/\pi L\).</figcaption>
+  </figure>
+
+  <h2 id="camera"><span class="sn">1.7</span>What a camera measures</h2>
+  <p>A camera turns radiance into a number, and how it does so is the reason radiance, rather than irradiance or
+  intensity, is what a renderer should compute. Take a thin lens focused on a distant scene, of focal length
+  \(f\) and aperture diameter \(D\), so of <em id="def-f-number">f-number</em> \(N = f/D\), and a pixel at the angle \(\alpha\) off
+  the lens's axis (figure 1.7). Every point of the aperture sends the pixel the radiance of the scene point the
+  pixel images, \(T\qb{L}\), where \(T\) is the lens's transmittance: by section 1.5 radiance survives the trip,
+  and a lens with air on both sides changes it only by what it absorbs and reflects.</p>
+  <p>The pixel's irradiance is then (1.5) written over the aperture. A small piece \(\dd A_e\) of the aperture lies
+  at the distance \(f/\cos\alpha\) from the pixel and is seen at the angle \(\alpha\) both from the sensor's
+  normal and from the lens's axis, so by (1.1) it subtends \(\dd\omega = \dd A_e\cos\alpha/(f/\cos\alpha)^2\) and
+  contributes \(T L\cos\alpha\,\dd\omega = TL\cos^4\!\alpha\,\dd A_e/f^2\). For an aperture small beside \(f\),
+  the sum over its area \(\pi D^2/4\) is</p>
+  <div class="result">
+    <p><strong>The camera equation.</strong> The irradiance on the sensor is the radiance of what it images, times
+    factors of the camera alone:</p>
+    $$E = \frac{\pi}{4}\,T\,\frac{\qo{\cos^4\alpha}}{N^2}\;\qb{L}.$$
+  </div>
+  <p>No distance to the scene appears in it. Move the camera back from a wall: the patch of wall a pixel sees grows
+  as the square of the distance, the solid angle that the aperture covers as seen from the wall shrinks as its
+  inverse square, and the power reaching the pixel, their product times the wall's radiance, stays the same
+  (figure 1.7). The pixel measures radiance. The factor \(\cos^4\alpha\) is the darkening toward the corners of
+  a photograph, natural vignetting; the f-number enters squared, so closing the aperture by one stop
+  multiplies \(N\) by \(\sqrt2\). The equation is the small-aperture case of the film's irradiance in
+  <a class="cite" href="#r-pharr23">Pharr, Jakob and Humphreys (2023</a>, section 5.4.1), which integrates the same
+  \(\cos^4\) over the area of the lens's rear element, and then over the pixel and the shutter's time to give the
+  camera measurement equation.</p>
+  <p>A sensor integrates its irradiance over the time \(t\) the shutter is open. The result is the <em id="def-radiant-exposure">radiant
+  exposure</em> \(H = \int E\,\dd t\), in J/m², and for a still scene
+  \(H = \tfrac{\pi}{4}\,T\cos^4\!\alpha\;L\,t/N^2\). Photography writes the same relation in photometric units as
+  \(H = qLt/N^2\), in lux seconds, and folds the camera into \(q = \tfrac{\pi}{4}\,T\,v\cos^4\alpha\), with \(v\)
+  the share of the light that the lens barrel lets through. The standard for digital cameras' speed takes \(q = 0.65\)
+  (<a class="cite" href="#r-iso12232">ISO 12232:1998</a>, equation 2), which is this with \(T = 0.9\), \(v = 0.98\)
+  and \(\alpha = 10^\circ\), and <a href="14-display.html">chapter 14</a>'s equation <a href="14-display.html#exposure">(14.4)</a> uses the same value: a renderer's exposure starts
+  here (<a href="14-display.html#exposure">chapter 14</a>).</p>
+  <p>An eye is a camera too. The illuminance on its retina is proportional to the luminance of what it images
+  and to the area of its pupil, which is why vision science measures retinal illuminance in trolands, luminance
+  times pupil area in square millimetres. A white wall looks equally bright from one metre and from ten for the
+  reason a camera records it so.</p>
+
+  <figure class="wide" id="fig-1-7">
+    <div class="plate" id="cam-fig">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: a camera in section, a sensor and a lens, and a wall at distance s. The patch of wall one pixel sees is marked in orange and grows with distance; a blue cone from that patch back to the lens marks the solid angle of the aperture, which shrinks with distance. A lamp beside the camera can light the wall. Right: a plot of the pixel's value against distance, flat when the wall is lit by the sky and falling as one over distance squared when it is lit by the lamp.">
+        <g id="cam-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Distance to the wall <input type="range" id="cam-s" min="1" max="10" step="0.1" value="3"><output id="cam-s-o" for="cam-s"></output></label>
+        <button type="button" id="cam-sky" aria-pressed="true">Lit by the sky</button>
+        <button type="button" id="cam-lamp" aria-pressed="false">Lit by a lamp at the camera</button>
+      </div>
+      <p class="readout" id="cam-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 1.7</span> A pixel looks through the lens at a wall. As the wall recedes,
+    the patch the pixel sees grows as \(s^2\) (orange) and the solid angle of the aperture seen from the wall
+    shrinks as \(1/s^2\) (blue), so the pixel's value does not change: the camera measures radiance. Light the wall
+    with a lamp at the camera instead, and its irradiance falls as \(1/s^2\), its radiance with it, and so the
+    pixel. What falls with distance is the light arriving at the wall, not the light travelling from it.</figcaption>
+  </figure>
+
+  <h2 id="photometry"><span class="sn">1.8</span>Colour and the photometric units</h2>
+  <p>Every quantity above has a spectral density, such as spectral radiance \(L_\lambda\) in
+  W m<sup>−2</sup> sr<sup>−1</sup> nm<sup>−1</sup>. What a person sees weighs the spectrum by the eye's
+  sensitivity. The CIE's luminous efficiency function \(V(\lambda)\) peaks at 555 nm, where one watt of light is
+  683 lumens, and luminance is</p>
+  $$L_v = 683\,\tfrac{\mathrm{lm}}{\mathrm{W}}\int L_\lambda(\lambda)\,V(\lambda)\,\dd\lambda
+    \qquad[\mathrm{cd\,m^{-2}}].$$
+  <p>That number has defined the candela since 1979, and since 2019 it is one of the seven constants that define
+  the SI: the luminous efficacy of monochromatic light of frequency \(540\times10^{12}\) Hz, a wavelength of about
+  555 nm, is exactly 683 lm/W (<a class="cite" href="#r-bipm19">BIPM 2019</a>). Each radiometric quantity has a photometric twin with the same
+  geometry: flux becomes luminous flux (the lumen, lm), irradiance becomes illuminance (the lux, lm/m²),
+  intensity becomes luminous intensity (the candela, cd = lm/sr), and radiance becomes luminance (cd/m², also
+  called the nit). Table 1.1 collects them.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 1.1. The radiometric quantities a renderer uses, and their photometric twins.</caption>
+      <thead><tr><th>Quantity</th><th>Symbol</th><th>Definition</th><th>Unit</th><th>Photometric twin</th><th>Unit</th></tr></thead>
+      <tbody>
+        <tr><td>Radiant energy</td><td>\(Q\)</td><td></td><td>J</td><td>Luminous energy</td><td>lm s</td></tr>
+        <tr><td>Radiant flux (power)</td><td>\(\Phi\)</td><td>\(\dd Q/\dd t\)</td><td>W</td><td>Luminous flux</td><td>lm</td></tr>
+        <tr><td>Irradiance</td><td>\(E\)</td><td>\(\dd\Phi/\dd A\), arriving</td><td>W m<sup>−2</sup></td><td>Illuminance</td><td>lx = lm m<sup>−2</sup></td></tr>
+        <tr><td>Radiant exitance</td><td>\(M\)</td><td>\(\dd\Phi/\dd A\), leaving</td><td>W m<sup>−2</sup></td><td>Luminous exitance</td><td>lm m<sup>−2</sup></td></tr>
+        <tr><td>Radiant intensity</td><td>\(I\)</td><td>\(\dd\Phi/\dd\omega\)</td><td>W sr<sup>−1</sup></td><td>Luminous intensity</td><td>cd = lm sr<sup>−1</sup></td></tr>
+        <tr><td>Radiance</td><td>\(\qb{L}\)</td><td>\(\dd^2\Phi/(\dd A\cos\theta\,\dd\omega)\)</td><td>W m<sup>−2</sup> sr<sup>−1</sup></td><td>Luminance</td><td>cd m<sup>−2</sup></td></tr>
+        <tr><td>Radiant exposure</td><td>\(H\)</td><td>\(\int E\,\dd t\)</td><td>J m<sup>−2</sup></td><td>Luminous exposure</td><td>lx s</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>\(V(\lambda)\) describes vision in daylight, by the cones. In the dark the rods take over, with the
+  scotopic function \(V'(\lambda)\), which peaks at 507 nm and is scaled by 1700 lm/W, so that as light fails a
+  blue-green surface brightens beside a red one (figure 1.8). Between the two, for luminances from about 0.005 to
+  5 cd/m², lies mesopic vision, in which rods and cones both work and neither function alone describes what we
+  see (<a class="cite" href="#r-cie191">CIE 191:2010</a>). Moonlight falls in that range, and a renderer that
+  wants a night to look like one at its true level must model the shift
+  (<a class="cite" href="#r-kirk11">Kirk and O'Brien 2011</a>; <a href="14-display.html">chapter 14</a>).</p>
+
+  <figure class="wide" id="fig-1-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Two curves over the visible spectrum, from 380 to 780 nanometres, drawn above a strip of spectral colours: the photopic luminous efficiency function, peaking at 555 nanometres, and the scotopic one, dashed, peaking at 507 nanometres, each scaled to a peak of one.">
+        <path d="M70 200.5H730" class="grid" stroke-width="1"/>
+        <path d="M70 151H730" class="grid" stroke-width="1"/>
+        <path d="M70 101.5H730" class="grid" stroke-width="1"/>
+        <path d="M70 52H730" class="grid" stroke-width="1"/>
+        <text x="60" y="255" class="t-m" font-size="14" text-anchor="end">0</text>
+        <text x="60" y="156" class="t-m" font-size="14" text-anchor="end">0.5</text>
+        <text x="60" y="57" class="t-m" font-size="14" text-anchor="end">1</text>
+        <path d="M70 250L74.1 250L78.2 250L82.4 250L86.5 250L90.6 250L94.8 250L98.9 249.9L103 249.9L107.1 249.9L111.2 249.9L115.4 249.8L119.5 249.8L123.6 249.7L127.8 249.6L131.9 249.4L136 249.2L140.1 248.9L144.2 248.6L148.4 248.2L152.5 247.7L156.6 247.2L160.8 246.7L164.9 246.1L169 245.4L173.1 244.8L177.2 244.1L181.4 243.3L185.5 242.5L189.6 241.5L193.8 240.5L197.9 239.4L202 238.1L206.1 236.8L210.2 235.4L214.4 233.8L218.5 232L222.6 230L226.8 227.7L230.9 225.2L235 222.5L239.1 219.6L243.2 216.5L247.4 212.9L251.5 208.8L255.6 204.1L259.8 198.8L263.9 192.8L268 186L272.1 178.1L276.2 169.4L280.4 160.1L284.5 150.4L288.6 140.1L292.8 129.6L296.9 119.2L301 109.4L305.1 100.8L309.2 92.9L313.4 85.8L317.5 79.3L321.6 73.7L325.8 68.9L329.9 64.7L334 61.1L338.1 58.2L342.2 55.9L346.4 54.2L350.5 53L354.6 52.3L358.8 52L362.9 52.2L367 53L371.1 54.4L375.2 56.2L379.4 58.6L383.5 61.5L387.6 64.9L391.8 68.8L395.9 73L400 77.7L404.1 82.9L408.2 88.4L412.4 94.1L416.5 100.1L420.6 106.2L424.8 112.4L428.9 118.7L433 125.1L437.1 131.4L441.2 137.8L445.4 144.1L449.5 150.4L453.6 156.6L457.8 162.6L461.9 168.6L466 174.6L470.1 180.5L474.3 186.4L478.4 192.1L482.5 197.5L486.6 202.5L490.7 207L494.9 211.3L499 215.3L503.1 219.1L507.2 222.6L511.4 225.9L515.5 228.8L519.6 231.5L523.8 233.8L527.9 236L532 237.9L536.1 239.6L540.2 241.2L544.4 242.5L548.5 243.7L552.6 244.6L556.8 245.4L560.9 246.1L565 246.6L569.1 247.2L573.2 247.6L577.4 248L581.5 248.4L585.6 248.6L589.8 248.9L593.9 249L598 249.2L602.1 249.3L606.2 249.4L610.4 249.5L614.5 249.6L618.6 249.7L622.8 249.7L626.9 249.8L631 249.8L635.1 249.8L639.2 249.9L643.4 249.9L647.5 249.9L651.6 249.9L655.8 249.9L659.9 249.9L664 250L668.1 250L672.2 250L676.4 250L680.5 250L684.6 250L688.8 250L692.9 250L697 250L701.1 250L705.2 250L709.4 250L713.5 250L717.6 250L721.8 250L725.9 250L730 250L730 250L70 250Z" class="f-g" fill-opacity=".1"/>
+        <path d="M70 249.9L74.1 249.8L78.2 249.8L82.4 249.7L86.5 249.6L90.6 249.4L94.8 249.1L98.9 248.7L103 248.2L107.1 247.4L111.2 246.3L115.4 244.9L119.5 243.1L123.6 240.8L127.8 238L131.9 234.7L136 230.9L140.1 226.5L144.2 221.6L148.4 216.2L152.5 210.4L156.6 204.3L160.8 198L164.9 191.6L169 185L173.1 178.6L177.2 172.2L181.4 165.9L185.5 159.9L189.6 154.1L193.8 148.4L197.9 143L202 137.7L206.1 132.5L210.2 127.2L214.4 121.8L218.5 116.2L222.6 110.5L226.8 104.7L230.9 98.9L235 93L239.1 87.1L243.2 81.5L247.4 76.1L251.5 71L255.6 66.4L259.8 62.1L263.9 58.5L268 55.6L272.1 53.6L276.2 52.4L280.4 52L284.5 52.6L288.6 54.4L292.8 57L296.9 60.5L301 64.9L305.1 69.9L309.2 75.8L313.4 82.3L317.5 89.4L321.6 96.9L325.8 104.9L329.9 113.1L334 121.3L338.1 129.7L342.2 138.3L346.4 146.5L350.5 154.8L354.6 162.8L358.8 170.4L362.9 177.9L367 184.9L371.1 191.5L375.2 197.7L379.4 203.5L383.5 208.9L387.6 213.8L391.8 218.3L395.9 222.3L400 226L404.1 229.3L408.2 232.2L412.4 234.8L416.5 237L420.6 239L424.8 240.7L428.9 242.2L433 243.4L437.1 244.5L441.2 245.4L445.4 246.2L449.5 246.8L453.6 247.4L457.8 247.8L461.9 248.2L466 248.5L470.1 248.8L474.3 249L478.4 249.2L482.5 249.3L486.6 249.5L490.7 249.6L494.9 249.6L499 249.7L503.1 249.8L507.2 249.8L511.4 249.8L515.5 249.9L519.6 249.9L523.8 249.9L527.9 249.9L532 249.9L536.1 249.9L540.2 250L544.4 250L548.5 250L552.6 250L556.8 250L560.9 250L565 250L569.1 250L573.2 250L577.4 250L581.5 250L585.6 250L589.8 250L593.9 250L598 250L602.1 250L606.2 250L610.4 250L614.5 250L618.6 250L622.8 250L626.9 250L631 250L635.1 250L639.2 250L643.4 250L647.5 250L651.6 250L655.8 250L659.9 250L664 250L668.1 250L672.2 250L676.4 250L680.5 250L684.6 250L688.8 250L692.9 250L697 250L701.1 250L705.2 250L709.4 250L713.5 250L717.6 250L721.8 250L725.9 250L730 250" class="s-g nf" stroke-width="2.2" stroke-dasharray="7 5" opacity=".8"/>
+        <path d="M70 250L74.1 250L78.2 250L82.4 250L86.5 250L90.6 250L94.8 250L98.9 249.9L103 249.9L107.1 249.9L111.2 249.9L115.4 249.8L119.5 249.8L123.6 249.7L127.8 249.6L131.9 249.4L136 249.2L140.1 248.9L144.2 248.6L148.4 248.2L152.5 247.7L156.6 247.2L160.8 246.7L164.9 246.1L169 245.4L173.1 244.8L177.2 244.1L181.4 243.3L185.5 242.5L189.6 241.5L193.8 240.5L197.9 239.4L202 238.1L206.1 236.8L210.2 235.4L214.4 233.8L218.5 232L222.6 230L226.8 227.7L230.9 225.2L235 222.5L239.1 219.6L243.2 216.5L247.4 212.9L251.5 208.8L255.6 204.1L259.8 198.8L263.9 192.8L268 186L272.1 178.1L276.2 169.4L280.4 160.1L284.5 150.4L288.6 140.1L292.8 129.6L296.9 119.2L301 109.4L305.1 100.8L309.2 92.9L313.4 85.8L317.5 79.3L321.6 73.7L325.8 68.9L329.9 64.7L334 61.1L338.1 58.2L342.2 55.9L346.4 54.2L350.5 53L354.6 52.3L358.8 52L362.9 52.2L367 53L371.1 54.4L375.2 56.2L379.4 58.6L383.5 61.5L387.6 64.9L391.8 68.8L395.9 73L400 77.7L404.1 82.9L408.2 88.4L412.4 94.1L416.5 100.1L420.6 106.2L424.8 112.4L428.9 118.7L433 125.1L437.1 131.4L441.2 137.8L445.4 144.1L449.5 150.4L453.6 156.6L457.8 162.6L461.9 168.6L466 174.6L470.1 180.5L474.3 186.4L478.4 192.1L482.5 197.5L486.6 202.5L490.7 207L494.9 211.3L499 215.3L503.1 219.1L507.2 222.6L511.4 225.9L515.5 228.8L519.6 231.5L523.8 233.8L527.9 236L532 237.9L536.1 239.6L540.2 241.2L544.4 242.5L548.5 243.7L552.6 244.6L556.8 245.4L560.9 246.1L565 246.6L569.1 247.2L573.2 247.6L577.4 248L581.5 248.4L585.6 248.6L589.8 248.9L593.9 249L598 249.2L602.1 249.3L606.2 249.4L610.4 249.5L614.5 249.6L618.6 249.7L622.8 249.7L626.9 249.8L631 249.8L635.1 249.8L639.2 249.9L643.4 249.9L647.5 249.9L651.6 249.9L655.8 249.9L659.9 249.9L664 250L668.1 250L672.2 250L676.4 250L680.5 250L684.6 250L688.8 250L692.9 250L697 250L701.1 250L705.2 250L709.4 250L713.5 250L717.6 250L721.8 250L725.9 250L730 250" class="s-g nf" stroke-width="2.6"/>
+        <path d="M279.6 52V250" class="ax" stroke-width="1" stroke-dasharray="2 4"/>
+        <path d="M358.8 52V250" class="ax" stroke-width="1" stroke-dasharray="2 4"/>
+        <path d="M70 250H730" class="ax" stroke-width="1.2"/>
+        <defs><linearGradient id="spec8"><stop offset="0.000" stop-color="#330061"/><stop offset="0.025" stop-color="#470084"/><stop offset="0.050" stop-color="#6500b9"/><stop offset="0.075" stop-color="#7d00e3"/><stop offset="0.100" stop-color="#8900fc"/><stop offset="0.125" stop-color="#8700ff"/><stop offset="0.150" stop-color="#7f00ff"/><stop offset="0.175" stop-color="#6f00ff"/><stop offset="0.200" stop-color="#4700ff"/><stop offset="0.225" stop-color="#0062ff"/><stop offset="0.250" stop-color="#00b2ff"/><stop offset="0.275" stop-color="#00f6ff"/><stop offset="0.300" stop-color="#00ffd7"/><stop offset="0.325" stop-color="#00ffbc"/><stop offset="0.350" stop-color="#00ffa8"/><stop offset="0.375" stop-color="#00ff96"/><stop offset="0.400" stop-color="#00ff77"/><stop offset="0.425" stop-color="#2cff00"/><stop offset="0.450" stop-color="#a7ff00"/><stop offset="0.475" stop-color="#fbff00"/><stop offset="0.500" stop-color="#ffbb00"/><stop offset="0.525" stop-color="#ff8400"/><stop offset="0.550" stop-color="#ff5400"/><stop offset="0.575" stop-color="#ff1500"/><stop offset="0.600" stop-color="#ff0036"/><stop offset="0.625" stop-color="#ff0045"/><stop offset="0.650" stop-color="#ff004d"/><stop offset="0.675" stop-color="#ff0051"/><stop offset="0.700" stop-color="#fd0052"/><stop offset="0.725" stop-color="#f1004f"/><stop offset="0.750" stop-color="#db0048"/><stop offset="0.775" stop-color="#bd003d"/><stop offset="0.800" stop-color="#990030"/><stop offset="0.825" stop-color="#740022"/><stop offset="0.850" stop-color="#61001b"/><stop offset="0.875" stop-color="#61001b"/><stop offset="0.900" stop-color="#61001b"/><stop offset="0.925" stop-color="#61001b"/><stop offset="0.950" stop-color="#61001b"/><stop offset="0.975" stop-color="#61001b"/><stop offset="1.000" stop-color="#61001b"/></linearGradient></defs>
+        <rect x="70" y="258" width="660" height="16" fill="url(#spec8)"/>
+        <text x="103" y="296" class="t-m" font-size="14" text-anchor="middle">400</text>
+        <text x="185.5" y="296" class="t-m" font-size="14" text-anchor="middle">450</text>
+        <text x="268" y="296" class="t-m" font-size="14" text-anchor="middle">500</text>
+        <text x="350.5" y="296" class="t-m" font-size="14" text-anchor="middle">550</text>
+        <text x="433" y="296" class="t-m" font-size="14" text-anchor="middle">600</text>
+        <text x="515.5" y="296" class="t-m" font-size="14" text-anchor="middle">650</text>
+        <text x="598" y="296" class="t-m" font-size="14" text-anchor="middle">700</text>
+        <text x="680.5" y="296" class="t-m" font-size="14" text-anchor="middle">750</text>
+        <text x="730" y="316" class="t-m" font-size="14" text-anchor="end">wavelength (nm)</text>
+        <text x="265.6" y="40" class="t-g" font-size="15" text-anchor="end">scotopic <tspan class="m">V′</tspan>(<tspan class="m">λ</tspan>): 507 nm, 1700 lm/W</text>
+        <text x="372.8" y="40" class="t-g" font-size="15">photopic <tspan class="m">V</tspan>(<tspan class="m">λ</tspan>): 555 nm, 683 lm/W</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.8</span> The eye's sensitivity in daylight, \(V(\lambda)\) (solid), and
+    in the dark, \(V'(\lambda)\) (dashed), each scaled to its peak, over the visible spectrum. Luminance in daylight
+    is spectral radiance weighted by \(V(\lambda)\) and 683 lm/W; the night's curve sits 48 nm toward the blue.</figcaption>
+  </figure>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 1.2. Orders of magnitude, rounded; real values vary with weather, season and fixture.</caption>
+      <thead><tr><th>Scene</th><th class="num">Illuminance (lux)</th></tr></thead>
+      <tbody>
+        <tr><td>Direct sunlight at midday</td><td class="num">about 10<sup>5</sup></td></tr>
+        <tr><td>Shade on a clear day</td><td class="num">1 to 2.5 × 10<sup>4</sup></td></tr>
+        <tr><td>An overcast day</td><td class="num">10<sup>3</sup> to 10<sup>4</sup></td></tr>
+        <tr><td>An office</td><td class="num">300 to 500</td></tr>
+        <tr><td>A room lit by a few lamps at night</td><td class="num">10 to 100</td></tr>
+        <tr><td>A clear night under a full moon</td><td class="num">0.05 to 0.3</td></tr>
+        <tr><td>A clear night without a moon</td><td class="num">about 0.002</td></tr>
+        <tr><td>Starlight under cloud</td><td class="num">about 0.0001</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Sunlight delivers some 400,000 times the illuminance of full moonlight, nineteen stops, and a game may show
+  both. Units make the range concrete. An 800-lumen bulb radiating equally in all directions has
+  \(I = 800/4\pi = 63.7\) cd. A desk 2 m below it receives, by (1.3), \(E = 63.7/2^2 = 15.9\) lux, and a white
+  desk of albedo 0.8 has, by (1.7), the luminance \(L = 0.8\times15.9/\pi = 4.05\) cd/m². The same desk in
+  sunlight, \(E \approx 1.1\times10^5\) lux, has \(2.8\times10^4\) cd/m², 12.75 stops brighter. Figure 1.9 sets
+  such values on one scale with the eye's regimes, the camera of <a href="14-display.html">chapter 14</a> and the displays a frame must reach.</p>
+
+  <figure class="wide" id="fig-1-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 410" role="img" aria-label="A horizontal logarithmic scale of luminance from ten to the minus five to ten to the ten candela per square metre. Above it, the luminance of a white page under each row of table 1.2, from starlight under cloud to the sun, and the sun's disc at 1.6 billion. Under it, the scotopic, mesopic and photopic ranges of vision; the luminance that saturates a camera at EV100 5 and 15; and the whites of SDR and HDR displays and the ceiling of PQ.">
+        <rect x="46" y="222" width="122.4" height="14" class="f-g" fill-opacity=".1"/>
+        <text x="107.2" y="256" class="t-g" font-size="14" text-anchor="middle">scotopic</text>
+        <rect x="168.4" y="222" width="136" height="14" class="f-g" fill-opacity=".2"/>
+        <text x="236.4" y="256" class="t-g" font-size="14" text-anchor="middle">mesopic</text>
+        <rect x="304.4" y="222" width="421.6" height="14" class="f-g" fill-opacity=".32"/>
+        <text x="515.2" y="256" class="t-g" font-size="14" text-anchor="middle">photopic</text>
+        <path d="M46 214H726" class="ax" stroke-width="1.3"/>
+        <path d="M46 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M91.3 209V219" class="ax" stroke-width="1.1"/>
+        <text x="91.3" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">−4</tspan></text>
+        <path d="M136.7 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M182 209V219" class="ax" stroke-width="1.1"/>
+        <text x="182" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">−2</tspan></text>
+        <path d="M227.3 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M272.7 209V219" class="ax" stroke-width="1.1"/>
+        <text x="272.7" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">0</tspan></text>
+        <path d="M318 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M363.3 209V219" class="ax" stroke-width="1.1"/>
+        <text x="363.3" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">2</tspan></text>
+        <path d="M408.7 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M454 209V219" class="ax" stroke-width="1.1"/>
+        <text x="454" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">4</tspan></text>
+        <path d="M499.3 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M544.7 209V219" class="ax" stroke-width="1.1"/>
+        <text x="544.7" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">6</tspan></text>
+        <path d="M590 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M635.3 209V219" class="ax" stroke-width="1.1"/>
+        <text x="635.3" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">8</tspan></text>
+        <path d="M680.7 209V219" class="ax" stroke-width="1.1"/>
+        <path d="M726 209V219" class="ax" stroke-width="1.1"/>
+        <text x="726" y="202" class="t-m" font-size="13" text-anchor="middle">10<tspan font-size="10" dy="-6">10</tspan></text>
+        <text x="726" y="256" class="t-m" font-size="14" text-anchor="end">luminance, cd/m²</text>
+        <text x="46" y="24" class="t-y" font-size="15">a white page (<tspan class="m">ρ</tspan> = 0.8) lit by</text>
+        <circle cx="64.4" cy="48" r="4.5" class="f-y"/>
+        <path d="M64.4 54V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="74.4" y="53" class="t-y" font-size="14">starlight under cloud</text>
+        <circle cx="123.4" cy="67" r="4.5" class="f-y"/>
+        <path d="M123.4 73V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="133.4" y="72" class="t-y" font-size="14">a clear night, no moon</text>
+        <path d="M186.8 86H222" class="s-y" stroke-width="9" stroke-linecap="round"/>
+        <path d="M204.4 92V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="232" y="91" class="t-y" font-size="14">a full moon</text>
+        <path d="M291.1 105H336.4" class="s-y" stroke-width="9" stroke-linecap="round"/>
+        <path d="M313.7 111V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="346.4" y="110" class="t-y" font-size="14">lamps at night</text>
+        <path d="M358 124H368.1" class="s-y" stroke-width="9" stroke-linecap="round"/>
+        <path d="M363.1 130V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="378.1" y="129" class="t-y" font-size="14">an office</text>
+        <path d="M381.7 143H427.1" class="s-y" stroke-width="9" stroke-linecap="round"/>
+        <path d="M404.4 149V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="437.1" y="148" class="t-y" font-size="14">an overcast day</text>
+        <path d="M427.1 162H445.1" class="s-y" stroke-width="9" stroke-linecap="round"/>
+        <path d="M436.1 168V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="455.1" y="167" class="t-y" font-size="14">shade on a clear day</text>
+        <circle cx="472.4" cy="181" r="4.5" class="f-y"/>
+        <path d="M472.4 187V212" class="s-y" stroke-width="1" opacity=".35" stroke-dasharray="2 3"/>
+        <text x="482.4" y="186" class="t-y" font-size="14">the sun</text>
+        <circle cx="689.9" cy="156" r="11" class="f-y"/>
+        <path d="M689.9 168V212" class="s-y" stroke-width="1" opacity=".5" stroke-dasharray="2 3"/>
+        <text x="689.9" y="134" class="t-y" font-size="14" text-anchor="middle">the sun’s disc</text>
+        <text x="46" y="292" class="t-m" font-size="14">a camera’s white (chapter 14):</text>
+        <path d="M344.5 302V322" class="s-w" stroke-width="2.4"/>
+        <text x="344.5" y="340" font-size="14" text-anchor="middle">EV<tspan font-size="10" dy="4">100</tspan><tspan dy="-4"> 5</tspan></text>
+        <path d="M481 302V322" class="s-w" stroke-width="2.4"/>
+        <text x="481" y="340" font-size="14" text-anchor="middle">EV<tspan font-size="10" dy="4">100</tspan><tspan dy="-4"> 15</tspan></text>
+        <path d="M344.5 312H481" class="s-w" stroke-width="1" stroke-dasharray="3 4" opacity=".6"/>
+        <text x="412.7" y="306" class="t-m" font-size="13" text-anchor="middle">ten stops apart</text>
+        <text x="46" y="371" class="t-m" font-size="14">a display’s white:</text>
+        <path d="M381.4 357V375" class="s-w" stroke-width="2.4"/>
+        <path d="M408.7 357V375" class="s-w" stroke-width="2.4"/>
+        <path d="M454 357V375" class="s-w" stroke-width="2.4"/>
+        <path d="M381.4 366H454" class="s-w" stroke-width="1" stroke-dasharray="3 4" opacity=".6"/>
+        <text x="381.4" y="394" font-size="13" text-anchor="middle">250</text>
+        <text x="408.7" y="351" font-size="13" text-anchor="middle">1,000</text>
+        <text x="454" y="394" font-size="13" text-anchor="middle">10,000</text>
+        <text x="480" y="371" class="t-m" font-size="13">SDR, HDR, and the ceiling of PQ</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.9</span> The ladder of light, in luminance. Yellow: a white page of albedo
+    0.8 under each row of table 1.2, by (1.7), and the disc of the sun itself. Green: the eye's regimes. White: the
+    luminance that just saturates a camera at EV<sub>100</sub> 5 and 15, by <a href="14-display.html">chapter 14</a>'s <a href="14-display.html#exposure">(14.4)</a>, close to the
+    exposures its <a href="14-display.html#exposure">table 14.1</a> gives a lamp-lit room at night and direct sunlight; and the whites of displays. A single exposure holds a small part of the
+    ladder.</figcaption>
+  </figure>
+
+  <p>The values a renderer computes must hold that range, so they are linear and floating point, and only the last
+  step of a frame, the display transform of <a href="14-display.html">chapter 14</a>, fits them to what a screen
+  can show. Even floating point has limits: the largest 16-bit float is 65,504, below the sun's illuminance in lux
+  and far below its disc's luminance. Filament, which keeps its lights in absolute units, therefore multiplies
+  each light by the camera's exposure before shading, so that the shading itself, not only its result, fits in half
+  floats (<a class="cite" href="#r-guy18">Guy and Agopian 2018</a>, pre-exposed lights).</p>
+  <p>Real-time renderers almost never carry spectra. They carry three numbers for each quantity, the amounts of
+  three primaries; OHAO uses linear values in the primaries of Rec.709, which are sRGB's, with the D65 white
+  (<a class="cite" href="#r-bt709">ITU-R BT.709</a>), and the luminance of a colour is then
+  \(Y = 0.2126R + 0.7152G + 0.0722B\).</p>
+  <p>Three numbers are an approximation, and it is worth saying exactly which. A surface of spectral reflectance
+  \(R(\lambda)\) under a light of spectrum \(S(\lambda)\) reflects light whose colour, in the CIE's
+  \(X, Y, Z\), is</p>
+  $$X = \int \qy{S}(\lambda)\,\qp{R}(\lambda)\,\bar x(\lambda)\,\dd\lambda,$$
+  <p>and likewise for \(Y\) and \(Z\) with \(\bar y\) and \(\bar z\). An RGB renderer computes instead the
+  product of the light's triple and the surface's: a product of integrals, not the integral of a product. The two
+  agree exactly for a grey surface, and under the light by which the surface's triple was defined; otherwise they
+  differ. Two lights with the same triple, <em id="def-metamers">metamers</em>, light a saturated surface differently
+  (figure 1.10). The error compounds at every bounce, and it is largest when a light's spectrum is spiky, as from
+  LEDs, fluorescent tubes or sodium lamps; under broad spectra such as daylight's and on ordinary surfaces it is
+  small. Its size also depends on the primaries: rendering in sharpened primaries reduces it
+  (<a class="cite" href="#r-ward02">Ward and Eydelberg-Vileshin 2002</a>), and film pipelines commonly render in
+  the wider primaries of ACEScg (<a class="cite" href="#r-aces14">Academy 2014</a>). The effects that depend on
+  wavelength, dispersion in glass and the colours of thin films, are computed by the material model where they
+  occur.</p>
+
+  <figure class="wide" id="fig-1-10">
+    <div class="plate" id="met-fig">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: over the visible spectrum, the spectrum of daylight, dashed, and of a white made of three LEDs with the same colour, solid, and a surface's reflectance. Right: swatches of the two lights, which match; of the surface lit by each, computed from the spectra, which differ; and of the surface as an RGB renderer computes it under either light.">
+        <g id="met-strip">        <defs><linearGradient id="spec10"><stop offset="0.000" stop-color="#330061"/><stop offset="0.025" stop-color="#470084"/><stop offset="0.050" stop-color="#6500b9"/><stop offset="0.075" stop-color="#7d00e3"/><stop offset="0.100" stop-color="#8900fc"/><stop offset="0.125" stop-color="#8700ff"/><stop offset="0.150" stop-color="#7f00ff"/><stop offset="0.175" stop-color="#6f00ff"/><stop offset="0.200" stop-color="#4700ff"/><stop offset="0.225" stop-color="#0062ff"/><stop offset="0.250" stop-color="#00b2ff"/><stop offset="0.275" stop-color="#00f6ff"/><stop offset="0.300" stop-color="#00ffd7"/><stop offset="0.325" stop-color="#00ffbc"/><stop offset="0.350" stop-color="#00ffa8"/><stop offset="0.375" stop-color="#00ff96"/><stop offset="0.400" stop-color="#00ff77"/><stop offset="0.425" stop-color="#2cff00"/><stop offset="0.450" stop-color="#a7ff00"/><stop offset="0.475" stop-color="#fbff00"/><stop offset="0.500" stop-color="#ffbb00"/><stop offset="0.525" stop-color="#ff8400"/><stop offset="0.550" stop-color="#ff5400"/><stop offset="0.575" stop-color="#ff1500"/><stop offset="0.600" stop-color="#ff0036"/><stop offset="0.625" stop-color="#ff0045"/><stop offset="0.650" stop-color="#ff004d"/><stop offset="0.675" stop-color="#ff0051"/><stop offset="0.700" stop-color="#fd0052"/><stop offset="0.725" stop-color="#f1004f"/><stop offset="0.750" stop-color="#db0048"/><stop offset="0.775" stop-color="#bd003d"/><stop offset="0.800" stop-color="#990030"/><stop offset="0.825" stop-color="#740022"/><stop offset="0.850" stop-color="#61001b"/><stop offset="0.875" stop-color="#61001b"/><stop offset="0.900" stop-color="#61001b"/><stop offset="0.925" stop-color="#61001b"/><stop offset="0.950" stop-color="#61001b"/><stop offset="0.975" stop-color="#61001b"/><stop offset="1.000" stop-color="#61001b"/></linearGradient></defs>
+        <rect x="50" y="262" width="420" height="12" fill="url(#spec10)"/>
+</g>
+        <g id="met-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Width of the LED lines <input type="range" id="met-w" min="8" max="90" step="1" value="22"><output id="met-w-o" for="met-w"></output></label>
+        <button type="button" id="met-red" aria-pressed="true">A red</button>
+        <button type="button" id="met-green" aria-pressed="false">A green</button>
+        <button type="button" id="met-purple" aria-pressed="false">A purple</button>
+      </div>
+      <p class="readout" id="met-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 1.10</span> Metamerism. Daylight (CIE D65, dashed) and a white made of
+    three LEDs (solid) have the same \(X, Y, Z\), so an RGB renderer gives them one triple and lights a surface
+    identically under both. The spectra disagree: the surface (pink) reflects a different colour under the LEDs.
+    Narrow the LEDs' lines and the difference grows; widen them and it fades. Colours outside sRGB are clipped for
+    display.</figcaption>
+  </figure>
+
+  <h2 id="lights"><span class="sn">1.9</span>The lights of a renderer</h2>
+  <h3>The point light</h3>
+  <p>A point light is a point source of intensity \(I\). In the terms of (1.5) its incident radiance is a delta
+  function: all its light arrives from the one direction \(\omega_\ell\) toward it,</p>
+  $$\qb{L_i}(\x,\omega) = \frac{\qy{I}}{d^2}\,\delta(\omega-\omega_\ell),$$
+  <p>where \(\delta\) is the delta over directions, \(\int f(\omega)\,\delta(\omega-\omega_\ell)\,\dd\omega =
+  f(\omega_\ell)\), and (1.5) returns (1.3) at once. It is the limit of the sphere light as \(r \to 0\) at fixed
+  \(I\): the cone shrinks to a direction while the radiance \(I/\pi r^2\) grows without bound, their product held.
+  The limit explains every defect of the point light. Its irradiance grows without bound as \(d\to0\); its
+  shadows are perfectly hard; a mirror shows nothing of it, since a point covers no solid angle; and on a glossy
+  surface its highlight shrinks toward a point, ever brighter, as the roughness falls. <a class="cite" href="#r-karis13">Karis (2013)</a> reports that
+  artists given only point lights avoided painting low roughness for that reason, which couples materials to the
+  lights that happen to shine on them. A path tracer can reach such a light only by sampling it directly;
+  <a href="08-path-tracing.html#nee">chapter 8</a> calls it a <em id="def-delta-light">delta light</em>.</p>
+
+  <h3>The sphere light</h3>
+  <p>A sphere light of radius \(r\) and radiance \(L\) lights a surface by (1.8): the point light's law with
+  \(I = \pi r^2 L\), exactly, wherever the whole sphere is above the horizon, however close, and finite because
+  \(d\) never falls below \(r\). It casts soft shadows and shows a highlight of the right size in a mirror
+  (<a href="09-area-lights.html">chapter 9</a>). Not every shape is so obliging. A Lambertian disc of radius
+  \(a\) and radiance \(L\), seen along its axis, has the same intensity there, \(I = \pi a^2 L\); it fills a cone
+  with \(\sin^2\theta = a^2/(a^2+d^2)\), so by Nusselt's picture its irradiance is</p>
+  $$E = \frac{\pi \qy{L}\,a^2}{a^2+d^2} = \frac{I}{d^2}\;\frac{1}{1+(a/d)^2}.$$
+  <p>The point light's law overestimates it by \((a/d)^2\), which is 1% at five diameters (figure 1.11): the
+  photometrists' five-times rule, by which a source may be measured as a point from five times its largest
+  dimension. A sphere obeys the inverse square exactly; a disc, a panel or a tube only from afar.</p>
+
+  <figure class="wide" id="fig-1-11">
+    <div class="plate">
+      <svg viewBox="0 0 760 290" role="img" aria-label="A plot against distance, in diameters of the source, on a log scale from one half to twenty: the on-axis irradiance of a sphere and of a disc, each divided by that of a point light of the same intensity. The sphere's ratio is exactly one at every distance from contact. The disc's starts at one half and rises toward one, reaching 0.99 at five diameters.">
+        <path d="M90 219.7H720" class="grid" stroke-width="1"/>
+        <text x="80" y="224.7" class="t-m" font-size="14" text-anchor="end">0.5</text>
+        <path d="M90 138H720" class="grid" stroke-width="1"/>
+        <text x="80" y="143" class="t-m" font-size="14" text-anchor="end">0.75</text>
+        <path d="M90 56.3H720" class="grid" stroke-width="1"/>
+        <text x="80" y="61.3" class="t-m" font-size="14" text-anchor="end">1</text>
+        <path d="M90 59.6H720" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".5"/>
+        <path d="M90 236H720" class="ax" stroke-width="1.2"/>
+        <path d="M90 236V242" class="ax" stroke-width="1.1"/>
+        <text x="90" y="260" class="t-m" font-size="14" text-anchor="middle">0.5</text>
+        <path d="M208.4 236V242" class="ax" stroke-width="1.1"/>
+        <text x="208.4" y="260" class="t-m" font-size="14" text-anchor="middle">1</text>
+        <path d="M326.8 236V242" class="ax" stroke-width="1.1"/>
+        <text x="326.8" y="260" class="t-m" font-size="14" text-anchor="middle">2</text>
+        <path d="M483.2 236V242" class="ax" stroke-width="1.1"/>
+        <text x="483.2" y="260" class="t-m" font-size="14" text-anchor="middle">5</text>
+        <path d="M601.6 236V242" class="ax" stroke-width="1.1"/>
+        <text x="601.6" y="260" class="t-m" font-size="14" text-anchor="middle">10</text>
+        <path d="M720 236V242" class="ax" stroke-width="1.1"/>
+        <text x="720" y="260" class="t-m" font-size="14" text-anchor="middle">20</text>
+        <text x="720" y="280" class="t-m" font-size="14" text-anchor="end">distance, in diameters of the source</text>
+        <path d="M90 219.7L97.1 212.9L104.2 206.2L111.2 199.5L118.3 192.8L125.4 186.3L132.5 179.9L139.6 173.6L146.6 167.4L153.7 161.4L160.8 155.6L167.9 150L174.9 144.5L182 139.3L189.1 134.3L196.2 129.5L203.3 124.9L210.3 120.5L217.4 116.3L224.5 112.4L231.6 108.6L238.7 105.1L245.7 101.7L252.8 98.6L259.9 95.6L267 92.9L274 90.3L281.1 87.8L288.2 85.5L295.3 83.4L302.4 81.4L309.4 79.6L316.5 77.8L323.6 76.2L330.7 74.7L337.8 73.3L344.8 72.1L351.9 70.9L359 69.8L366.1 68.7L373.1 67.8L380.2 66.9L387.3 66.1L394.4 65.3L401.5 64.6L408.5 64L415.6 63.4L422.7 62.8L429.8 62.3L436.9 61.9L443.9 61.4L451 61L458.1 60.7L465.2 60.3L472.2 60L479.3 59.7L486.4 59.5L493.5 59.2L500.6 59L507.6 58.8L514.7 58.6L521.8 58.4L528.9 58.2L536 58.1L543 57.9L550.1 57.8L557.2 57.7L564.3 57.6L571.3 57.5L578.4 57.4L585.5 57.3L592.6 57.2L599.7 57.2L606.7 57.1L613.8 57L620.9 57L628 56.9L635.1 56.9L642.1 56.8L649.2 56.8L656.3 56.8L663.4 56.7L670.4 56.7L677.5 56.7L684.6 56.6L691.7 56.6L698.8 56.6L705.8 56.6L712.9 56.6L720 56.5" class="s-p nf" stroke-width="2.6"/>
+        <path d="M90 56.3H720" class="ax" stroke-width="5" opacity=".55"/>
+        <path d="M90 56.3H720" class="s-y" stroke-width="2.4"/>
+        <circle cx="90" cy="56.3" r="4" class="f-y"/>
+        <path d="M483.2 46.5V236" class="s-w" stroke-width="1" stroke-dasharray="3 4" opacity=".7"/>
+        <circle cx="483.2" cy="59.6" r="4" class="f-p"/>
+        <text x="493.2" y="81.6" class="t-p" font-size="14">five diameters: 1% low</text>
+        <text x="126.7" y="44.3" class="t-y" font-size="15">sphere: exactly the point’s law, from contact outward</text>
+        <text x="152.3" y="180.5" class="t-p" font-size="15">disc: 1 / (1 + (<tspan class="m">a</tspan>/<tspan class="m">d</tspan>)<tspan font-size="11" dy="-7">2</tspan><tspan dy="7">)</tspan></text>
+        <text x="90" y="24" class="t-m" font-size="14">irradiance on the axis ÷ the point light’s <tspan class="m">I</tspan>/<tspan class="m">d</tspan><tspan font-size="11" dy="-7">2</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.11</span> On-axis irradiance of a sphere (yellow) and of a disc (pink),
+    each divided by the point light's \(I/d^2\) for the same intensity. The sphere's ratio is exactly 1 at every
+    distance down to contact; the disc's falls short by the factor \(1/(1+(a/d)^2)\), 1% at five diameters.</figcaption>
+  </figure>
+
+  <h3>The spot light</h3>
+  <p>A spot light is a point light whose intensity depends on direction, \(I(\omega) = I_0\,s(\theta)\), with
+  \(\theta\) measured from its axis and a profile \(s\) that is 1 inside an inner cone and falls smoothly to 0 at an
+  outer cone of half-angle \(\theta_o\). Its flux is its intensity summed over directions; for a hard cone, with
+  \(s = 1\) out to \(\theta_o\),</p>
+  $$\Phi = \int_0^{2\pi}\!\!\int_0^{\theta_o} I_0\,\sin\theta\,\dd\theta\,\dd\phi = 2\pi\,(1-\cos\theta_o)\,\qy{I_0}.$$
+  <p>A spot rated in lumens therefore brightens as its cone narrows: the same power through a smaller solid angle
+  (<a class="cite" href="#r-epic">Epic Games</a>). An intensity does not change with the cone, and the candela is
+  Unreal's default unit for its local lights. Frostbite keeps lumens but defines a spot's flux as \(\Phi = \pi I_0\)
+  whatever its cone, as if a matte mask absorbed the light outside it, so that an artist can reshape a cone without
+  changing how bright it is, and Filament offers that choice beside the physical one
+  (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>;
+  <a class="cite" href="#r-guy18">Guy and Agopian 2018</a>). A real luminaire's distribution is measured: its
+  photometric file tabulates candelas over a grid of directions, in the IES format
+  (<a class="cite" href="#r-ies19">ANSI/IES LM-63-19</a>) that Frostbite and Unreal read. Such a table is a
+  far-field description, valid from the distance the five-times rule gives.</p>
+
+  <h3>The directional light</h3>
+  <p>The sun is far enough that its direction is the same everywhere in a scene, and its disc small enough, about
+  half a degree across (0.524° to 0.542° over the year), or \(6.8\times10^{-5}\) sr, that a renderer can treat it
+  as a direction: a delta function like the point light's, \(\qb{L_i}(\omega) = E_\perp\,\delta(\omega-\omega_s)\),
+  with \(E_\perp\) the irradiance on a surface facing it, so that \(E = E_\perp\cos\theta\). With the disc's
+  luminance of about \(1.6\times10^{9}\) cd/m², \(E_\perp \approx L\,\Omega \approx 1.1\times10^{5}\) lux, the first
+  row of table 1.2; Lagarde and de Rousiers (<a class="cite" href="#r-lagarde14">2014</a>) measured 106,000 to
+  123,000 lux with a light meter facing the sun, through a July afternoon in Stockholm.</p>
+  <p>The half degree still matters where the sun is seen sharply. A mirror shows the sun's disc, which a direction
+  does not have, so Frostbite shades the sun's highlight as a disc and its diffuse light as a direction
+  (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>), while Filament's authors judged the
+  gain not worth its cost (<a class="cite" href="#r-guy18">Guy and Agopian 2018</a>). And a shadow in
+  sunlight has a penumbra: by the similar triangles of <a href="10-many-lights.html#shadows">chapter 10</a>, with the
+  sun overhead, an edge at the height \(h\) above a surface is blurred over \(2h\tan 0.267^\circ \approx 0.0093\,h\),
+  about a centimetre per metre. Physical models of the atmosphere compute the sky from the sun by scattering, so that the two share
+  one unit (<a class="cite" href="#r-hillaire20">Hillaire 2020</a>), and fitted models give both in absolute
+  radiance (<a class="cite" href="#r-wilkie21">Wilkie et al. 2021</a>).</p>
+
+  <h3>A range for every light</h3>
+  <p>A renderer that lists the lights affecting each region of the view volume, tiled
+  (<a class="cite" href="#r-harada12">Harada, McKee and Yang 2012</a>) or clustered
+  (<a class="cite" href="#r-olsson12">Olsson, Billeter and Assarsson 2012</a>), needs every light to reach zero
+  somewhere, and the inverse square never does. <a class="cite" href="#r-karis13">Karis (2013)</a> multiplies it by
+  a window that is near 1 close to the light and falls smoothly to exactly zero at a range \(R\). With
+  \(x = d/R\),</p>
+  $$E = \frac{I\,\qo{\cos\theta}}{d^2}\,\big(\max\{0,\;1-x^4\}\big)^2. \tag{1.9}$$
+  <p>Karis's own form also adds 1 to \(d^2\) in the denominator, so that it stays bounded near the light; Frostbite
+  keeps the inverse square with the same window and bounds it only by treating every light as at least a
+  centimetre in size, as Filament does (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>;
+  <a class="cite" href="#r-guy18">Guy and Agopian 2018</a>). Both are patches over the singularity that the sphere
+  light removes exactly.</p>
+  <p>The window is designed, not arbitrary. Near the light it is \(1-2x^4+x^8,\) flat to fourth order, so where a
+  light matters most it is the inverse square. At the range its slope, \(-8x^3(1-x^4)\), is zero, so the light
+  fades out with no visible edge. And the light it removes is bounded. On a surface facing the light, the
+  difference from the inverse square is \((I/R^2)(2x^2-x^6)\) inside the range and the whole \(I/d^2\) beyond it;
+  the first peaks where \(x^4 = 2/3\), at \(d = 0.90R\), at \(1.09\,I/R^2\), and the second is smaller still
+  (figure 1.12). A range of</p>
+  $$R = \sqrt{1.09\,I/E_\varepsilon} \tag{1.10}$$
+  <p>therefore removes less than the illuminance \(E_\varepsilon\) anywhere. For the 800-lumen bulb above and
+  \(E_\varepsilon = 0.1\) lux, \(R = 26\) m.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> The window removes real light: it keeps 98% of it at
+    \(0.3R\), 88% at \(0.5R\) and 35% at \(0.8R\). In absolute terms the loss is at most \(1.09\,I/R^2\), so a range
+    chosen by (1.10) holds it below a stated illuminance.</p>
+  </div>
+
+  <figure class="wide" id="fig-1-12">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Left: on log scales against distance over range, the inverse square as a dashed line and the windowed law as a yellow curve that follows it closely and then drops to zero at the range, with the gap between them shaded and the fractions kept at 0.3, 0.5 and 0.8 of the range marked as 98, 88 and 35 per cent. Right: on linear scales, the light the window removes, in units of intensity over range squared, rising from zero to a peak of 1.09 at 0.90 of the range and falling beyond it.">
+        <path d="M70 236H360" class="grid" stroke-width="1"/>
+        <text x="62" y="241" class="t-m" font-size="13" text-anchor="end">10<tspan font-size="10" dy="-6">−2</tspan></text>
+        <path d="M70 187H360" class="grid" stroke-width="1"/>
+        <text x="62" y="192" class="t-m" font-size="13" text-anchor="end">10<tspan font-size="10" dy="-6">−1</tspan></text>
+        <path d="M70 138H360" class="grid" stroke-width="1"/>
+        <text x="62" y="143" class="t-m" font-size="13" text-anchor="end">10<tspan font-size="10" dy="-6">0</tspan></text>
+        <path d="M70 89H360" class="grid" stroke-width="1"/>
+        <text x="62" y="94" class="t-m" font-size="13" text-anchor="end">10<tspan font-size="10" dy="-6">1</tspan></text>
+        <path d="M70 40H360" class="grid" stroke-width="1"/>
+        <text x="62" y="45" class="t-m" font-size="13" text-anchor="end">10<tspan font-size="10" dy="-6">2</tspan></text>
+        <path d="M70 236H360" class="ax" stroke-width="1.2"/>
+        <path d="M70 236V242" class="ax" stroke-width="1.1"/>
+        <text x="70" y="260" class="t-m" font-size="14" text-anchor="middle">0.1</text>
+        <path d="M187.6 236V242" class="ax" stroke-width="1.1"/>
+        <text x="187.6" y="260" class="t-m" font-size="14" text-anchor="middle">0.3</text>
+        <path d="M316.6 236V242" class="ax" stroke-width="1.1"/>
+        <text x="316.6" y="260" class="t-m" font-size="14" text-anchor="middle">1</text>
+        <text x="360" y="280" class="t-m" font-size="14" text-anchor="end"><tspan class="m">d</tspan> / <tspan class="m">R</tspan></text>
+        <path d="M70 40L72.4 41L74.9 41.9L77.3 42.9L79.7 43.9L82.2 44.8L84.6 45.8L87.1 46.8L89.5 47.7L91.9 48.7L94.4 49.7L96.8 50.7L99.2 51.6L101.7 52.6L104.1 53.6L106.6 54.5L109 55.5L111.4 56.5L113.9 57.4L116.3 58.4L118.7 59.4L121.2 60.3L123.6 61.3L126.1 62.3L128.5 63.2L130.9 64.2L133.4 65.2L135.8 66.2L138.2 67.1L140.7 68.1L143.1 69.1L145.5 70L148 71L150.4 72L152.9 72.9L155.3 73.9L157.7 74.9L160.2 75.8L162.6 76.8L165 77.8L167.5 78.7L169.9 79.7L172.4 80.7L174.8 81.6L177.2 82.6L179.7 83.6L182.1 84.6L184.5 85.5L187 86.5L189.4 87.5L191.8 88.4L194.3 89.4L196.7 90.4L199.2 91.3L201.6 92.3L204 93.3L206.5 94.2L208.9 95.2L211.3 96.2L213.8 97.1L216.2 98.1L218.7 99.1L221.1 100L223.5 101L226 102L228.4 103L230.8 103.9L233.3 104.9L235.7 105.9L238.2 106.8L240.6 107.8L243 108.8L245.5 109.7L247.9 110.7L250.3 111.7L252.8 112.6L255.2 113.6L257.6 114.6L260.1 115.5L262.5 116.5L265 117.5L267.4 118.5L269.8 119.4L272.3 120.4L274.7 121.4L277.1 122.3L279.6 123.3L282 124.3L284.5 125.2L286.9 126.2L289.3 127.2L291.8 128.1L294.2 129.1L296.6 130.1L299.1 131L301.5 132L303.9 133L306.4 133.9L308.8 134.9L311.3 135.9L313.7 136.9L316.1 137.8L318.6 138.8L321 139.8L323.4 140.7L325.9 141.7L328.3 142.7L330.8 143.6L333.2 144.6L335.6 145.6L338.1 146.5L340.5 147.5L342.9 148.5L345.4 149.4L347.8 150.4L350.3 151.4L352.7 152.4L355.1 153.3L357.6 154.3L360 155.3L360 236L313.7 236L313.7 234L311.3 208.8L308.8 193.7L306.4 182.9L303.9 174.6L301.5 167.9L299.1 162.3L296.6 157.5L294.2 153.3L291.8 149.6L289.3 146.3L286.9 143.2L284.5 140.5L282 138L279.6 135.6L277.1 133.4L274.7 131.4L272.3 129.4L269.8 127.6L267.4 125.8L265 124.2L262.5 122.6L260.1 121L257.6 119.6L255.2 118.1L252.8 116.8L250.3 115.4L247.9 114.1L245.5 112.8L243 111.6L240.6 110.4L238.2 109.2L235.7 108L233.3 106.8L230.8 105.7L228.4 104.6L226 103.5L223.5 102.4L221.1 101.3L218.7 100.2L216.2 99.1L213.8 98.1L211.3 97L208.9 96L206.5 94.9L204 93.9L201.6 92.9L199.2 91.9L196.7 90.9L194.3 89.8L191.8 88.8L189.4 87.8L187 86.8L184.5 85.8L182.1 84.8L179.7 83.8L177.2 82.9L174.8 81.9L172.4 80.9L169.9 79.9L167.5 78.9L165 77.9L162.6 76.9L160.2 76L157.7 75L155.3 74L152.9 73L150.4 72L148 71.1L145.5 70.1L143.1 69.1L140.7 68.1L138.2 67.2L135.8 66.2L133.4 65.2L130.9 64.3L128.5 63.3L126.1 62.3L123.6 61.3L121.2 60.4L118.7 59.4L116.3 58.4L113.9 57.5L111.4 56.5L109 55.5L106.6 54.5L104.1 53.6L101.7 52.6L99.2 51.6L96.8 50.7L94.4 49.7L91.9 48.7L89.5 47.8L87.1 46.8L84.6 45.8L82.2 44.8L79.7 43.9L77.3 42.9L74.9 41.9L72.4 41L70 40Z" class="f-r" fill-opacity=".22"/>
+        <path d="M70 40L72.4 41L74.9 41.9L77.3 42.9L79.7 43.9L82.2 44.8L84.6 45.8L87.1 46.8L89.5 47.7L91.9 48.7L94.4 49.7L96.8 50.7L99.2 51.6L101.7 52.6L104.1 53.6L106.6 54.5L109 55.5L111.4 56.5L113.9 57.4L116.3 58.4L118.7 59.4L121.2 60.3L123.6 61.3L126.1 62.3L128.5 63.2L130.9 64.2L133.4 65.2L135.8 66.2L138.2 67.1L140.7 68.1L143.1 69.1L145.5 70L148 71L150.4 72L152.9 72.9L155.3 73.9L157.7 74.9L160.2 75.8L162.6 76.8L165 77.8L167.5 78.7L169.9 79.7L172.4 80.7L174.8 81.6L177.2 82.6L179.7 83.6L182.1 84.6L184.5 85.5L187 86.5L189.4 87.5L191.8 88.4L194.3 89.4L196.7 90.4L199.2 91.3L201.6 92.3L204 93.3L206.5 94.2L208.9 95.2L211.3 96.2L213.8 97.1L216.2 98.1L218.7 99.1L221.1 100L223.5 101L226 102L228.4 103L230.8 103.9L233.3 104.9L235.7 105.9L238.2 106.8L240.6 107.8L243 108.8L245.5 109.7L247.9 110.7L250.3 111.7L252.8 112.6L255.2 113.6L257.6 114.6L260.1 115.5L262.5 116.5L265 117.5L267.4 118.5L269.8 119.4L272.3 120.4L274.7 121.4L277.1 122.3L279.6 123.3L282 124.3L284.5 125.2L286.9 126.2L289.3 127.2L291.8 128.1L294.2 129.1L296.6 130.1L299.1 131L301.5 132L303.9 133L306.4 133.9L308.8 134.9L311.3 135.9L313.7 136.9L316.1 137.8L318.6 138.8L321 139.8L323.4 140.7L325.9 141.7L328.3 142.7L330.8 143.6L333.2 144.6L335.6 145.6L338.1 146.5L340.5 147.5L342.9 148.5L345.4 149.4L347.8 150.4L350.3 151.4L352.7 152.4L355.1 153.3L357.6 154.3L360 155.3" class="ax" stroke-width="2" stroke-dasharray="6 5"/>
+        <path d="M70 40L72.4 41L74.9 41.9L77.3 42.9L79.7 43.9L82.2 44.8L84.6 45.8L87.1 46.8L89.5 47.8L91.9 48.7L94.4 49.7L96.8 50.7L99.2 51.6L101.7 52.6L104.1 53.6L106.6 54.5L109 55.5L111.4 56.5L113.9 57.5L116.3 58.4L118.7 59.4L121.2 60.4L123.6 61.3L126.1 62.3L128.5 63.3L130.9 64.3L133.4 65.2L135.8 66.2L138.2 67.2L140.7 68.1L143.1 69.1L145.5 70.1L148 71.1L150.4 72L152.9 73L155.3 74L157.7 75L160.2 76L162.6 76.9L165 77.9L167.5 78.9L169.9 79.9L172.4 80.9L174.8 81.9L177.2 82.9L179.7 83.8L182.1 84.8L184.5 85.8L187 86.8L189.4 87.8L191.8 88.8L194.3 89.8L196.7 90.9L199.2 91.9L201.6 92.9L204 93.9L206.5 94.9L208.9 96L211.3 97L213.8 98.1L216.2 99.1L218.7 100.2L221.1 101.3L223.5 102.4L226 103.5L228.4 104.6L230.8 105.7L233.3 106.8L235.7 108L238.2 109.2L240.6 110.4L243 111.6L245.5 112.8L247.9 114.1L250.3 115.4L252.8 116.8L255.2 118.1L257.6 119.6L260.1 121L262.5 122.6L265 124.2L267.4 125.8L269.8 127.6L272.3 129.4L274.7 131.4L277.1 133.4L279.6 135.6L282 138L284.5 140.5L286.9 143.2L289.3 146.3L291.8 149.6L294.2 153.3L296.6 157.5L299.1 162.3L301.5 167.9L303.9 174.6L306.4 182.9L308.8 193.7L311.3 208.8L313.7 234" class="s-y nf" stroke-width="2.6"/>
+        <path d="M316.6 40V236" class="s-w" stroke-width="1" stroke-dasharray="2 4" opacity=".6"/>
+        <circle cx="187.6" cy="87.1" r="3.8" class="f-y"/>
+        <text x="181.6" y="104.1" class="t-y" font-size="13" text-anchor="end">98%</text>
+        <circle cx="242.4" cy="111.2" r="3.8" class="f-y"/>
+        <text x="236.4" y="128.2" class="t-y" font-size="13" text-anchor="end">88%</text>
+        <circle cx="292.7" cy="150.9" r="3.8" class="f-y"/>
+        <text x="286.7" y="167.9" class="t-y" font-size="13" text-anchor="end">35%</text>
+        <text x="223.7" y="59.5" class="t-m" font-size="14">1 / <tspan class="m">d</tspan><tspan font-size="11" dy="-7">2</tspan></text>
+        <text x="70" y="24" class="t-m" font-size="14"><tspan class="m">E R</tspan><tspan font-size="11" dy="-7">2</tspan><tspan dy="7"> / </tspan><tspan class="m">I</tspan>, log scale</text>
+        <path d="M450 162.4H730" class="grid" stroke-width="1"/>
+        <text x="442" y="167.4" class="t-m" font-size="13" text-anchor="end">0.5</text>
+        <path d="M450 88.8H730" class="grid" stroke-width="1"/>
+        <text x="442" y="93.8" class="t-m" font-size="13" text-anchor="end">1</text>
+        <text x="442" y="241" class="t-m" font-size="13" text-anchor="end">0</text>
+        <path d="M450 236H730" class="ax" stroke-width="1.2"/>
+        <path d="M450 236V242" class="ax" stroke-width="1.1"/>
+        <text x="450" y="260" class="t-m" font-size="14" text-anchor="middle">0</text>
+        <path d="M543.3 236V242" class="ax" stroke-width="1.1"/>
+        <text x="543.3" y="260" class="t-m" font-size="14" text-anchor="middle">0.5</text>
+        <path d="M636.7 236V242" class="ax" stroke-width="1.1"/>
+        <text x="636.7" y="260" class="t-m" font-size="14" text-anchor="middle">1</text>
+        <path d="M730 236V242" class="ax" stroke-width="1.1"/>
+        <text x="730" y="260" class="t-m" font-size="14" text-anchor="middle">1.5</text>
+        <text x="730" y="280" class="t-m" font-size="14" text-anchor="end"><tspan class="m">d</tspan> / <tspan class="m">R</tspan></text>
+        <path d="M450 236L451.9 236L453.7 235.9L455.6 235.7L457.5 235.5L459.3 235.3L461.2 234.9L463.1 234.6L464.9 234.1L466.8 233.6L468.7 233.1L470.5 232.4L472.4 231.8L474.3 231L476.1 230.2L478 229.4L479.9 228.5L481.7 227.5L483.6 226.5L485.5 225.4L487.3 224.2L489.2 223L491.1 221.8L492.9 220.4L494.8 219.1L496.7 217.6L498.5 216.1L500.4 214.6L502.3 213L504.1 211.3L506 209.6L507.9 207.8L509.7 206L511.6 204.1L513.5 202.2L515.3 200.2L517.2 198.2L519.1 196.1L520.9 193.9L522.8 191.7L524.7 189.5L526.5 187.2L528.4 184.9L530.3 182.5L532.1 180.1L534 177.6L535.9 175.1L537.7 172.6L539.6 170L541.5 167.4L543.3 164.7L545.2 162L547.1 159.3L548.9 156.6L550.8 153.8L552.7 151L554.5 148.2L556.4 145.4L558.3 142.6L560.1 139.7L562 136.9L563.9 134L565.7 131.2L567.6 128.4L569.5 125.5L571.3 122.7L573.2 119.9L575.1 117.2L576.9 114.4L578.8 111.7L580.7 109.1L582.5 106.4L584.4 103.9L586.3 101.4L588.1 99L590 96.6L591.9 94.3L593.7 92.1L595.6 90L597.5 88L599.3 86.2L601.2 84.4L603.1 82.8L604.9 81.3L606.8 80L608.7 78.8L610.5 77.8L612.4 77L614.3 76.4L616.1 76L618 75.8L619.9 75.8L621.7 76.1L623.6 76.6L625.5 77.4L627.3 78.5L629.2 79.9L631.1 81.6L632.9 83.7L634.8 86L636.7 88.8L638.5 91.7L640.4 94.5L642.3 97.2L644.1 99.9L646 102.5L647.9 105L649.7 107.4L651.6 109.8L653.5 112.1L655.3 114.3L657.2 116.5L659.1 118.7L660.9 120.7L662.8 122.7L664.7 124.7L666.5 126.6L668.4 128.5L670.3 130.3L672.1 132.1L674 133.8L675.9 135.5L677.7 137.1L679.6 138.7L681.5 140.3L683.3 141.8L685.2 143.3L687.1 144.7L688.9 146.2L690.8 147.5L692.7 148.9L694.5 150.2L696.4 151.5L698.3 152.8L700.1 154L702 155.2L703.9 156.4L705.7 157.6L707.6 158.7L709.5 159.8L711.3 160.9L713.2 162L715.1 163L716.9 164L718.8 165L720.7 166L722.5 166.9L724.4 167.9L726.3 168.8L728.1 169.7L730 170.6L730 236L450 236Z" class="f-r" fill-opacity=".22"/>
+        <path d="M450 236L451.9 236L453.7 235.9L455.6 235.7L457.5 235.5L459.3 235.3L461.2 234.9L463.1 234.6L464.9 234.1L466.8 233.6L468.7 233.1L470.5 232.4L472.4 231.8L474.3 231L476.1 230.2L478 229.4L479.9 228.5L481.7 227.5L483.6 226.5L485.5 225.4L487.3 224.2L489.2 223L491.1 221.8L492.9 220.4L494.8 219.1L496.7 217.6L498.5 216.1L500.4 214.6L502.3 213L504.1 211.3L506 209.6L507.9 207.8L509.7 206L511.6 204.1L513.5 202.2L515.3 200.2L517.2 198.2L519.1 196.1L520.9 193.9L522.8 191.7L524.7 189.5L526.5 187.2L528.4 184.9L530.3 182.5L532.1 180.1L534 177.6L535.9 175.1L537.7 172.6L539.6 170L541.5 167.4L543.3 164.7L545.2 162L547.1 159.3L548.9 156.6L550.8 153.8L552.7 151L554.5 148.2L556.4 145.4L558.3 142.6L560.1 139.7L562 136.9L563.9 134L565.7 131.2L567.6 128.4L569.5 125.5L571.3 122.7L573.2 119.9L575.1 117.2L576.9 114.4L578.8 111.7L580.7 109.1L582.5 106.4L584.4 103.9L586.3 101.4L588.1 99L590 96.6L591.9 94.3L593.7 92.1L595.6 90L597.5 88L599.3 86.2L601.2 84.4L603.1 82.8L604.9 81.3L606.8 80L608.7 78.8L610.5 77.8L612.4 77L614.3 76.4L616.1 76L618 75.8L619.9 75.8L621.7 76.1L623.6 76.6L625.5 77.4L627.3 78.5L629.2 79.9L631.1 81.6L632.9 83.7L634.8 86L636.7 88.8L638.5 91.7L640.4 94.5L642.3 97.2L644.1 99.9L646 102.5L647.9 105L649.7 107.4L651.6 109.8L653.5 112.1L655.3 114.3L657.2 116.5L659.1 118.7L660.9 120.7L662.8 122.7L664.7 124.7L666.5 126.6L668.4 128.5L670.3 130.3L672.1 132.1L674 133.8L675.9 135.5L677.7 137.1L679.6 138.7L681.5 140.3L683.3 141.8L685.2 143.3L687.1 144.7L688.9 146.2L690.8 147.5L692.7 148.9L694.5 150.2L696.4 151.5L698.3 152.8L700.1 154L702 155.2L703.9 156.4L705.7 157.6L707.6 158.7L709.5 159.8L711.3 160.9L713.2 162L715.1 163L716.9 164L718.8 165L720.7 166L722.5 166.9L724.4 167.9L726.3 168.8L728.1 169.7L730 170.6" class="s-r nf" stroke-width="2.4"/>
+        <path d="M450 75.7H730" class="s-w" stroke-width="1" stroke-dasharray="3 4" opacity=".7"/>
+        <circle cx="618.7" cy="75.7" r="4.2" class="f-r"/>
+        <text x="608.7" y="65.7" class="t-r" font-size="14" text-anchor="end">1.09 <tspan class="m">I</tspan>/<tspan class="m">R</tspan><tspan font-size="11" dy="-7">2</tspan><tspan dy="7"> at </tspan><tspan class="m">d</tspan> = 0.90 <tspan class="m">R</tspan></text>
+        <text x="450" y="24" class="t-r" font-size="14">the light removed, × <tspan class="m">I</tspan>/<tspan class="m">R</tspan><tspan font-size="11" dy="-7">2</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 1.12</span> Left: the inverse square (dashed) and the windowed law (1.9)
+    (yellow), on log scales, with the fraction kept at \(0.3R\), \(0.5R\) and \(0.8R\); the light removed is
+    shaded. Right: the light removed, in units of \(I/R^2\), is largest at \(d = 0.90R\), where it is
+    \(1.09\,I/R^2\); past the range it is the whole inverse square, and smaller.</figcaption>
+  </figure>
+
+  <p>Lists are one way to find the lights that matter. A renderer that chooses lights at random, in proportion to
+  what each is likely to contribute, needs no range at all: light trees
+  (<a class="cite" href="#r-conty18">Conty Estevez and Kulla 2018</a>), light hierarchies kept up to date every frame
+  (<a class="cite" href="#r-moreau19">Moreau, Pharr and Clarberg 2019</a>) and resampling
+  (<a class="cite" href="#r-bitterli20">Bitterli et al. 2020</a>; <a href="10-many-lights.html">chapter 10</a>)
+  draw from every light in the scene and let the estimate, not a cutoff, decide which matter.</p>
+  <p>Area lights, rectangles and discs of uniform radiance, need the integrals of
+  <a href="09-area-lights.html">chapter 9</a>; any surface that emits is a light too, and
+  <a href="08-path-tracing.html">chapter 8</a> samples emissive triangles directly.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> A point or spot light of intensity \(I\) lights a surface at distance
+    \(d\) by the law (1.3), \(I\cos\theta/d^2\), windowed to exactly zero at its range, and the law is the same in
+    the rasterised frame and in the path tracer. Every point light can also be seen, as a small sphere of the same
+    intensity, of radiance \(I/\pi r^2\), so mirrors reflect it. A directional light stands for the sun: when a
+    scene has one, the sun's disc is removed from the sky, so its light arrives once, as a direction.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">1.10</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> Production engines specify lights in physical units and expose them with a
+  physical camera. Frostbite gives lamps in lumens or candelas and the sun in lux
+  (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>), and Unreal gives its local lights in
+  lumens (<a class="cite" href="#r-karis13">Karis 2013</a>), today in candelas by default, with the sun in lux and
+  the sky and emissive surfaces in cd/m² (<a class="cite" href="#r-epic">Epic Games</a>). Unity's HDRP offers the
+  same units and EV<sub>100</sub> (<a class="cite" href="#r-unity">Unity</a>), and Filament pre-exposes its lights
+  so that half floats can hold them (<a class="cite" href="#r-guy18">Guy and Agopian 2018</a>). Film runs the
+  units end to end, from the spectral sensitivity of the camera on set to a render in the same physical units
+  (<a class="cite" href="#r-langlands20">Langlands and Fascione 2020</a>). Film and research renderers trace spectra:
+  Manuka (<a class="cite" href="#r-fascione18">Fascione et al. 2018</a>) and pbrt-v4, which carries four wavelengths
+  per path (<a class="cite" href="#r-pharr23">Pharr et al. 2023</a>), with hero-wavelength sampling to keep the
+  colour noise down (<a class="cite" href="#r-wilkie14">Wilkie et al. 2014</a>) and RGB textures upsampled to smooth
+  spectra (<a class="cite" href="#r-jakob19">Jakob and Hanika 2019</a>); spectra can also be stored compactly, as a
+  few moments (<a class="cite" href="#r-peters19">Peters et al. 2019</a>). Lamps carry measured
+  intensity profiles, the sun is a half-degree disc for highlights and penumbrae, and sky models give the sun and
+  the sky in absolute radiance.</p>
+  <p><em>What OHAO takes.</em> A light's physical meaning, identical in both renderers. Its description has four
+  parts, and each is a decision with a reason and a cost.</p>
+  <p><strong>Units: relative.</strong> A scene's values are relative, and the exposure of <a href="14-display.html">chapter 14</a> maps them to
+  the display. Light transport is linear in emission: multiply every emitter by a constant \(k\) and every radiance
+  in the scene, so every pixel before the display transform, is multiplied by \(k\), which an exposure moved by
+  \(\log_2 k\) stops undoes exactly. Relative units are therefore physical units with one constant left unknown, and
+  every test the book uses is a ratio that cannot see it: the white furnace, the closed forms, and the referee's
+  comparison of two images through the same exposure (<a href="02-rendering-equation.html#referee">chapter 2</a>).
+  The constant does matter wherever something is not linear in absolute luminance: the range of half floats, which
+  is why Filament pre-exposes; a display signal that encodes absolute luminance, as PQ does in cd/m²
+  (<a class="cite" href="#r-st2084">SMPTE ST 2084</a>); vision at night, whose shift to the rods depends on how
+  dark it really is; and any input measured in absolute units, a lamp's lumens, a photometric file's candelas, a
+  physical sky, which a renderer in relative units can use only once it has chosen \(k\).</p>
+  <p><strong>Colour: linear RGB in Rec.709 primaries.</strong> Textures and colours are authored as RGB, so a
+  spectral renderer would begin from spectra upsampled from those triples, and its advantage concentrates where
+  spectra are spiky, under LED, fluorescent and sodium light, and in effects that depend on wavelength, which the
+  material model handles where they occur. Sampling wavelengths also adds colour noise of its own, which hero
+  wavelengths reduce but do not remove. The choice has a blind spot that should be named: the path tracer carries
+  RGB too, so the referee cannot measure RGB's error. Only a spectral reference could, and figure 1.10 shows where
+  it would disagree.</p>
+  <p><strong>Falloff and shape: the inverse square, an exact window, a visible emitter.</strong> Point and spot
+  lights obey (1.3) windowed by (1.9) to exactly zero, the same law in both renderers, and every point light is
+  also a visible sphere. The sphere answers Karis's finding: with lights that have size, a smooth material can stay
+  smooth, and materials stop depending on the lights. The exact zero is what makes the per-cell lists of
+  <a href="10-many-lights.html#clustered">chapter 10</a> a pure speed-up with no approximation in them. The cost is
+  the light the window removes; both renderers remove the same light, so the referee cannot see it, and the range
+  itself must bound it, by (1.10).</p>
+  <p><strong>The sun: a direction, counted once.</strong> A directional light stands for the sun, and when a scene
+  has one the sun's disc is removed from the sky, so that its light arrives once, as a direction; to the path
+  tracer it is a delta light (<a href="08-path-tracing.html#nee">chapter 8</a>). Counting every light exactly once,
+  in the same form in both renderers, is what lets the referee compare them.</p>
+  <p><em>What it leaves out.</em> Spectral transport, since it carries linear RGB in Rec.709 primaries; and
+  absolute units, since a scene's values are relative.</p>
+  <p><em>Why.</em> The real-time frame is judged against the path tracer
+  (<a href="02-rendering-equation.html#referee">chapter 2</a>). For that comparison to measure the renderers rather
+  than their conventions, a light must mean exactly the same thing to both, down to how it falls off. That is the
+  rule behind all four decisions: a light means the same thing to every renderer that draws it, and a convention is
+  kept only where the referee's ratios cannot see it. Where a convention could matter, at absolute luminance and
+  under spiky spectra, its cost is named above rather than assumed away.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-aces14">Academy of Motion Picture Arts and Sciences. 2014. S-2014-004: ACEScg, a working space for CGI render and compositing. Academy Color Encoding System specification.</li>
+      <li id="r-ies19">ANSI/IES. 2019. LM-63-19: Approved method: IES standard file format for the electronic transfer of photometric data and related information. Illuminating Engineering Society.</li>
+      <li id="r-bipm19">Bureau International des Poids et Mesures. 2019. <i>The International System of Units (SI)</i>, 9th edition (the SI Brochure).</li>
+      <li id="r-bitterli20">Benedikt Bitterli, Chris Wyman, Matt Pharr, Peter Shirley, Aaron Lefohn and Wojciech Jarosz. 2020. Spatiotemporal reservoir resampling for real-time ray tracing with dynamic direct lighting. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020).</li>
+      <li id="r-cie191">CIE. 2010. CIE 191:2010, Recommended system for mesopic photometry based on visual performance. Commission Internationale de l'Éclairage.</li>
+      <li id="r-conty18">Alejandro Conty Estevez and Christopher Kulla. 2018. Importance sampling of many lights with adaptive tree splitting. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 1(2) (HPG 2018).</li>
+      <li id="r-epic">Epic Games. Using physical lighting units in Unreal Engine. <i>Unreal Engine documentation</i>, retrieved November 2026. <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/using-physical-lighting-units-in-unreal-engine">Page</a>.</li>
+      <li id="r-fascione18">Luca Fascione, Johannes Hanika, Mark Leone, Marc Droske, Jorge Schwarzhaupt, Tomáš Davidovič, Andrea Weidlich and Johannes Meng. 2018. Manuka: a batch-shading architecture for spectral path tracing in movie production. <i>ACM Transactions on Graphics</i> 37(3).</li>
+      <li id="r-gortler96">Steven J. Gortler, Radek Grzeszczuk, Richard Szeliski and Michael F. Cohen. 1996. The lumigraph. <i>Proceedings of SIGGRAPH 96</i>.</li>
+      <li id="r-guy18">Romain Guy and Mathias Agopian. 2018. Physically based rendering in Filament. Google. <a href="https://google.github.io/filament/Filament.md.html">Document</a>.</li>
+      <li id="r-harada12">Takahiro Harada, Jay McKee and Jason C. Yang. 2012. Forward+: bringing deferred lighting to the next level. <i>Eurographics 2012, short papers.</i></li>
+      <li id="r-hillaire20">Sébastien Hillaire. 2020. A scalable and production ready sky and atmosphere rendering technique. <i>Computer Graphics Forum</i> 39(4) (EGSR 2020).</li>
+      <li id="r-howell">John R. Howell. A catalog of radiation heat transfer configuration factors. University of Texas at Austin, online edition. Factor B-41: differential planar element to sphere, element plane does not intersect sphere. <a href="https://thermalradiation.net/sectionb/B-41.html">Entry</a>.</li>
+      <li id="r-iso12232">ISO. 1998. ISO 12232:1998, Photography: electronic still-picture cameras: determination of ISO speed.</li>
+      <li id="r-bt709">ITU-R. 2015. Recommendation BT.709-6: Parameter values for the HDTV standards for production and international programme exchange.</li>
+      <li id="r-jakob19">Wenzel Jakob and Johannes Hanika. 2019. A low-dimensional function space for efficient spectral upsampling. <i>Computer Graphics Forum</i> 38(2) (Eurographics 2019).</li>
+      <li id="r-karis13">Brian Karis. 2013. Real shading in Unreal Engine 4. <i>SIGGRAPH 2013 course: Physically Based Shading in Theory and Practice.</i> <a href="https://cdn2.unrealengine.com/Resources/files/2013SiggraphPresentationsNotes-26915738.pdf">Course notes</a>; <a href="https://blog.selfshadow.com/publications/s2013-shading-course/">course page</a>.</li>
+      <li id="r-kepler1604">Johannes Kepler. 1604. <i>Ad Vitellionem paralipomena, quibus astronomiae pars optica traditur.</i> Frankfurt.</li>
+      <li id="r-kerbl23">Bernhard Kerbl, Georgios Kopanas, Thomas Leimkühler and George Drettakis. 2023. 3D Gaussian splatting for real-time radiance field rendering. <i>ACM Transactions on Graphics</i> 42(4) (SIGGRAPH 2023).</li>
+      <li id="r-kirk11">Adam G. Kirk and James F. O'Brien. 2011. Perceptually based tone mapping for low-light conditions. <i>ACM Transactions on Graphics</i> 30(4) (SIGGRAPH 2011).</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to Physically Based Rendering 3.0. Course notes, <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://seblagarde.files.wordpress.com/2015/07/course_notes_moving_frostbite_to_pbr_v32.pdf">Course notes</a>; <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">course page</a>.</li>
+      <li id="r-lambert1760">Johann Heinrich Lambert. 1760. <i>Photometria, sive de mensura et gradibus luminis, colorum et umbrae.</i> Augsburg.</li>
+      <li id="r-langlands20">Anders Langlands and Luca Fascione. 2020. PhysLight: an end-to-end pipeline for scene-referred lighting. <i>SIGGRAPH 2020 Talks.</i> DOI 10.1145/3388767.3407368.</li>
+      <li id="r-levoy96">Marc Levoy and Pat Hanrahan. 1996. Light field rendering. <i>Proceedings of SIGGRAPH 96</i>.</li>
+      <li id="r-mildenhall20">Ben Mildenhall, Pratul P. Srinivasan, Matthew Tancik, Jonathan T. Barron, Ravi Ramamoorthi and Ren Ng. 2020. NeRF: representing scenes as neural radiance fields for view synthesis. <i>European Conference on Computer Vision (ECCV 2020)</i>.</li>
+      <li id="r-moreau19">Pierre Moreau, Matt Pharr and Petrik Clarberg. 2019. Dynamic many-light sampling for real-time ray tracing. <i>High-Performance Graphics 2019, short papers.</i></li>
+      <li id="r-nicodemus63">Fred E. Nicodemus. 1963. Radiance. <i>American Journal of Physics</i> 31(5): 368–377.</li>
+      <li id="r-nicodemus77">Fred E. Nicodemus, Joseph C. Richmond, Jack J. Hsia, Irving W. Ginsberg and Thomas Limperis. 1977. <i>Geometrical Considerations and Nomenclature for Reflectance.</i> NBS Monograph 160, National Bureau of Standards.</li>
+      <li id="r-nusselt28">Wilhelm Nusselt. 1928. Graphische Bestimmung des Winkelverhältnisses bei der Wärmestrahlung. <i>Zeitschrift des Vereines Deutscher Ingenieure</i> 72.</li>
+      <li id="r-olsson12">Ola Olsson, Markus Billeter and Ulf Assarsson. 2012. Clustered deferred and forward shading. <i>High-Performance Graphics 2012.</i></li>
+      <li id="r-peters19">Christoph Peters, Sebastian Merzbach, Johannes Hanika and Carsten Dachsbacher. 2019. Using moments to represent bounded signals for spectral rendering. <i>ACM Transactions on Graphics</i> 38(4) (SIGGRAPH 2019).</li>
+      <li id="r-pharr23">Matt Pharr, Wenzel Jakob and Greg Humphreys. 2023. <i>Physically Based Rendering: From Theory to Implementation</i>, 4th edition. MIT Press. <a href="https://pbr-book.org/">pbr-book.org</a>.</li>
+      <li id="r-st2084">SMPTE. 2014. ST 2084: High dynamic range electro-optical transfer function of mastering reference displays.</li>
+      <li id="r-snyder96">John M. Snyder. 1996. Area light sources for real-time graphics. Technical report MSR-TR-96-11, Microsoft Research.</li>
+      <li id="r-steinberg21">Shlomi Steinberg and Ling-Qi Yan. 2021. A generic framework for physical light transport. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021).</li>
+      <li id="r-steinberg22">Shlomi Steinberg, Pradeep Sen and Ling-Qi Yan. 2022. Towards practical physical-optics rendering. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-steinberg24">Shlomi Steinberg, Ravi Ramamoorthi, Benedikt Bitterli, Arshiya Mollazainali, Eugene d'Eon and Matt Pharr. 2024. A free-space diffraction BSDF. <i>ACM Transactions on Graphics</i> 43(4) (SIGGRAPH 2024).</li>
+      <li id="r-unity">Unity Technologies. Physical light units. <i>High Definition Render Pipeline manual</i>, retrieved November 2026. <a href="https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.0/manual/Physical-Light-Units.html">Page</a>.</li>
+      <li id="r-veach97">Eric Veach. 1997. <i>Robust Monte Carlo Methods for Light Transport Simulation.</i> PhD thesis, Stanford University.</li>
+      <li id="r-ward02">Greg Ward and Elena Eydelberg-Vileshin. 2002. Picture perfect RGB rendering using spectral prefiltering and sharp color primaries. <i>Eurographics Workshop on Rendering 2002.</i></li>
+      <li id="r-wilkie12">Alexander Wilkie and Andrea Weidlich. 2012. Polarised light in computer graphics. <i>SIGGRAPH Asia 2012 Courses.</i></li>
+      <li id="r-wilkie14">Alexander Wilkie, Sehera Nawaz, Marc Droske, Andrea Weidlich and Johannes Hanika. 2014. Hero wavelength spectral sampling. <i>Computer Graphics Forum</i> 33(4) (EGSR 2014).</li>
+      <li id="r-wilkie21">Alexander Wilkie, Petr Vévoda, Thomas Bashford-Rogers, Lukáš Hošek, Tomáš Iser, Monika Kolářová, Tobias Rittig and Jaroslav Křivánek. 2021. A fitted radiance and attenuation model for realistic atmospheres. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021).</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="next" href="02-rendering-equation.html"><span>Chapter 2</span>The rendering equation</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

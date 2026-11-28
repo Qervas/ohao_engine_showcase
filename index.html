@@ -8,7 +8,7 @@
 <meta name="robots" content="noai, noimageai">
 <meta property="og:title" content="OHAO Engine">
 <meta property="og:description" content="A real-time renderer checked against its own path tracer.">
-<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/images/showcase_sponza_night.jpg">
+<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/images/showcase_flight_helmet.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
@@ -121,8 +121,8 @@
 <body>
 
 <header class="hero">
-  <img src="images/showcase_sponza_night.jpg" width="1280" height="720"
-       alt="The Sponza atrium at night, lit by 37 coloured lamps in OHAO's real-time frame">
+  <img src="images/showcase_flight_helmet.jpg" width="1280" height="720"
+       alt="The FlightHelmet model in OHAO's real-time frame">
   <div class="hero__text">
     <div class="wrap">
       <h1>OHAO</h1>
@@ -187,20 +187,22 @@
     </div>
   </section>
 
+  <section id="book">
+    <div class="wrap"><div class="prose">
+      <h2>The book: Drawing Light</h2>
+      <p>The rendering theory behind OHAO, in sixteen chapters: radiometry and the rendering equation, microfacets and
+        OpenPBR's layers, subsurface light, path tracing, many lights, indirect and baked light, time, the display
+        transform and texture compression. Each chapter teaches the state of the art from the published work, then says
+        what OHAO chose and why. Mathematics, figures you can drag, and no code.</p>
+      <p><a href="book/">Read Drawing Light</a></p>
+    </div></div>
+  </section>
+
   <section id="gallery">
     <div class="wrap">
       <h2>Rendered by OHAO</h2>
       <div class="gallery">
         <figure class="wide">
-          <img src="images/showcase_sponza_day.jpg" width="1280" height="720" alt="The Sponza atrium by day" loading="lazy">
-          <figcaption><strong>Sponza by day.</strong> A sun, five lamps and an HDRI sky. The sky lights the atrium
-            through ray-traced global illumination, and every reflection is ray traced.</figcaption>
-        </figure>
-        <figure>
-          <img src="images/showcase_flight_helmet.jpg" width="1280" height="720" alt="The FlightHelmet model" loading="lazy">
-          <figcaption><strong>FlightHelmet</strong>, its glass lenses drawn by the sorted transparent pass.</figcaption>
-        </figure>
-        <figure>
           <img src="images/showcase_boombox.jpg" width="1280" height="720" alt="The Boom Box in a lit room" loading="lazy">
           <figcaption><strong>The Boom Box</strong> in a lit room: its glowing panel, two lamps, temporal
             anti-aliasing and bloom.</figcaption>
@@ -243,10 +245,9 @@
 
 <footer>
   <div class="wrap">
-    <p>The models in these renders come from the Khronos glTF sample models: Sponza (Crytek's public donation),
-      FlightHelmet (CC0, donated by Microsoft) and the Boom Box (CC0, Microsoft). The materials, scenes, lighting and
-      images are OHAO's own.</p>
-    <p>An older, longer tour of the engine's design: <a href="https://qervas.github.io/ohao_engine/">the Visual Textbook</a>.</p>
+    <p>The models in these renders come from the Khronos glTF sample models: FlightHelmet (CC0, donated by
+      Microsoft) and the Boom Box (CC0, Microsoft). The materials, scenes, lighting and images are OHAO's own.</p>
+    <p>The rendering theory behind it: <a href="book/">Drawing Light</a>, a book in sixteen chapters.</p>
     <p>Text and images © 2024–2026 Qervas. All rights reserved, except the third-party models above, which keep their
       own licences.</p>
   </div>

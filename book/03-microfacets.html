@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Microfacets | Drawing Light</title>
+<meta name="description" content="The microfacet model of rough reflection from its four assumptions: GGX as a squashed hemisphere and its slope-space tail, the Jacobian of the half vector, Smith masking derived from a ray's escape, height and direction correlation, the weak white furnace, visible-normal sampling with spherical caps and its tight bound, and rough refraction with masking through the surface.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch03.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 3</p>
+    <h1>Microfacets</h1>
+    <p class="lede">Almost nothing is smooth at the scale of a pixel. A rough surface is modelled as a landscape of
+    tiny flat mirrors, and its reflection as the statistics of where those mirrors point and which of them can be
+    seen. This chapter builds that model from its assumptions and derives each of its pieces, through the way a
+    renderer draws a ray from it, to the light it lets through.</p>
+  </header>
+
+  <h2 id="statistics"><span class="sn">3.1</span>A surface as statistics</h2>
+  <p>A pixel's footprint on a brushed pan or a painted wall covers thousands of microscopic facets. No renderer
+  models each one; it models how they are distributed. The <em id="def-microfacet-model">microfacet model</em> rests on four assumptions.
+  Each facet is a perfect mirror, or for a transparent surface a smooth interface, and much larger than the
+  wavelength of light, so geometric optics holds on it. Each facet is much smaller than the area a pixel sees, so
+  only the statistics of the facets matter. The facets form a heightfield over the average surface, the
+  <em id="def-macrosurface">macrosurface</em>, with no overhangs. And light leaves after one bounce: the model counts single scattering.
+  Each assumption has a place where it fails, and the field has a model for each of those places (table 3.1).
+  Everything else in this chapter lives inside all four.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 3.1. The microfacet model's assumptions, where each one fails, and what models the surface
+      there.</caption>
+      <thead><tr><th>The model assumes</th><th>It fails</th><th>Beyond it</th></tr></thead>
+      <tbody>
+        <tr><td>Facets much larger than the wavelength</td><td>On roughness at the scale of the wavelength:
+        diffraction, iridescent scratches</td><td>Wave optics: Holzschuch and Pacanowski (<a class="cite" href="#r-holzschuch17">2017</a>), Yan et
+        al. (<a class="cite" href="#r-yan18">2018</a>)</td></tr>
+        <tr><td>Facets much smaller than a pixel's footprint</td><td>When a pixel sees a few facets: glints on snow,
+        glitter, flakes in car paint, scratched metal</td><td>Glinty distributions: Yan et al. (<a class="cite" href="#r-yan16">2016</a>), Chermain
+        et al. (<a class="cite" href="#r-chermain21">2021</a>), Deliot and Belcour (<a class="cite" href="#r-deliot23">2023</a>), Kemppinen et al.
+        (<a class="cite" href="#r-kemppinen25">2025</a>)</td></tr>
+        <tr><td>A heightfield, with no overhangs</td><td>On fibres, flakes and fabric</td><td>Microflake volumes such
+        as SGGX (<a class="cite" href="#r-heitz15">Heitz et al. 2015</a>; <a href="06-layers.html#fuzz">chapter 6</a>)</td></tr>
+        <tr><td>One bounce</td><td>On rough surfaces, where light meets a second facet</td><td>Multiple scattering:
+        Heitz et al. (<a class="cite" href="#r-heitz16">2016</a>), Bitterli and d'Eon (<a class="cite" href="#r-bitterli22">2022</a>), Wang et al.
+        (<a class="cite" href="#r-wang22">2022</a>); its energy, <a href="04-fresnel-and-energy.html#lost">chapter 4</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>A mirror sends light from a direction \(\wi\) into a direction \(\wo\) only if its normal bisects them. So the
+  light a rough surface reflects from \(\wi\) into \(\wo\) comes from the facets whose normal is the
+  <em id="def-half-vector">half vector</em></p>
+  $$\qr{\mathbf h} = \frac{\wi + \wo}{\lVert \wi + \wo \rVert}.$$
+  <p>Three things decide how much: how many facets point along \(\qr{\mathbf h}\), which the normal distribution
+  \(\qr{D}\) counts; whether those facets can be seen from both directions, which the shadowing-masking term
+  \(\qo{G_2}\) measures (figure 3.1); and how much light each facet reflects, which is Fresnel's \(\qp{F}\), the
+  subject of <a href="04-fresnel-and-energy.html">chapter 4</a>.</p>
+
+  <figure class="wide" id="fig-3-1">
+    <div class="plate">
+      <svg viewBox="0 70 760 230" role="img" aria-label="A rough surface in profile, drawn as a chain of flat facets above a dashed macrosurface. Red arrows show the facets' normals. A yellow ray of light strikes one facet whose normal is the half vector and reflects as a green ray toward the eye. Another light ray is blocked by a peak before it reaches a facet in a valley, which is shadowed; a third facet's reflection toward the eye is blocked by the next peak, so it is masked.">
+        <defs>
+          <marker id="m31w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="m31y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="m31g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="m31r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+        </defs>
+        <path d="M30 200L75 214L115 190L160 212L200 150L240 215L290 208L330 222L370 218.5L420 205L460 215L490 140L530 205L575 196L620 214L665 192L710 206L710 292L30 292Z" class="f-w" fill-opacity=".06"/>
+        <path d="M20 205H748" class="ax" stroke-width="1.2" stroke-dasharray="6 6" opacity=".75"/>
+        <path d="M30 200L75 214L115 190L160 212L200 150L240 215L290 208L330 222L370 218.5L420 205L460 215L490 140L530 205L575 196L620 214L665 192L710 206" class="surf" stroke-width="1.9" stroke-linejoin="round"/>
+        <text x="742" y="230" class="lab" font-size="15" text-anchor="end">macrosurface</text>
+        <path d="M733 205V122" class="s-w" stroke-width="1.8" marker-end="url(#m31w)"/>
+        <text x="741" y="134" font-size="18" font-weight="bold">n</text>
+        <g class="s-r" stroke-width="1.5" opacity=".7">
+          <path d="M52.5 207L62.6 174.5" marker-end="url(#m31r)"/>
+          <path d="M95 202L77.5 172.8" marker-end="url(#m31r)"/>
+          <path d="M137.5 201L152.4 170.5" marker-end="url(#m31r)"/>
+          <path d="M310 215L321.2 182.9" marker-end="url(#m31r)"/>
+          <path d="M395 211.8L386.1 178.9" marker-end="url(#m31r)"/>
+          <path d="M597.5 205L610.1 173.4" marker-end="url(#m31r)"/>
+          <path d="M642.5 203L627.6 172.5" marker-end="url(#m31r)"/>
+          <path d="M687.5 199L697.6 166.5" marker-end="url(#m31r)"/>
+        </g>
+        <path d="M330 222L370 218.5" class="s-r" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M350 220.2L345.2 165.4" class="s-r" stroke-width="2.2" marker-end="url(#m31r)"/>
+        <text x="338" y="156" class="t-r" font-size="18" text-anchor="end"><tspan class="m">m</tspan> = <tspan font-weight="bold">h</tspan></text>
+        <path d="M235.1 123.8L347 217.7" class="s-y" stroke-width="2.2" marker-end="url(#m31y)"/>
+        <text x="228" y="120" class="m t-y" font-size="20" text-anchor="end">ω<tspan font-size="13" dy="4">i</tspan></text>
+        <path d="M352 217.9L444.6 107.6" class="s-g" stroke-width="2.2" marker-end="url(#m31g)"/>
+        <text x="452" y="104" class="m t-g" font-size="20">ω<tspan font-size="13" dy="4">o</tspan></text>
+        <path d="M151.5 116.2L208.9 164.4" class="s-y" stroke-width="1.8"/>
+        <path d="M208.9 164.4L262.7 209.5" class="s-y" stroke-width="1.4" stroke-dasharray="3 4" opacity=".55"/>
+        <path d="M203.9 159.4l10 10M213.9 159.4l-10 10" class="s-w" stroke-width="2"/>
+        <path d="M240 215L290 208" class="s-y" stroke-width="4" stroke-linecap="round" opacity=".45"/>
+        <text x="265" y="247" class="lab" font-size="15" text-anchor="middle">shadowed</text>
+        <path d="M440 210L482 159.9" class="s-g" stroke-width="1.6" stroke-dasharray="3 4"/>
+        <path d="M477 154.9l10 10M487 154.9l-10 10" class="s-w" stroke-width="2"/>
+        <path d="M420 205L460 215" class="s-g" stroke-width="4" stroke-linecap="round" opacity=".45"/>
+        <text x="440" y="247" class="lab" font-size="15" text-anchor="middle">masked</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 3.1</span> Light reaches the eye only from facets whose normal is the
+    half vector, and of those only the ones that neither a neighbour shadows from the light nor a neighbour masks
+    from the eye.</figcaption>
+  </figure>
+
+  <h2 id="ndf"><span class="sn">3.2</span>The distribution of normals</h2>
+  <p>The <em id="def-normal-distribution-function">normal distribution function</em> \(\qr{D}(\qr{\mathbf m})\) is the area of facets whose normals lie
+  in a small solid angle around \(\qr{\mathbf m}\), per unit solid angle and per unit area of the macrosurface. It
+  has units of sr<sup>−1</sup>, and it obeys one constraint: projected onto the macrosurface, the facets cover it
+  exactly once,</p>
+  $$\int_{\Omega} \qr{D}(\qr{\mathbf m})\,(\n\cdot\qr{\mathbf m})\,\dd\qr{\mathbf m} = 1. \tag{3.1}$$
+  <p>The distribution that has become the standard is Trowbridge and Reitz's (<a class="cite" href="#r-trowbridge75">1975</a>), found again by Neyret
+  (<a class="cite" href="#r-neyret98">1998</a>) for volumetric textures and by Walter et al. (<a class="cite" href="#r-walter07">2007</a>), who named it GGX. With roughness
+  \(\alpha\) it is</p>
+  $$\qr{D}(\qr{\mathbf m}) = \frac{\alpha^2\,\chi^+(\n\cdot\qr{\mathbf m})}
+    {\pi\,\big((\n\cdot\qr{\mathbf m})^2(\alpha^2-1)+1\big)^2}
+    = \frac{\chi^+(\cos\theta_m)}{\pi\alpha^2\cos^4\theta_m\,\big(1+\tan^2\theta_m/\alpha^2\big)^2}, \tag{3.2}$$
+  <p>where \(\chi^+\) is 1 for a positive argument and 0 otherwise, and \(\theta_m\) is the angle between
+  \(\qr{\mathbf m}\) and \(\n\). The second form shows where it comes from. At \(\alpha = 1\) the distribution is
+  the constant \(1/\pi\), the normals of a hemispherical bump: a hemisphere of radius \(r\) has area \(r^2\) of
+  surface per steradian of normals, over a base of area \(\pi r^2\). Squash that hemisphere vertically by
+  \(\alpha\), or equivalently stretch it horizontally by \(1/\alpha\): every slope on it is multiplied by \(\alpha\),
+  and the normals of the ellipsoid it becomes are distributed by (3.2). That is Trowbridge and Reitz's own model, a
+  surface of ellipsoidal irregularities, and it says what roughness is: a scale of the facets' slopes
+  (figure 3.2).</p>
+
+  <h3>Slope space</h3>
+  <p>The squash is plainest where it acts, on slopes. A facet with normal \(\qr{\mathbf m}\) has the slope
+  \(\tilde{\mathbf m} = (-m_t/m_n,\,-m_b/m_n)\), the gradient of the heightfield. The distribution of slopes per unit
+  area of the macrosurface is</p>
+  $$P_{22}(\tilde{\mathbf m}) = \qr{D}(\qr{\mathbf m})\cos^4\theta_m, \tag{3.3}$$
+  <p>one cosine for the projection onto the macrosurface and three for the Jacobian between solid angle and slope
+  (<a class="cite" href="#r-heitz14">Heitz 2014</a>, section 5). For GGX it is
+  \(P_{22}(\tilde{\mathbf m}) = 1/\big(\pi\alpha^2(1+\lvert\tilde{\mathbf m}\rvert^2/\alpha^2)^2\big)\): the
+  distribution of unit roughness with every slope multiplied by \(\alpha\), which is the squash written as algebra.
+  Beckmann's distribution (<a class="cite" href="#r-beckmann63">Beckmann and Spizzichino 1963</a>), used since Cook and Torrance (<a class="cite" href="#r-cook82">1982</a>), is the Gaussian
+  of slopes, \(P_{22} = e^{-\lvert\tilde{\mathbf m}\rvert^2/\alpha^2}/(\pi\alpha^2)\), and scales the same way. Heitz
+  calls this property <em>shape invariance</em>; it is what lets one formula serve every roughness.</p>
+  <p>The normalisation (3.1) takes one line. Write \(u = \tan^2\theta_m/\alpha^2\); then
+  \(\dd u = 2\sin\theta_m\,\dd\theta_m/(\alpha^2\cos^3\theta_m)\), and with \(\dd\qr{\mathbf m} =
+  2\pi\sin\theta_m\,\dd\theta_m\) the integral of (3.2) becomes \(\int_0^\infty \dd u/(1+u)^2 = 1\). The same
+  substitution gives the cumulative distribution of \(u\), which is \(u/(1+u)\). Inverting it, the method of
+  <a href="02-rendering-equation.html#importance">chapter 2</a>, draws a facet normal with density
+  \(\qr{D}(\qr{\mathbf m})(\n\cdot\qr{\mathbf m})\) from two uniform numbers (<a class="cite" href="#r-walter07">Walter et al. 2007</a>):</p>
+  $$\tan^2\theta_m = \frac{\alpha^2\,\xi_1}{1-\xi_1},\qquad \phi_m = 2\pi\,\xi_2. \tag{3.4}$$
+
+  <h3>The tail</h3>
+  <p>GGX has a long tail. For facets far from the normal, \(\tan\theta_m \gg \alpha\), the distribution falls only
+  as \(\alpha^2/(\pi\sin^4\theta_m)\) and never reaches zero; in slope space it is a power law,
+  \(P_{22}\approx\alpha^2/(\pi\lvert\tilde{\mathbf m}\rvert^4)\), where Beckmann's falls as a Gaussian. Count, by
+  projected area, the facets whose slope exceeds three times the roughness: GGX has one in ten, \(1/(1+9)\), and Beckmann one in 8100,
+  \(e^{-9}\), at every roughness, by shape invariance. The tail is the soft halo around a highlight on chrome or
+  plastic, and Walter et al. found that it matches some of their measured rough glass samples better than
+  Beckmann.</p>
+  <p>The tail has a price. The slopes of a GGX surface have no finite variance:
+  \(\int\lvert\tilde{\mathbf m}\rvert^2P_{22}\,\dd\tilde{\mathbf m}\) grows like the logarithm of the largest slope
+  allowed. Any rule that treats roughness as a variance, as the filtering of
+  <a href="16-specular-aa.html#filtering">chapter 16</a> does, is therefore an approximation for GGX, exact only for
+  Beckmann.</p>
+
+  <figure class="wide" id="fig-3-2">
+    <div class="plate">
+      <svg id="sq-fig" viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: a bump in profile, a half ellipse whose height is the roughness times its half-width, with its normals drawn at equal steps along the base; a faint dashed half circle shows the bump of roughness 1. Right: the GGX and Beckmann normal distributions at the same roughness, against the angle from the normal on a logarithmic scale; GGX falls slowly as a power law, Beckmann falls off a cliff.">
+        <defs>
+          <marker id="m32r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+        </defs>
+        <text x="30" y="32" class="lab" font-size="15">the bump, squashed by <tspan class="m">α</tspan></text>
+        <text x="420" y="32" class="lab" font-size="15">its distribution of normals, on a log scale</text>
+        <g id="sq-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Roughness <output id="sq-a-out">α = 0.30</output><input id="sq-a" type="range" min="0.05" max="1" step="0.01" value="0.3" aria-label="GGX roughness alpha"></label>
+      </div>
+      <p class="readout" id="sq-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 3.2</span> Roughness is a squash. A bump of roughness 1 is a hemisphere;
+    multiplying its heights by \(\alpha\) multiplies every slope by \(\alpha\), and the normals of the ellipse that
+    results, taken at equal steps of projected length, crowd toward the vertical: their slopes follow GGX's
+    distribution of slopes in the plane. On the right,
+    GGX and Beckmann at the same \(\alpha\): the same peak, but GGX's tail falls as a power law and Beckmann's as a
+    Gaussian.</figcaption>
+  </figure>
+
+  <h3>Two roughnesses</h3>
+  <p>Artists rarely set \(\alpha\) directly. Burley (<a class="cite" href="#r-burley12">2012</a>) mapped a perceptual roughness \(r\in[0,1]\) to
+  \(\alpha = r^2\), so that equal steps in \(r\) look like equal steps in blur, and OpenPBR Surface keeps that
+  mapping (<a class="cite" href="#r-openpbr">Academy Software Foundation 2026</a>). An <em id="def-anisotropic">anisotropic</em> surface, brushed metal for instance, is the same squash with a
+  different factor along each axis of the tangent plane: slopes along the tangent \(\mathbf t\) are multiplied by
+  \(\alpha_t\) and slopes along the bitangent \(\mathbf b\) by \(\alpha_b\), and in that frame</p>
+  $$\qr{D}(\qr{\mathbf m}) = \frac{1}{\pi\alpha_t\alpha_b\,\big(m_t^2/\alpha_t^2 + m_b^2/\alpha_b^2 + m_n^2\big)^2}. \tag{3.5}$$
+  <p>OpenPBR derives the two from the roughness and an anisotropy \(a\in[0,1]\) as
+  \(\alpha_t = r^2\sqrt{2/(1+(1-a)^2)}\) and \(\alpha_b = (1-a)\,\alpha_t\). Then
+  \(\alpha_t^2+\alpha_b^2 = 2\alpha^2\): anisotropy moves roughness from one direction to the other without
+  adding any. OpenPBR takes the anisotropy's direction from a tangent field given with the geometry.
+  <a href="06-layers.html#anisotropy">Chapter 6</a> places the anisotropic lobe in OpenPBR's stack.</p>
+
+  <h2 id="brdf"><span class="sn">3.3</span>The microfacet BRDF</h2>
+  <p>Now count light. Radiance \(\qb{L_i}\) arrives at a patch \(\dd A\) through a solid angle
+  \(\dd\wi\). The facets on the patch whose normals lie in a solid angle \(\dd\qr{\mathbf h}\) around the half
+  vector have area \(\qr{D}(\qr{\mathbf h})\,\dd\qr{\mathbf h}\,\dd A\), and seen from \(\wi\) they present the
+  projected area \((\wi\cdot\qr{\mathbf h})\,\qr{D}\,\dd\qr{\mathbf h}\,\dd A\). The power striking them is</p>
+  $$\dd\Phi = \qb{L_i}\,\dd\wi\;(\wi\cdot\qr{\mathbf h})\,\qr{D}(\qr{\mathbf h})\,\dd\qr{\mathbf h}\,\dd A.$$
+  <p>A fraction \(\qp{F}\) of it is reflected and a fraction \(\qo{G_2}\) escapes shadowing and masking. It leaves
+  through the solid angle \(\dd\wo\) of mirror directions that \(\dd\qr{\mathbf h}\) maps to, as radiance
+  \(\dd\qb{L_o} = \dd\Phi_o / (\dd A\cos\theta_o\,\dd\wo)\). Dividing by the irradiance
+  \(\qb{L_i}\cos\theta_i\,\dd\wi\) gives the BRDF,</p>
+  $$\qp{f} = \frac{\qp{F}\,\qo{G_2}\,\qr{D}(\qr{\mathbf h})\,(\wi\cdot\qr{\mathbf h})}{\cos\theta_i\cos\theta_o}\,
+    \frac{\dd\qr{\mathbf h}}{\dd\wo}.$$
+  <p>The last factor is the Jacobian between half vectors and reflected directions. Put the pole of a spherical
+  coordinate system at \(\wi\). If \(\qr{\mathbf h}\) sits at polar angle \(\theta\) from \(\wi\), the mirror
+  direction \(\wo\) sits at \(2\theta\), with the same azimuth: a mirror doubles angles. So a thin ring of half
+  vectors, \(\dd\qr{\mathbf h} = \sin\theta\,\dd\theta\,\dd\phi\), maps to a ring twice as wide and
+  \(\sin 2\theta/\sin\theta = 2\cos\theta\) times as long, \(\dd\wo = \sin 2\theta\;\dd(2\theta)\,\dd\phi =
+  4\sin\theta\cos\theta\,\dd\theta\,\dd\phi\) (figure 3.3), and</p>
+  $$\dd\wo = 4\,(\wo\cdot\qr{\mathbf h})\,\dd\qr{\mathbf h}, \tag{3.6}$$
+  <p>since \(\cos\theta = \wi\cdot\qr{\mathbf h} = \wo\cdot\qr{\mathbf h}\).</p>
+
+  <figure class="wide" id="fig-3-3">
+    <div class="plate">
+      <svg id="jac-fig" viewBox="0 0 760 330" role="img" aria-label="Interactive. A sphere of directions with the light direction at its pole. A thin red ring of half vectors at an angle theta from the pole, and a green ring of the directions they reflect into, at twice the angle and twice the width. Bars on the right compare the two rings' solid angles, whose ratio is four times the cosine of theta.">
+        <defs>
+          <marker id="m33y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="m33g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="m33r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+        </defs>
+        <g id="jac-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Half vector <output id="jac-t-out">θ = 30°</output><input id="jac-t" type="range" min="4" max="78" step="1" value="30" aria-label="Angle of the half vector from the light direction, in degrees"></label>
+      </div>
+      <p class="readout" id="jac-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 3.3</span> A mirror doubles angles. With the light direction at the pole,
+    the ring of half vectors at \(\theta\) reflects into the ring at \(2\theta\), twice as wide and \(2\cos\theta\)
+    times as long, so a solid angle of half vectors becomes \(4\cos\theta\) times as much solid angle of
+    reflected directions: the Jacobian (3.6).</figcaption>
+  </figure>
+
+  <p>The two dot products cancel, and the microfacet BRDF takes the form of Torrance and Sparrow (<a class="cite" href="#r-torrance67">1967</a>) and
+  Cook and Torrance (<a class="cite" href="#r-cook82">1982</a>), who wrote \(\pi\) for the 4 with \(\qr{D}\) normalised differently, in the general
+  notation of Walter et al. (<a class="cite" href="#r-walter07">2007</a>):</p>
+  <div class="result">
+  $$\qp{f}(\wi,\wo) = \frac{\qp{F}(\wi\cdot\qr{\mathbf h})\;\qo{G_2}(\wi,\wo)\;\qr{D}(\qr{\mathbf h})}
+    {4\,\lvert\n\cdot\wi\rvert\,\lvert\n\cdot\wo\rvert}. \tag{3.7}$$
+  </div>
+  <p>Figure 3.4 draws it as a sampler sees it: \(\qp{f}\cos\theta_i\) over every light direction, for a fixed view.
+  Slide the roughness down and the lobe narrows to a spike around the mirror direction. Slide the view toward the
+  horizon and the lobe's peak value grows, in the readout or on the logarithmic scale, as the
+  \(1/\lvert\n\cdot\wo\rvert\) of (3.7) says it must, until masking catches up: near the horizon
+  \(\qo{G_2}\approx 2\mu_o/\alpha\), which cancels it. Between the normal and 89° the peak grows from 0.080 to 0.156
+  per steradian at \(\alpha = 1\), and from 8 to 108 at \(\alpha = 0.1\).</p>
+  <p>A rough lobe also peaks short of the mirror direction. Foreshortening plays no part in this: the
+  \(\cos\theta_i\) cancels the \(1/\lvert\n\cdot\wi\rvert\) of (3.7), and in the plane \(\theta_h =
+  (\theta_i-\theta_o)/2\), so \(\qr{D}(\qr{\mathbf h})\) is symmetric about the mirror direction and without masking
+  the lobe would peak exactly there. It is the shadowing of light arriving near the horizon that moves the strongest
+  light higher up: at \(\alpha = 0.3\) and a view 85° from the normal, from 85° to about 78°. At \(\alpha = 1\),
+  where \(\qr{D}\) is constant, shadowing alone shapes the lobe, and it peaks at the normal for every view.</p>
+  <p>Switch the figure to the other reading, the light fixed and \(\qp{f}\) drawn over view directions, which is
+  what an eye or a gonioreflectometer records. Now the \(1/\lvert\n\cdot\wo\rvert\) varies across the plot and pulls
+  the peak the other way, beyond the mirror direction: at \(\alpha = 0.3\) with the light at 30°, the brightest view
+  is at 33.6°, and with the light at 60° it is at the horizon. This is the <em id="def-off-specular-peak">off-specular peak</em> that Torrance
+  and Sparrow set out to explain.</p>
+
+  <figure class="wide" id="fig-3-4">
+    <div class="plate">
+      <svg id="ggx-lobe" viewBox="0 0 760 390" role="img" aria-label="Interactive polar plot of the GGX lobe in the plane of incidence. A green arrow shows the view direction at an angle from the normal; a dashed yellow line shows the mirror direction; a pink lobe shows the BRDF times the cosine for every light direction. A second mode fixes the light and draws the BRDF over view directions. A stacked bar at the bottom splits the light the facets first reflect into what leaves, what is shadowed, and what is reflected into the surface.">
+        <defs>
+          <marker id="m34w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="m34g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="m34y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+        </defs>
+        <g id="ggx-grid"></g>
+        <g id="ggx-dyn"></g>
+        <path d="M40 330H720" class="surf" stroke-width="1.8"/>
+        <path d="M380 330V262" class="s-w" stroke-width="1.6" marker-end="url(#m34w)" opacity=".8"/>
+        <text x="372" y="272" font-size="17" font-weight="bold" text-anchor="end">n</text>
+        <text id="ggx-axis" x="40" y="372" class="lab" font-size="15">light directions, in the plane of incidence</text>
+        <rect x="520" y="361" width="200" height="12" rx="2" class="s-m nf" stroke-width="1"/>
+        <rect id="ggx-e" x="520" y="361" width="120" height="12" class="f-p" fill-opacity=".9"/>
+        <rect id="ggx-s" x="640" y="361" width="40" height="12" class="f-o" fill-opacity=".75"/>
+        <rect id="ggx-b" x="680" y="361" width="40" height="12" class="f-m" fill-opacity=".6"/>
+        <text x="510" y="372" class="lab" font-size="14" text-anchor="end">first bounce</text>
+      </svg>
+      <div class="controls">
+        <label>Roughness <output id="ggx-a-out">α = 0.30</output><input id="ggx-a" type="range" min="0.02" max="1" step="0.01" value="0.3" aria-label="GGX roughness alpha"></label>
+        <label><span id="ggx-t-name">View angle</span> <output id="ggx-t-out">45°</output><input id="ggx-t" type="range" min="0" max="89" step="1" value="45" aria-label="Angle of the fixed direction from the normal, in degrees"></label>
+        <button type="button" id="ggx-mode" aria-pressed="false">Fix the light</button>
+        <button type="button" id="ggx-log" aria-pressed="false">Logarithmic scale</button>
+      </div>
+      <p class="readout" id="ggx-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 3.4</span> The GGX lobe with \(\qp{F}=1\) in the plane of incidence: by
+    default \(\qp{f}\cos\theta_i\) over light directions for a fixed view, scaled to its peak, or on a fixed
+    logarithmic scale; at a grazing view a rough lobe peaks short of the mirror direction, where light is less
+    shadowed. Fixing the light instead draws \(\qp{f}\) over view directions, whose peak lies beyond the mirror. The
+    bar splits the light the facets first reflect, which is all of it: what leaves (pink, the albedo \(E\)), what a
+    second facet shadows (orange), and what is reflected into the surface (grey).</figcaption>
+  </figure>
+
+  <h2 id="masking"><span class="sn">3.4</span>Masking and shadowing</h2>
+  <p>The masking function \(\qo{G_1}(\omega,\qr{\mathbf m})\) is the fraction of facets with normal
+  \(\qr{\mathbf m}\) that can be seen from \(\omega\). Whatever it is, it must make the visible facets, projected
+  toward \(\omega\), cover exactly the projected macrosurface: every point of the macrosurface's projection is seen
+  on exactly one facet, so</p>
+  $$\int_\Omega \qo{G_1}(\omega,\qr{\mathbf m})\,\max(0,\omega\cdot\qr{\mathbf m})\,\qr{D}(\qr{\mathbf m})\,
+    \dd\qr{\mathbf m} = \n\cdot\omega. \tag{3.8}$$
+  <p>Seen from straight above, a heightfield hides nothing, \(\qo{G_1} = 1\), and (3.8) is (3.1). Tilt the view and
+  the facets that face it, projected toward it, add up to more than the macrosurface, because some of them lie
+  behind others; \(\qo{G_1}\) is exactly the share that removes the overcount. Figure 3.5 measures this on a
+  profile.</p>
+
+  <figure class="wide" id="fig-3-5">
+    <div class="plate">
+      <svg id="proj-fig" viewBox="0 0 760 330" role="img" aria-label="Interactive. A periodic rough profile, one period highlighted. Rays parallel to a direction omega carry the visible parts of the facets up to a horizontal line, where their projections tile the line without gaps or overlaps; one period's visible facets project to exactly one period's length. Masked parts of facets are dashed, facets turned away from omega are dimmed.">
+        <defs>
+          <marker id="m35g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <clipPath id="proj-clip"><rect x="20" y="0" width="720" height="330"/></clipPath>
+        </defs>
+        <g id="proj-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Direction <output id="proj-t-out">θ = 40°</output><input id="proj-t" type="range" min="0" max="70" step="1" value="40" aria-label="Angle of the projection direction from the normal, in degrees"></label>
+      </div>
+      <p class="readout" id="proj-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 3.5</span> The visible facets, carried along \(\omega\) to a line, tile it
+    exactly once, so one period's visible facets project to one period of the macrosurface: (3.8), measured. At
+    \(\theta = 0\) nothing is masked and it is (3.1). The facets that face \(\omega\) project to more than the
+    macrosurface; the share that is visible is this profile's \(\qo{G_1}\), and the excess is its \(\Lambda\).</figcaption>
+  </figure>
+
+  <p>Smith (<a class="cite" href="#r-smith67">1967</a>) assumed a surface without autocorrelation: a facet's height and normal tell nothing about any
+  other facet's. Then whether a facet is masked depends on \(\qr{\mathbf m}\) only through whether it faces
+  \(\omega\), since what occludes it lies elsewhere, and (3.8) can be solved for the rest. Measure slopes along the
+  azimuth of \(\omega\), let \(P_2\) be the one-dimensional marginal of \(P_{22}\) along it, and let
+  \(\tilde\mu = \cot\theta\) be the slope of \(\omega\) itself. Then (<a class="cite" href="#r-heitz14">Heitz 2014</a>, appendix A)</p>
+  $$\qo{G_1}(\omega,\qr{\mathbf m}) = \frac{\chi^+(\omega\cdot\qr{\mathbf m})}{1+\qo{\Lambda}(\omega)},\qquad
+    \qo{\Lambda}(\omega) = \frac{1}{\tilde\mu}\int_{\tilde\mu}^{\infty}(\tilde m-\tilde\mu)\,P_2(\tilde m)\,\dd\tilde m.
+    \tag{3.9}$$
+  <p>\(\Lambda\) is the expected excess of slopes steeper than the ray, per unit of the ray's own slope: only a facet
+  that rises faster than the ray can block it. For GGX the marginal is \(P_2(\tilde m) =
+  \alpha^2/\big(2(\alpha^2+\tilde m^2)^{3/2}\big)\), and the two pieces of the integral are elementary,
+  \(\int_{\tilde\mu}^\infty \tilde m P_2\,\dd\tilde m = \alpha^2/\big(2\sqrt{\alpha^2+\tilde\mu^2}\big)\) and
+  \(\int_{\tilde\mu}^\infty P_2\,\dd\tilde m = \tfrac12\big(1-\tilde\mu/\sqrt{\alpha^2+\tilde\mu^2}\big)\). So
+  \(\Lambda = \big(\sqrt{\alpha^2+\tilde\mu^2}-\tilde\mu\big)/(2\tilde\mu)\), or with \(\mu = \n\cdot\omega\),</p>
+  $$\qo{\Lambda}(\omega) = \frac{-1+\sqrt{1+\alpha^2\tan^2\theta}}{2} = \frac12\left(\frac{\tau(\omega)}{\mu}-1\right),
+    \qquad \tau(\omega) = \sqrt{\alpha_t^2\omega_t^2+\alpha_b^2\omega_b^2+\omega_n^2}. \tag{3.10}$$
+  <p>For an isotropic surface \(\tau = \sqrt{\mu^2(1-\alpha^2)+\alpha^2}\); for an anisotropic one
+  \(\alpha^2\tan^2\theta\) becomes \((\alpha_t^2\omega_t^2+\alpha_b^2\omega_b^2)/\omega_n^2\), and \(\tau\) is the
+  length \(\omega\) takes when the tangent plane is scaled by the roughness, as in section 3.5. Then
+  \(\qo{G_1} = 2\mu/(\mu+\tau)\).</p>
+
+  <h3>Where a ray escapes</h3>
+  <p>The masking of a single point follows from the same assumption, and it is worth deriving because the joint term
+  below rests on it (<a class="cite" href="#r-walter07">Walter et al. 2007</a>, appendix A). Follow a ray that leaves a point at height \(z\) toward
+  \(\omega\), rising \(\tilde\mu\) per unit of horizontal distance. Let \(C\) be the cumulative distribution of
+  heights and \(P_1\) its density. Where the ray is at height \(h\) and still above the surface, the surface beneath
+  it is, by Smith's assumption, a fresh draw: its height has the density \(P_1/C(h)\) below \(h\). The ray meets it
+  in the next step \(\dd x\) if the surface lies within \((\tilde m-\tilde\mu)\,\dd x\) below the ray and rises
+  faster, \(\tilde m > \tilde\mu\), which has the probability
+  \(\tilde\mu\,\Lambda\,P_1(h)\,\dd x/C(h)\) by (3.9). Per unit of rise, \(\dd h = \tilde\mu\,\dd x\), the ray is
+  stopped at the rate \(\Lambda P_1(h)/C(h)\), and it escapes with probability</p>
+  $$\exp\!\Big(-\Lambda\!\int_z^\infty \frac{P_1(h)}{C(h)}\,\dd h\Big) = C(z)^{\Lambda(\omega)}. \tag{3.11}$$
+  <p>Two things in it are surprising. A point's visibility depends on its height only through its rank \(c = C(z)\),
+  which is uniform on \([0,1]\), so averaging over heights gives \(\int_0^1 c^{\Lambda}\,\dd c = 1/(1+\Lambda)\) for
+  any distribution of heights: masking sees the slopes, never the heights. And the joint term needs nothing more than
+  conditional independence given \(c\), an idea from a first course in probability.</p>
+  <p>Heitz (<a class="cite" href="#r-heitz14">2014</a>) showed that Smith's function satisfies (3.8) exactly, and that it is the exact masking for such a
+  surface, where a facet's normal is independent of whatever occludes it. Real surfaces are continuous and
+  correlated; Smith found his function a good fit to measurements, and numerical studies of random surfaces find its
+  error noticeable only near grazing, where the ray's slope becomes comparable to the surface's own slopes, and there
+  it slightly overestimates the shadowing (<a class="cite" href="#r-bourlier00">Bourlier, Saillard and Berginc 2000</a>). The alternative Cook and
+  Torrance used, the <em id="def-v-cavity">V-cavity</em> model of symmetric grooves, also satisfies (3.8) for its own profile, but it
+  treats each groove as a surface of its own: at grazing angles the facets that face the eye are seen no more than
+  the flat surface would be, as if they had no relief, so it behaves like a normal map rather than a displaced
+  surface, and its glossy highlights there are wrong (Heitz 2014, section 4.2).</p>
+
+  <h3>Two directions</h3>
+  <p>Light must reach a facet and leave it, so the BRDF needs the joint probability \(\qo{G_2}\) of being unshadowed
+  from \(\wi\) and unmasked from \(\wo\). The product \(\qo{G_1}(\wi)\,\qo{G_1}(\wo)\) assumes the two events
+  independent. They are not: a facet seen from one direction is probably high on the surface, and a high facet is
+  probably seen from the other. If, at a given height, the occluders along the two directions are independent, a
+  facet visible from both has probability \(c^{\Lambda(\omega_i)+\Lambda(\omega_o)}\) by (3.11), and averaging over
+  \(c\) gives the <em id="def-height-correlated">height-correlated</em> term, which Ross, Dion and Potvin (<a class="cite" href="#r-ross05">2005</a>) derived for the sea surface:</p>
+  $$\qo{G_2}(\wi,\wo) = \frac{\chi^+(\wi\cdot\qr{\mathbf h})\,\chi^+(\wo\cdot\qr{\mathbf h})}
+    {1+\qo{\Lambda}(\wi)+\qo{\Lambda}(\wo)}. \tag{3.12}$$
+  <p>It costs no more than the product, and it is never below it: \(c^{\Lambda_i}\) and \(c^{\Lambda_o}\) both grow
+  with \(c\), so by Chebyshev's integral inequality the average of their product exceeds the product of their
+  averages. It darkens a rough surface less (figure 3.6).</p>
+  <p>It still neglects the correlation of nearby directions. At \(\wi = \wo\) the facets seen from one are exactly
+  those seen from the other, so the true \(\qo{G_2}\) is \(\qo{G_1}\), the <em>hotspot</em> of retroreflection, and
+  (3.12) overestimates shadowing there; it is accurate when the two directions are far apart (Heitz 2014, section
+  6). Ashikhmin, Premože and Shirley (<a class="cite" href="#r-ashikhmin00">2000</a>) blend the separable form toward the fully correlated one with an
+  empirical factor, and Heitz, Bourlier and Pinel (<a class="cite" href="#r-heitz13">2013</a>) gave an analytic approximation of the directional
+  correlation for Beckmann surfaces, which completes a height-direction-correlated form. Heitz (2014) left a
+  practical form for other distributions, GGX among them, as an open problem.</p>
+
+  <figure class="wide" id="fig-3-6">
+    <div class="plate">
+      <svg id="g2-fig" viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: the masking function G1 against the angle from the normal, for roughness 0.1, 0.3, 0.6 and 1, and for the chosen roughness; each stays near 1 and falls to 0 at the horizon, earlier for rougher surfaces. Right: the joint term G2 with both directions at the same angle, in one of three configurations: on opposite sides of the normal, the same direction, or one direction through the surface; each compares the height-correlated form with the separable product and, where it exists, the exact answer.">
+        <g id="g2-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Roughness <output id="g2-a-out">α = 1.00</output><input id="g2-a" type="range" min="0.05" max="1" step="0.01" value="1" aria-label="GGX roughness alpha"></label>
+        <label>Angle <output id="g2-t-out">θ = 75°</output><input id="g2-t" type="range" min="0" max="89" step="1" value="75" aria-label="Angle of both directions from the normal, in degrees"></label>
+        <button type="button" data-mode="0" aria-pressed="true">Opposite sides</button>
+        <button type="button" data-mode="1" aria-pressed="false">Same direction</button>
+        <button type="button" data-mode="2" aria-pressed="false">Through the surface</button>
+      </div>
+      <p class="readout" id="g2-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 3.6</span> Masking grows toward the horizon and with roughness. With light
+    and eye at equal angles on either side of the normal, the height-correlated \(G_2\) stays above the product of
+    two masking terms: at 75° and \(\alpha = 1\) it is 0.26, the product 0.17. Seen along one direction, the exact
+    answer is \(G_1\) and both forms fall short. Through the surface, heights work against each other and the
+    correct form, (3.22), falls below the product.</figcaption>
+  </figure>
+
+  <h3>The visibility term</h3>
+  <p>For GGX the pieces of (3.7) that do not involve Fresnel combine into one closed form. Write
+  \(\mu_i = \n\cdot\wi\) and \(\mu_o = \n\cdot\wo\). From (3.10), \(1+\Lambda_i+\Lambda_o =
+  \tfrac12\big(\tau_i/\mu_i+\tau_o/\mu_o\big)\), and the <em>visibility term</em> is</p>
+  $$\qo{V} = \frac{\qo{G_2}}{4\mu_i\mu_o} = \frac{1/2}{\mu_i\,\tau_o+\mu_o\,\tau_i},\qquad
+    \qp{f} = \qp{F}\,\qr{D}\,\qo{V}. \tag{3.13}$$
+  <p>The \(\mu_i\mu_o\) in the denominator of the BRDF has cancelled against the masking terms, so the term stays
+  finite unless both cosines vanish at once. It costs two square roots. Real-time engines long used Schlick's form of
+  the separable product with \(k = \alpha/2\), which matches Smith exactly at \(\alpha = 1\) (<a class="cite" href="#r-karis13">Karis 2013</a>);
+  Frostbite moved to (3.13) itself (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>). Dropping both square roots gives a
+  blend, \(\qo{V}\approx \tfrac12/\mathrm{lerp}(2\mu_i\mu_o,\,\mu_i+\mu_o,\,\alpha)\), exact at \(\alpha = 0\) and
+  \(\alpha = 1\), which Hammon (<a class="cite" href="#r-hammon17">2017</a>) proposed and Filament's documentation offers for mobile hardware
+  (<a class="cite" href="#r-guy">Guy and Agopian</a>).</p>
+
+  <h2 id="vndf"><span class="sn">3.5</span>Sampling the visible normals</h2>
+  <p>A path tracer, and a real-time reflection ray, must draw a light direction \(\wi\) for a given view
+  \(\wo\) with a probability close to \(\qp{f}\cos\theta_i\). Drawing facet normals by (3.4), from
+  \(\qr{D}(\qr{\mathbf m})(\n\cdot\qr{\mathbf m})\), and reflecting \(\wo\) about them wastes samples at a grazing
+  view on facets the eye cannot see, and gives the rest large, noisy weights (<a class="cite" href="#r-walter07">Walter et al. 2007</a>). Heitz and
+  d'Eon (<a class="cite" href="#r-heitz14b">2014</a>) drew instead from the <em id="def-distribution-of-visible-normals">distribution of visible normals</em>, the facets as the viewer sees
+  them:</p>
+  $$\qv{D_{\omega_o}}(\qr{\mathbf m}) = \frac{\qo{G_1}(\wo,\qr{\mathbf m})\,\max(0,\wo\cdot\qr{\mathbf m})\,
+    \qr{D}(\qr{\mathbf m})}{\n\cdot\wo}, \tag{3.14}$$
+  <p>a probability density by (3.8). Reflecting \(\wo\) about such a normal, the Jacobian (3.6) gives the density of
+  \(\wi\),</p>
+  $$\qv{p}(\wi) = \frac{\qv{D_{\omega_o}}(\qr{\mathbf h})}{4\,\wo\cdot\qr{\mathbf h}}
+    = \frac{\qo{G_1}(\wo)\,\qr{D}(\qr{\mathbf h})}{4\,\mu_o}, \tag{3.15}$$
+  <p>and the sample's weight \(\qp{f}\cos\theta_i/\qv{p} = \qp{F}\,\qo{G_2}/\qo{G_1}(\wo)\) is never larger than
+  \(\qp{F}\). Every weight lies between 0 and 1: the estimator has no fireflies of its own making.</p>
+
+  <h3>The weak white furnace</h3>
+  <p>Integrate (3.15) over every direction, including those below the surface. By (3.6) the integral over \(\wi\)
+  becomes the integral of (3.14) over \(\qr{\mathbf h}\), which is 1:</p>
+  $$\int_{S^2}\frac{\qo{G_1}(\wo)\,\qr{D}(\qr{\mathbf h})}{4\,\lvert\n\cdot\wo\rvert}\,\dd\wi = 1. \tag{3.16}$$
+  <p>Heitz (<a class="cite" href="#r-heitz14">2014</a>) calls this the <em id="def-weak-white-furnace-test">weak white furnace test</em>: the light a white microsurface reflects at its
+  first bounce is all of the light, for any view and any roughness, so any \(\qr{D}\) and \(\qo{G_1}\) that pass
+  it are consistent with each other, and a pair that fails it is wrong. The BRDF's own albedo,
+  \(E = \int_{H^2}\qp{f}\cos\theta_i\,\dd\wi\), integrates the same density over the upper hemisphere only, with
+  \(\qo{G_2}\) in place of \(\qo{G_1}\), and falls short of 1 by two pieces: what the first bounce sends into the
+  surface, and what a second facet shadows on its way out. Both are light that meets the surface again, the
+  multiple scattering of <a href="04-fresnel-and-energy.html#lost">chapter 4</a>, and the bar of figure 3.4 shows
+  them. At \(\alpha = 1\), seen head on, half the light goes into the surface, 0.19 is shadowed and
+  \(E = 1-\ln 2 \approx 0.31\) leaves. The first piece is also exactly the share of samples a visible-normal
+  sampler wastes, and the last part of this section removes most of it.</p>
+
+  <h3>The stretch, and the mirror ball</h3>
+  <p>Heitz and d'Eon's own routine for GGX was approximate, since it needed a fitted curve. Heitz
+  (<a class="cite" href="#r-heitz18">2018</a>) made the sampling exact and cheap by undoing the squash of section 3.2, after Walter et al.'s sampler for
+  ellipsoids (<a class="cite" href="#r-walter15">2015</a>). Scale the whole configuration by \(\alpha\) along the tangent plane. That
+  divides every slope by \(\alpha\), the view's included, so the view becomes</p>
+  $$\qg{\mathbf v} = \frac{(\alpha_t\,\omega_{o,t},\ \alpha_b\,\omega_{o,b},\ \mu_o)}{\tau_o},$$
+  <p>with \(\tau_o\) of (3.10) the length before normalising, and the microsurface becomes the hemispherical bump of
+  \(\alpha = 1\). A linear map keeps projected areas uniform, and the visible normals of a hemisphere are easy:
+  seen from \(\mathbf v\), every point of the area it covers in projection is equally likely. Sample that, and
+  map the normal back.</p>
+  <p>Dupuy and Benyoub (<a class="cite" href="#r-dupuy23">2023</a>) saw the same distribution another way. A mirror ball lit by parallel light reflects
+  it uniformly in every direction. Run that backwards: if \(\mathbf c\) is uniform on the unit sphere, the normal
+  that reflects \(\mathbf v\) into \(\mathbf c\) is their half vector, and it is a visible normal of the ball. (For
+  unit vectors this is one line: with \(\mathbf h = (\mathbf v+\mathbf c)/\lVert\mathbf v+\mathbf c\rVert\),
+  \(2(\mathbf v\cdot\mathbf h)\,\mathbf h = \mathbf v+\mathbf c\), so the reflection
+  \(2(\mathbf v\cdot\mathbf h)\,\mathbf h-\mathbf v\) is \(\mathbf c\).) Keeping only the upper half of the ball,
+  \(m_n \ge 0\), means \((\mathbf v + \mathbf c)_n \ge 0\), which keeps \(\mathbf c\) on a spherical cap:</p>
+  $$\qr{\mathbf m}_{\text{std}} = \frac{\qg{\mathbf v} + \qy{\mathbf c}}{\lVert\qg{\mathbf v}+\qy{\mathbf c}\rVert},\qquad
+    \qy{\mathbf c}\ \text{uniform on the cap}\ \{c_n \ge -v_n\}. \tag{3.17}$$
+  <p>A point uniform on a spherical cap is two random numbers: an azimuth, and a height uniform between the cap's
+  edge and 1. Geometrically, \(\mathbf v + \mathbf c\) runs over a unit sphere centred on the tip of \(\mathbf v\),
+  the cap is the part of that sphere above the surface, and the visible normals are the directions from the shading
+  point to it (figure 3.7). The cap's area is \(2\pi(1+v_n)\), with \(v_n = \mu_o/\tau_o\).</p>
+
+  <h3>Bounded VNDF sampling</h3>
+  <p>The sampled \(\mathbf c\) is the reflected direction only in the stretched configuration: the light direction
+  \(\wi\) is \(\wo\) reflected about the unstretched normal, and a stretch does not preserve reflection. For
+  reflection, a sample whose \(\wi\) points below the surface contributes nothing, yet costs a ray and counts against
+  the estimate. On a rough surface a sizeable share of the cap does this: at \(\alpha = 1\) and a view along the
+  normal it is half, and Eto and Tokuyoshi (<a class="cite" href="#r-eto23">2023</a>) note that the sampler is then "twice as inefficient as naive
+  uniform sampling on the upper hemisphere". At the same roughness the share falls toward grazing views, to a third
+  at 60° and 8% at 85°. Eto and Tokuyoshi found the lowest point of the cap that can still reflect above the
+  surface. Carried into the
+  stretched configuration through its half vectors, the horizon, the circle of light directions with
+  \(\omega_n = 0\), becomes a closed curve on the sphere of \(\mathbf c\), and its lowest point bounds the cap from
+  below at \(c_n \ge -k\,v_n\), with</p>
+  $$k = \frac{(1-\hat\alpha^2)\,\sigma^2}{\sigma^2+\hat\alpha^2\,\mu_o^2},\qquad
+    \sigma = 1+\sqrt{\omega_{o,t}^2+\omega_{o,b}^2},\qquad \hat\alpha = \min(\alpha_t,\alpha_b,1), \tag{3.18}$$
+  <p>where \(\omega_{o,\cdot}\) are the components of the unstretched view direction. For an isotropic surface with
+  \(\alpha \le 1\) the bound is tight: it is the infimum of the region that reflects above the surface, so it cuts
+  away no useful sample. For an anisotropic one, taking the smaller roughness makes it conservative. Only the
+  height range of the cap changes, from \(1+v_n\) to \(1+k\,v_n\), so the density rises by their ratio,
+  \((\mu_o+\tau_o)/(k\mu_o+\tau_o)\), and the density of the sampled light direction becomes</p>
+  $$\qv{p}(\wi) = \frac{\qr{D}(\qr{\mathbf h})}{2\,(k\,\mu_o + \tau_o)}, \tag{3.19}$$
+  <p>where the unbounded sampler, \(k = 1\), gives back (3.15) through \(\qo{G_1}(\wo) = 2\mu_o/(\mu_o+\tau_o)\).
+  The change costs a square root and a division in the sampler and in its density, and it never adds variance:
+  every sample removed was one that contributed zero, and the density of the rest rises in proportion.</p>
+  <p>Tight is not the same as free of waste. The region that reflects above the surface is not a cap, so samples
+  above the raised edge can still reflect below the surface and are discarded as before; Eto and Tokuyoshi leave "a
+  sampling method that completely avoids occluded reflection vectors" to future work. At \(\alpha = 1\) the bound is
+  \(c_n \ge 0\) and removes all the waste, and so it does for a view along the normal at any roughness, where the
+  region is a cap by symmetry; in between it removes most of it. At \(\alpha = 0.6\) and a view 30° from the normal,
+  25% of the full cap's samples are wasted and 5.7% of the bounded cap's (figure 3.7). A journal version gives the
+  derivation in full and shows that the bound also suppresses fireflies in the energy-compensated GGX lobes of
+  <a href="04-fresnel-and-energy.html#lost">chapter 4</a> (<a class="cite" href="#r-tokuyoshi24">Tokuyoshi and Eto 2024</a>).</p>
+
+  <figure class="wide" id="fig-3-7">
+    <div class="plate">
+      <svg id="bv-fig" viewBox="0 0 760 390" role="img" aria-label="Interactive, two panels. Left, the stretched configuration seen from the side: a unit sphere centred on the tip of the view vector, its part above the surface being the cap of samples, with a raised line marking the bounded cap's lower edge and a dashed closed curve, the image of the horizon, touching that line at its lowest point. Sample points are violet where their reflection leaves above the surface and grey where it goes below. Right, the same samples as light directions on a circle of directions around the shading point: the grey ones lie below the surface.">
+        <defs>
+          <marker id="m37g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="m37y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="m37r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+          <marker id="m37w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <g id="bv-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label>Roughness <output id="bv-a-out">α = 0.60</output><input id="bv-a" type="range" min="0.05" max="1" step="0.01" value="0.6" aria-label="GGX roughness alpha"></label>
+        <label><span>View angle</span> <output id="bv-t-out">30°</output><input id="bv-t" type="range" min="0" max="85" step="1" value="30" aria-label="View angle from the normal, in degrees"></label>
+        <button type="button" id="bv-mode" aria-pressed="false">Bounded cap</button>
+      </div>
+      <p class="readout" id="bv-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 3.7</span> A visible normal is the half vector of the view \(\mathbf v\)
+    and a direction \(\mathbf c\) uniform on a spherical cap, shown here from the side with the same 400 random
+    numbers in both modes. Bounded sampling raises the cap's lower edge to the lowest point from which a reflection
+    can still leave above the surface, the bottom of the horizon's image, so no sample is drawn from the band below
+    it, where every one would be wasted; a sample above the edge can still reflect below the surface and is
+    discarded as before.</figcaption>
+  </figure>
+
+  <p>When the shading normal faces away from the view, \(\mu_o \le 0\), which a normal map or interpolated normals
+  can produce but a true surface cannot, the visible normals no longer integrate to 1 under the usual
+  normalisation, and dividing by it brightens the image; Tokuyoshi (<a class="cite" href="#r-tokuyoshi21">2021</a>) gives the right normalisation,
+  and the bounded method falls back to the full cap with that density. Shading normals break the model more deeply:
+  they do not conserve energy and make scattering non-symmetric (<a class="cite" href="#r-veach97">Veach 1997</a>, section 5.3). Schüssler et al.
+  (<a class="cite" href="#r-schussler17">2017</a>) make a normal map itself a microsurface, so that path tracing stays robust.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Nothing here is approximate in itself, but the bounded
+    density (3.19) is only valid for reflection. A material that can also refract through the same lobe must use
+    the full cap, and every multiple importance sampling weight (<a href="08-path-tracing.html#mis">chapter 8</a>)
+    must use the density of the sampler that actually ran.</p>
+  </div>
+
+  <h2 id="refraction"><span class="sn">3.6</span>Rough refraction</h2>
+  <p>Glass, water and varnish transmit as well as reflect, and a rough interface blurs what it transmits.
+  Walter et al. (<a class="cite" href="#r-walter07">2007</a>) extended the microfacet model to refraction. If the media on the two sides have indices of
+  refraction \(\eta_i\) and \(\eta_o\), Snell's law at a facet says that the tangential parts of
+  \(\eta_i\wi\) and \(\eta_o\wo\) cancel, so the facet that refracts \(\wi\) into \(\wo\) has the
+  <em id="def-generalised-half-vector">generalised half vector</em></p>
+  $$\qr{\mathbf h_t} = -\frac{\eta_i\wi+\eta_o\wo}{\lVert\eta_i\wi+\eta_o\wo\rVert} \tag{3.20}$$
+  <p>(figure 3.8). Its Jacobian replaces (3.6): \(\lVert\partial\qr{\mathbf h_t}/\partial\wo\rVert =
+  \eta_o^2\,\lvert\wo\cdot\qr{\mathbf h_t}\rvert/(\eta_i\,\wi\cdot\qr{\mathbf h_t}+\eta_o\,\wo\cdot\qr{\mathbf h_t})^2\),
+  and the same counting argument as in section 3.3 gives the BTDF:</p>
+  $$\qp{f_t}(\wi,\wo) = \frac{\lvert\wi\cdot\qr{\mathbf h_t}\rvert\,\lvert\wo\cdot\qr{\mathbf h_t}\rvert}
+    {\lvert\n\cdot\wi\rvert\,\lvert\n\cdot\wo\rvert}\;
+    \frac{\eta_o^2\,\big(1-\qp{F}(\wi\cdot\qr{\mathbf h_t})\big)\,\qo{G_2}(\wi,\wo)\,\qr{D}(\qr{\mathbf h_t})}
+    {\big(\eta_i\,\wi\cdot\qr{\mathbf h_t}+\eta_o\,\wo\cdot\qr{\mathbf h_t}\big)^2}. \tag{3.21}$$
+
+  <figure class="wide" id="fig-3-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="An interface between two media of indices eta i above and eta o below. A tilted red facet at the centre has normal h t. The light direction omega i points up and to the left, the transmitted direction omega o points down and to the right. Placing eta i omega i and eta o omega o head to tail gives a sum that points straight against h t.">
+        <defs>
+          <marker id="m38y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-y"/></marker>
+          <marker id="m38g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-g"/></marker>
+          <marker id="m38r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+          <marker id="m38w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <rect x="20" y="170" width="440" height="118" class="f-b" fill-opacity=".07"/>
+        <path d="M20 170H460" class="ax" stroke-width="1.2" stroke-dasharray="6 6"/>
+        <path d="M500 30V270" class="grid" stroke-width="1"/>
+        <text x="50" y="120" class="m" font-size="22">η<tspan font-size="14" dy="5">i</tspan></text>
+        <text x="50" y="246" class="m" font-size="22">η<tspan font-size="14" dy="5">o</tspan></text>
+        <path d="M120 170V104" class="s-w" stroke-width="1.6" marker-end="url(#m38w)" opacity=".7"/>
+        <text x="128" y="112" font-size="17" font-weight="bold">n</text>
+        <path d="M236 186L364 154" class="s-r" stroke-width="5" stroke-linecap="round"/>
+        <path d="M300 170L278.9 85.6" class="s-r" stroke-width="2.2" marker-end="url(#m38r)"/>
+        <text x="287" y="80" class="m t-r" font-size="19">h<tspan font-size="13" dy="4">t</tspan></text>
+        <path d="M300 170L222 83.3" class="s-y" stroke-width="2.4" marker-end="url(#m38y)"/>
+        <text x="212" y="80" class="m t-y" font-size="19" text-anchor="end">ω<tspan font-size="13" dy="4">i</tspan></text>
+        <path d="M300 170L361.4 267.4" class="s-g" stroke-width="2.4" marker-end="url(#m38g)"/>
+        <text x="372" y="276" class="m t-g" font-size="19">ω<tspan font-size="13" dy="4">o</tspan></text>
+        <text x="620" y="290" class="lab" font-size="15" text-anchor="middle">the same vectors, head to tail</text>
+        <path d="M603.1 42.1L636.9 177.9" class="s-r" stroke-width="1.2" stroke-dasharray="2 5" opacity=".8"/>
+        <path d="M620 110L548.6 30.8" class="s-y" stroke-width="2.2" marker-end="url(#m38y)"/>
+        <text x="574" y="96" class="t-y" font-size="15" text-anchor="end"><tspan class="m">η</tspan><tspan font-size="11" dy="3">i</tspan><tspan dy="-3"> </tspan><tspan class="m">ω</tspan><tspan font-size="11" dy="3">i</tspan></text>
+        <path d="M546.4 28.3L632.6 165.1" class="s-g" stroke-width="2.2" marker-end="url(#m38g)"/>
+        <text x="614" y="60" class="t-g" font-size="15"><tspan class="m">η</tspan><tspan font-size="11" dy="3">o</tspan><tspan dy="-3"> </tspan><tspan class="m">ω</tspan><tspan font-size="11" dy="3">o</tspan></text>
+        <path d="M620 110L633.7 165" class="s-r" stroke-width="2.4" marker-end="url(#m38r)"/>
+        <text x="646" y="168" class="t-r" font-size="15">the sum,</text>
+        <text x="646" y="188" class="t-r" font-size="15">along <tspan class="m">−h</tspan><tspan font-size="11" dy="3">t</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 3.8</span> The facet that refracts \(\wi\) into \(\wo\) has the normal
+    \(\mathbf h_t\), opposite to \(\eta_i\wi+\eta_o\wo\): Snell's law written as a sum of vectors whose
+    tangential parts cancel.</figcaption>
+  </figure>
+
+  <h3>Masking through the surface</h3>
+  <p>The \(\qo{G_2}\) of (3.21) cannot be (3.12) as written. For a refracted pair \(\wo\) lies on the far side of the
+  facet, so \(\wo\cdot\qr{\mathbf h_t} < 0\) and the factor \(\chi^+(\wo\cdot\qr{\mathbf h_t})\) would make the BTDF
+  zero everywhere. Each \(\chi^+(\omega\cdot\qr{\mathbf h_t})\) becomes Walter et al.'s sidedness test,
+  \(\chi^+\big((\omega\cdot\qr{\mathbf h_t})/(\omega\cdot\n)\big)\): a direction must see the facet from the same
+  side as it sees the macrosurface. The height average changes too. Seen from below, by the argument of (3.11) with
+  heights reversed, a point at rank \(c\) is visible with probability \((1-c)^{\Lambda(\omega)}\): a deep point is
+  easy to see from below. Light that crosses the surface must be seen from above by \(\wi\) and from below by
+  \(\wo\), and with the same independence at a given height,</p>
+  $$\qo{G_2}(\wi,\wo) = \chi^+\!\Big(\tfrac{\wi\cdot\qr{\mathbf h_t}}{\wi\cdot\n}\Big)\,
+    \chi^+\!\Big(\tfrac{\wo\cdot\qr{\mathbf h_t}}{\wo\cdot\n}\Big)
+    \int_0^1 c^{\Lambda(\omega_i)}(1-c)^{\Lambda(\omega_o)}\,\dd c
+    = \chi^+\chi^+\,\mathrm B\big(1+\Lambda(\omega_i),\,1+\Lambda(\omega_o)\big), \tag{3.22}$$
+  <p>the Beta function, with \(\Lambda\) of each direction measured from its own side of the surface. It is the
+  height-correlated term for transmission of Pinel, Bourlier and Saillard (<a class="cite" href="#r-pinel05">2005</a>), which Heitz et al.
+  (<a class="cite" href="#r-heitz16">2016</a>, appendix A) derive in just this way. Now one factor
+  grows with \(c\) and the other falls, and Chebyshev's inequality turns around: the heights work against each other,
+  and the joint visibility falls below the separable product that Walter et al. used. At
+  \(\Lambda_i = \Lambda_o = 1\) the three forms give \(\tfrac16\) for (3.22), \(\tfrac14\) for the product and
+  \(\tfrac13\) for (3.12) misapplied; at \(\alpha = 1\) with both directions at 75°, 0.082, 0.169 and 0.259. The
+  reflection form overstates rough transmission there threefold.</p>
+  <p>The factor \(\eta_o^2\) of (3.21) is not a detail. Radiance divided by the square of the index is what stays
+  constant along a ray across media, so light entering glass from air is \(1.5^2 = 2.25\) times brighter in
+  radiance, less what Fresnel reflects, as its solid angle is squeezed (figure 3.9). The BTDF is therefore not
+  reciprocal, \(\qp{f_t}(\wi,\wo)/\eta_o^2 = \qp{f_t}(\wo,\wi)/\eta_i^2\) (Walter et al. 2007; <a class="cite" href="#r-veach97">Veach 1997</a>,
+  (5.14)), and a renderer must keep its arguments in the order light travels, \(\wi\) always on the side the light
+  comes from. A path traced from the camera carries radiance: it draws \(\wi\) for a given \(\wo\), and at each
+  crossing what it carries picks up the factor \((\eta_o/\eta_i)^2\). A particle traced from the light carries
+  power, which a refraction does not concentrate: it draws \(\wo\) for a given \(\wi\), the solid angle it can leave
+  in changes by the inverse factor, and the two cancel, so its weight crosses unscaled. Veach (1997, section 5.2)
+  writes the particle's rule as an adjoint BTDF that lacks the factor; Walter et al. (2007) hold that one set of
+  equations serves radiance and importance alike. Both give the same light. Along a path that enters an object and
+  leaves it the factors cancel; they show when the light and the camera sit in different media, a lamp under water
+  seen from the air for instance (Veach 1997, section 5.2).</p>
+
+  <figure class="wide" id="fig-3-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 320" role="img" aria-label="A narrow beam of light from the upper left, spanning directions from 40 to 60 degrees from the normal, converges on a point of a flat interface between air and glass of index 1.5. Below the interface the refracted beam spans only 25 to 35 degrees: half the width in the plane, and two thirds across it. The same power through the same area in a smaller projected solid angle means a higher radiance, by the square of the index.">
+        <rect x="20" y="170" width="440" height="140" class="f-b" fill-opacity=".07"/>
+        <path d="M20 170H460" class="ax" stroke-width="1.2" stroke-dasharray="6 6"/>
+        <path d="M230 170V60" class="s-w" stroke-width="1.2" stroke-dasharray="3 5" opacity=".6"/>
+        <path d="M230 170V290" class="s-w" stroke-width="1.2" stroke-dasharray="3 5" opacity=".6"/>
+        <path d="M230.0 170.0L133.6 55.1L129.6 58.5L125.8 62.1L122.1 65.8L118.5 69.6L115.1 73.6L111.8 77.7L108.6 81.8L105.6 86.1L102.8 90.5L100.1 95.0Z" class="f-y" fill-opacity=".16"/>
+        <path d="M230.0 170.0L294.3 305.5L296.6 304.4L298.9 303.2L301.2 302.0L303.5 300.8L305.7 299.5L307.9 298.2L310.1 296.8L312.3 295.4L314.5 294.0L316.6 292.5Z" class="f-g" fill-opacity=".18"/>
+        <g class="s-y" stroke-width="1.6">
+          <path d="M133.6 55.1L230 170"/><path d="M100.1 95.0L230 170"/>
+        </g>
+        <path d="M115.1 73.6L230 170" class="s-y" stroke-width="1" stroke-dasharray="3 4" opacity=".7"/>
+        <g class="s-g" stroke-width="1.6">
+          <path d="M230 170L294.3 305.5"/><path d="M230 170L316.6 292.5"/>
+        </g>
+        <path d="M230 170L306.6 299.0" class="s-g" stroke-width="1" stroke-dasharray="3 4" opacity=".7"/>
+        <text x="50" y="120" class="m" font-size="22">η<tspan font-size="14" dy="5">i</tspan><tspan dy="-5" font-size="18" class="lab"> = 1</tspan></text>
+        <text x="50" y="246" class="m" font-size="22">η<tspan font-size="14" dy="5">o</tspan><tspan dy="-5" font-size="18" class="lab"> = 1.5</tspan></text>
+        <text x="100" y="45" class="t-y" font-size="15">40° to 60°</text>
+        <text x="330" y="270" class="t-g" font-size="15">25.4° to 35.3°</text>
+        <path d="M500 30V290" class="grid" stroke-width="1"/>
+        <g font-size="15">
+          <text x="520" y="70" class="lab">in the plane, the beam's width</text>
+          <text x="520" y="92"><tspan class="t-y">20°</tspan> becomes <tspan class="t-g">9.9°</tspan></text>
+          <text x="520" y="132" class="lab">across the plane</text>
+          <text x="520" y="154">× sin <tspan class="m">θ</tspan><tspan font-size="11" dy="3">o</tspan><tspan dy="-3"> / sin </tspan><tspan class="m">θ</tspan><tspan font-size="11" dy="3">i</tspan><tspan dy="-3"> = 2/3</tspan></text>
+          <text x="520" y="194" class="lab">projected solid angle</text>
+          <text x="520" y="216">× (<tspan class="m">η</tspan><tspan font-size="11" dy="3">i</tspan><tspan dy="-3"> / </tspan><tspan class="m">η</tspan><tspan font-size="11" dy="3">o</tspan><tspan dy="-3">)² = 0.44</tspan></text>
+          <text x="520" y="256" class="lab">so the radiance</text>
+          <text x="520" y="278" class="t-b">× (<tspan class="m">η</tspan><tspan font-size="11" dy="3">o</tspan><tspan dy="-3"> / </tspan><tspan class="m">η</tspan><tspan font-size="11" dy="3">i</tspan><tspan dy="-3">)² = 2.25, less Fresnel</tspan></text>
+        </g>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 3.9</span> A beam entering glass. The same power crosses the same patch
+    into a narrower cone: \(\eta_i^2\cos\theta_i\,\dd\omega_i = \eta_o^2\cos\theta_o\,\dd\omega_o\), so radiance grows
+    by \((\eta_o/\eta_i)^2\), and the BTDF that carries radiance must carry that factor, while a particle that
+    carries power must not.</figcaption>
+  </figure>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Every renderer evaluates one surface model, so the same GGX lobes with
+    height-correlated masking serve the rasterised frame, its ray-traced reflections and the path tracer. Glass is a
+    rough refraction lobe under the reflection, from either side of a solid or straight through a thin wall. In the
+    real-time frame, what lies behind glass is found by ray tracing through both of its surfaces and blurred by their
+    roughness.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">3.7</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> GGX has been the default distribution since Walter et al. (<a class="cite" href="#r-walter07">2007</a>) and Burley's
+  (<a class="cite" href="#r-burley12">2012</a>) adoption of it at Disney; Unreal (<a class="cite" href="#r-karis13">Karis 2013</a>; <a class="cite" href="#r-hillaire23">Hillaire and de Rousiers 2023</a>) and Frostbite
+  (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>) ship it, and OpenPBR Surface specifies it. Table 3.2 lays out each
+  piece's lineage. Where GGX's tail is too short for a measured material (<a class="cite" href="#r-heitz14">Heitz 2014</a>, section 7), one answer adds
+  a parameter to the tail, Burley's GTR family or the Student-t distribution of Ribardière et al.
+  (<a class="cite" href="#r-ribardiere17">2017</a>), which spans GGX and Beckmann; the other keeps GGX and adds a second, wider lobe. Barla,
+  Pacanowski and Vangorp (<a class="cite" href="#r-barla18">2018</a>) give such a pair of lobes perceptual controls for the haze they make,
+  and Unreal's Substrate mixes a second GGX lobe into the first with such a control (Hillaire and de Rousiers
+  2023). Substrate also offers glints, which converge to one GGX lobe as a pixel's
+  footprint takes in more of them. Beyond analytic lobes, measured materials are acquired through
+  parameterisations that adapt to each one (<a class="cite" href="#r-dupuy18">Dupuy and Jakob 2018</a>), and learned appearance models now run in
+  real time (<a class="cite" href="#r-zeltner24">Zeltner et al. 2024</a>).</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 3.2. The pieces of a microfacet lobe, from the first published form to the current one, and
+      the one OHAO takes.</caption>
+      <thead><tr><th>Piece</th><th>Lineage</th><th>OHAO</th></tr></thead>
+      <tbody>
+        <tr><td>Distribution</td><td>Beckmann (1963), in Cook and Torrance (1982) → Trowbridge–Reitz (1975), as
+        GGX (Walter et al. 2007) → tail parameters: GTR (Burley 2012), STD (Ribardière et al. 2017); skewed
+        ellipsoids (Walter et al. 2015); glinty distributions (2016–2025)</td><td>GGX, \(\alpha = r^2\), OpenPBR's
+        anisotropy</td></tr>
+        <tr><td>Masking</td><td>V-cavities (Cook and Torrance 1982) → separable Smith (Walter et al. 2007) →
+        height-correlated (Ross et al. 2005; Heitz 2014); the correlation of nearby directions blended in
+        empirically (Ashikhmin et al. 2000) or, for Beckmann, approximated analytically (Heitz, Bourlier and Pinel
+        2013)</td><td>Height-correlated Smith, (3.13)</td></tr>
+        <tr><td>Sampling</td><td>\(\qr{D}\cos\theta_m\) (Walter et al. 2007) → visible normals (Heitz and d'Eon 2014)
+        → by projecting an ellipsoid (Heitz 2018) → by spherical caps (Dupuy and Benyoub 2023) → by bounded caps
+        (Eto and Tokuyoshi 2023; Tokuyoshi and Eto 2024)</td><td>Bounded caps for reflection</td></tr>
+        <tr><td>Refraction</td><td>Walter et al. (2007), with separable masking or, through the surface, the
+        height-correlated (3.22) (Pinel et al. 2005; Heitz et al. 2016)</td><td>Walter et al.'s rough refraction</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>What OHAO takes.</em> GGX with \(\alpha = r^2\) and OpenPBR's anisotropy; height-correlated Smith masking in
+  its exact closed form (3.13); bounded VNDF sampling for reflection, with its own density in every MIS weight;
+  Walter et al.'s rough refraction. The real-time reflection ray draws its direction from the same lobe. Where
+  lighting is baked, the reflection reads fixed points of the lobe rather than random ones, so the frame holds still
+  (<a href="11-indirect-light.html#reflections">chapter 11</a>).</p>
+  <p><em>What it leaves out, and why each.</em> Beckmann: its tail is shorter than that of the rough glass GGX was made to fit
+  (Walter et al. 2007), and its \(\Lambda\) needs the error function. The tail-adjustable distributions: see below.
+  V-cavities: they behave like a normal map at grazing angles (Heitz 2014). Separable masking: less accurate than
+  (3.12) at the same cost. The unbounded cap: for reflection it is never better than the bounded one. Multiple
+  scattering between facets is not traced; <a href="04-fresnel-and-energy.html">chapter 4</a> puts its energy back in
+  closed form.</p>
+  <p><em>Why.</em> GGX is not the best fit to every measured material, and a distribution with a free tail can match
+  some that it cannot. The choice is made on the whole book rather than on one fit. GGX is the distribution for which
+  every step of this chapter closes: it normalises in one line, its \(\Lambda\) is one square root, it is the normals
+  of an ellipsoid, so its visible normals are sampled exactly through the hemisphere, the spherical cap and the
+  bound, and its visibility term (3.13) cancels the cosines. The later chapters build on it: the energy tables of
+  <a href="04-fresnel-and-energy.html#tables">chapter 4</a>, the fitted lobes of
+  <a href="09-area-lights.html#ltc">chapter 9</a> and the roughness filtering of
+  <a href="16-specular-aa.html">chapter 16</a> are all made for GGX, and OpenPBR fixes it, so a material means the
+  same in every tool that reads it. The refutation is the tail, and it does not hold: a free tail gives up the
+  ellipsoid, and with it the exact sampler and the cap, and GTR's Smith masking was not available when Burley used it
+  (Heitz 2014, section 7); where a longer tail is wanted, a second GGX lobe gives it and keeps every closed form.</p>
+  <p>The height-correlated term accounts for the correlation through height at the separable form's cost; it is
+  accurate when light and view are far apart and overestimates shadowing as they approach, where a practical
+  direction-correlated form for GGX was left open (Heitz 2014). Bounded sampling removes only samples that contribute
+  nothing, so it cannot add variance, for a square root and a division; where the real-time reflection draws a
+  random direction, it draws it with the path tracer's sampler, so a difference between the two is not a difference
+  in how the lobe is sampled.</p>
+  <p>Each of these choices can be checked against a closed form, as the referee of
+  <a href="02-rendering-equation.html#referee">chapter 2</a> asks: the weak white furnace (3.16) must give 1 for every
+  view and roughness, and the full white furnace must give 1 once <a href="04-fresnel-and-energy.html">chapter 4</a> has put back the light that meets a
+  second facet.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-openpbr">Academy Software Foundation. 2026. OpenPBR Surface specification, version 1.1.2, 2026-10-28. <a href="https://academysoftwarefoundation.github.io/OpenPBR/">Specification</a>.</li>
+      <li id="r-ashikhmin00">Michael Ashikhmin, Simon Premože and Peter Shirley. 2000. A microfacet-based BRDF generator. <i>Proceedings of SIGGRAPH 2000</i>, 65–74. <a href="https://doi.org/10.1145/344779.344814">doi:10.1145/344779.344814</a>.</li>
+      <li id="r-barla18">Pascal Barla, Romain Pacanowski and Peter Vangorp. 2018. A composite BRDF model for hazy gloss. <i>Computer Graphics Forum</i> 37(4), 55–66, Eurographics Symposium on Rendering 2018. <a href="https://doi.org/10.1111/cgf.13475">doi:10.1111/cgf.13475</a>.</li>
+      <li id="r-beckmann63">Petr Beckmann and André Spizzichino. 1963. <i>The Scattering of Electromagnetic Waves from Rough Surfaces.</i> Pergamon Press.</li>
+      <li id="r-bitterli22">Benedikt Bitterli and Eugene d'Eon. 2022. A position-free path integral for homogeneous slabs and multiple scattering on Smith microfacets. <i>Computer Graphics Forum</i> 41(4), 93–104, Eurographics Symposium on Rendering 2022. <a href="https://doi.org/10.1111/cgf.14589">doi:10.1111/cgf.14589</a>.</li>
+      <li id="r-bourlier00">C. Bourlier, J. Saillard and G. Berginc. 2000. Effect of correlation between shadowing and shadowed points on the Wagner and Smith monostatic one-dimensional shadowing functions. <i>IEEE Transactions on Antennas and Propagation</i> 48(3), 437–446. <a href="https://doi.org/10.1109/8.841905">doi:10.1109/8.841905</a>.</li>
+      <li id="r-burley12">Brent Burley. 2012. Physically-based shading at Disney. <i>SIGGRAPH 2012 course: Practical Physically Based Shading in Film and Game Production.</i> <a href="https://blog.selfshadow.com/publications/s2012-shading-course/">Course page</a>.</li>
+      <li id="r-chermain21">Xavier Chermain, Simon Lucas, Basile Sauvage, Jean-Michel Dischler and Carsten Dachsbacher. 2021. Real-time geometric glint anti-aliasing with normal map filtering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 4(1). <a href="https://doi.org/10.1145/3451257">doi:10.1145/3451257</a>.</li>
+      <li id="r-cook82">Robert L. Cook and Kenneth E. Torrance. 1982. A reflectance model for computer graphics. <i>ACM Transactions on Graphics</i> 1(1), 7–24. <a href="https://doi.org/10.1145/357290.357293">doi:10.1145/357290.357293</a>.</li>
+      <li id="r-deliot23">Thomas Deliot and Laurent Belcour. 2023. Real-time rendering of glinty appearances using distributed binomial laws on anisotropic grids. <i>Computer Graphics Forum</i> 42(8), High-Performance Graphics 2023. <a href="https://doi.org/10.1111/cgf.14866">doi:10.1111/cgf.14866</a>.</li>
+      <li id="r-dupuy18">Jonathan Dupuy and Wenzel Jakob. 2018. An adaptive parameterization for efficient material acquisition and rendering. <i>ACM Transactions on Graphics</i> 37(6), SIGGRAPH Asia 2018. <a href="https://doi.org/10.1145/3272127.3275059">doi:10.1145/3272127.3275059</a>.</li>
+      <li id="r-dupuy23">Jonathan Dupuy and Anis Benyoub. 2023. Sampling visible GGX normals with spherical caps. <i>Computer Graphics Forum</i> 42(8), High-Performance Graphics 2023. <a href="https://doi.org/10.1111/cgf.14867">doi:10.1111/cgf.14867</a>; <a href="https://arxiv.org/abs/2306.05044">arXiv:2306.05044</a>.</li>
+      <li id="r-eto23">Kenta Eto and Yusuke Tokuyoshi. 2023. Bounded VNDF sampling for Smith–GGX reflections. <i>SIGGRAPH Asia 2023 Technical Communications.</i> <a href="https://doi.org/10.1145/3610543.3626163">doi:10.1145/3610543.3626163</a>; <a href="https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf">PDF</a>.</li>
+      <li id="r-guy">Romain Guy and Mathias Agopian. Physically based rendering in Filament. Google, online documentation. <a href="https://google.github.io/filament/Filament.md.html">google.github.io/filament</a>.</li>
+      <li id="r-hammon17">Earl Hammon, Jr. 2017. PBR diffuse lighting for GGX+Smith microsurfaces. <i>Game Developers Conference 2017.</i> <a href="https://gdcvault.com/play/1024478/PBR-Diffuse-Lighting-for-GGX">GDC Vault</a>.</li>
+      <li id="r-heitz13">Eric Heitz, Christophe Bourlier and Nicolas Pinel. 2013. Correlation effect between transmitter and receiver azimuthal directions on the illumination function from a random rough surface. <i>Waves in Random and Complex Media</i> 23(3), 318–335. <a href="https://doi.org/10.1080/17455030.2013.822611">doi:10.1080/17455030.2013.822611</a>.</li>
+      <li id="r-heitz14">Eric Heitz. 2014. Understanding the masking-shadowing function in microfacet-based BRDFs. <i>Journal of Computer Graphics Techniques</i> 3(2). <a href="https://jcgt.org/published/0003/02/03/">jcgt.org</a>.</li>
+      <li id="r-heitz14b">Eric Heitz and Eugene d'Eon. 2014. Importance sampling microfacet-based BSDFs using the distribution of visible normals. <i>Computer Graphics Forum</i> 33(4), 103–112, Eurographics Symposium on Rendering 2014. <a href="https://doi.org/10.1111/cgf.12417">doi:10.1111/cgf.12417</a>.</li>
+      <li id="r-heitz15">Eric Heitz, Jonathan Dupuy, Cyril Crassin and Carsten Dachsbacher. 2015. The SGGX microflake distribution. <i>ACM Transactions on Graphics</i> 34(4), SIGGRAPH 2015. <a href="https://doi.org/10.1145/2766988">doi:10.1145/2766988</a>.</li>
+      <li id="r-heitz16">Eric Heitz, Johannes Hanika, Eugene d'Eon and Carsten Dachsbacher. 2016. Multiple-scattering microfacet BSDFs with the Smith model. <i>ACM Transactions on Graphics</i> 35(4), SIGGRAPH 2016. <a href="https://doi.org/10.1145/2897824.2925943">doi:10.1145/2897824.2925943</a>.</li>
+      <li id="r-heitz18">Eric Heitz. 2018. Sampling the GGX distribution of visible normals. <i>Journal of Computer Graphics Techniques</i> 7(4). <a href="https://jcgt.org/published/0007/04/01/">jcgt.org</a>.</li>
+      <li id="r-hillaire23">Sébastien Hillaire and Charles de Rousiers. 2023. Authoring materials that matters: Substrate in Unreal Engine 5. <i>SIGGRAPH 2023 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2023/index.html">Course page</a>.</li>
+      <li id="r-holzschuch17">Nicolas Holzschuch and Romain Pacanowski. 2017. A two-scale microfacet reflectance model combining reflection and diffraction. <i>ACM Transactions on Graphics</i> 36(4), SIGGRAPH 2017. <a href="https://doi.org/10.1145/3072959.3073621">doi:10.1145/3072959.3073621</a>.</li>
+      <li id="r-karis13">Brian Karis. 2013. Real shading in Unreal Engine 4. <i>SIGGRAPH 2013 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2013-shading-course/">Course page</a>.</li>
+      <li id="r-kemppinen25">Pauli Kemppinen, Loïs Paulin, Théo Thonat, Jean-Marc Thiery, Jaakko Lehtinen and Tamy Boubekeur. 2025. Evaluating and sampling glinty NDFs in constant time. <i>ACM Transactions on Graphics</i> 44(6), SIGGRAPH Asia 2025. <a href="https://doi.org/10.1145/3763282">doi:10.1145/3763282</a>.</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to physically based rendering. <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">Course page</a>.</li>
+      <li id="r-neyret98">Fabrice Neyret. 1998. Modeling, animating, and rendering complex scenes using volumetric textures. <i>IEEE Transactions on Visualization and Computer Graphics</i> 4(1), 55–70. <a href="https://doi.org/10.1109/2945.675652">doi:10.1109/2945.675652</a>.</li>
+      <li id="r-pinel05">Nicolas Pinel, Christophe Bourlier and Joseph Saillard. 2005. Energy conservation of the scattering from one-dimensional random rough surfaces in the high-frequency limit. <i>Optics Letters</i> 30(15), 2007–2009. <a href="https://doi.org/10.1364/OL.30.002007">doi:10.1364/OL.30.002007</a>.</li>
+      <li id="r-ribardiere17">Mickaël Ribardière, Benjamin Bringier, Daniel Meneveaux and Lionel Simonot. 2017. STD: Student's t-distribution of slopes for microfacet based BSDFs. <i>Computer Graphics Forum</i> 36(2), 421–429, Eurographics 2017. <a href="https://doi.org/10.1111/cgf.13137">doi:10.1111/cgf.13137</a>.</li>
+      <li id="r-ross05">Vincent Ross, Denis Dion and Guy Potvin. 2005. Detailed analytical approach to the Gaussian surface bidirectional reflectance distribution function specular component applied to the sea surface. <i>Journal of the Optical Society of America A</i> 22(11), 2442–2453. <a href="https://doi.org/10.1364/JOSAA.22.002442">doi:10.1364/JOSAA.22.002442</a>.</li>
+      <li id="r-schussler17">Vincent Schüssler, Eric Heitz, Johannes Hanika and Carsten Dachsbacher. 2017. Microfacet-based normal mapping for robust Monte Carlo path tracing. <i>ACM Transactions on Graphics</i> 36(6), SIGGRAPH Asia 2017. <a href="https://doi.org/10.1145/3130800.3130806">doi:10.1145/3130800.3130806</a>.</li>
+      <li id="r-smith67">Bruce G. Smith. 1967. Geometrical shadowing of a random rough surface. <i>IEEE Transactions on Antennas and Propagation</i> 15(5), 668–671. <a href="https://doi.org/10.1109/TAP.1967.1138991">doi:10.1109/TAP.1967.1138991</a>.</li>
+      <li id="r-tokuyoshi21">Yusuke Tokuyoshi. 2021. Unbiased VNDF sampling for backfacing shading normals. <i>SIGGRAPH 2021 Talks</i>, article 8. <a href="https://doi.org/10.1145/3450623.3464655">doi:10.1145/3450623.3464655</a>.</li>
+      <li id="r-tokuyoshi24">Yusuke Tokuyoshi and Kenta Eto. 2024. Bounded VNDF sampling for the Smith–GGX BRDF. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1), I3D 2024. <a href="https://doi.org/10.1145/3651291">doi:10.1145/3651291</a>.</li>
+      <li id="r-torrance67">Kenneth E. Torrance and Ephraim M. Sparrow. 1967. Theory for off-specular reflection from roughened surfaces. <i>Journal of the Optical Society of America</i> 57(9), 1105–1114. <a href="https://doi.org/10.1364/JOSA.57.001105">doi:10.1364/JOSA.57.001105</a>.</li>
+      <li id="r-trowbridge75">T. S. Trowbridge and K. P. Reitz. 1975. Average irregularity representation of a rough surface for ray reflection. <i>Journal of the Optical Society of America</i> 65(5), 531–536. <a href="https://doi.org/10.1364/JOSA.65.000531">doi:10.1364/JOSA.65.000531</a>.</li>
+      <li id="r-veach97">Eric Veach. 1997. <i>Robust Monte Carlo Methods for Light Transport Simulation.</i> PhD thesis, Stanford University. <a href="https://graphics.stanford.edu/papers/veach_thesis/">graphics.stanford.edu</a>.</li>
+      <li id="r-walter07">Bruce Walter, Stephen R. Marschner, Hongsong Li and Kenneth E. Torrance. 2007. Microfacet models for refraction through rough surfaces. <i>Eurographics Symposium on Rendering 2007</i>, 195–206. <a href="https://doi.org/10.2312/EGWR/EGSR07/195-206">doi:10.2312/EGWR/EGSR07/195-206</a>.</li>
+      <li id="r-walter15">Bruce Walter, Zhao Dong, Steve Marschner and Donald P. Greenberg. 2015. The ellipsoid normal distribution function. Supplemental material of Zhao Dong, Bruce Walter, Steve Marschner and Donald P. Greenberg, Predicting appearance from measured microgeometry of metal surfaces, <i>ACM Transactions on Graphics</i> 35(1). <a href="https://doi.org/10.1145/2815618">doi:10.1145/2815618</a>.</li>
+      <li id="r-wang22">Beibei Wang, Wenhua Jin, Jiahui Fan, Jian Yang, Nicolas Holzschuch and Ling-Qi Yan. 2022. Position-free multiple-bounce computations for Smith microfacet BSDFs. <i>ACM Transactions on Graphics</i> 41(4), SIGGRAPH 2022. <a href="https://doi.org/10.1145/3528223.3530112">doi:10.1145/3528223.3530112</a>.</li>
+      <li id="r-yan16">Ling-Qi Yan, Miloš Hašan, Steve Marschner and Ravi Ramamoorthi. 2016. Position-normal distributions for efficient rendering of specular microstructure. <i>ACM Transactions on Graphics</i> 35(4), SIGGRAPH 2016. <a href="https://doi.org/10.1145/2897824.2925915">doi:10.1145/2897824.2925915</a>.</li>
+      <li id="r-yan18">Ling-Qi Yan, Miloš Hašan, Bruce Walter, Steve Marschner and Ravi Ramamoorthi. 2018. Rendering specular microgeometry with wave optics. <i>ACM Transactions on Graphics</i> 37(4), SIGGRAPH 2018. <a href="https://doi.org/10.1145/3197517.3201351">doi:10.1145/3197517.3201351</a>.</li>
+      <li id="r-zeltner24">Tizian Zeltner, Fabrice Rousselle, Andrea Weidlich, Petrik Clarberg, Jan Novák, Benedikt Bitterli, Alex Evans, Tomáš Davidovič, Simon Kallweit and Aaron Lefohn. 2024. Real-time neural appearance models. <i>ACM Transactions on Graphics</i> 43(3). <a href="https://doi.org/10.1145/3659577">doi:10.1145/3659577</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a href="02-rendering-equation.html"><span>Chapter 2</span>The rendering equation</a>
+    <a class="next" href="04-fresnel-and-energy.html"><span>Chapter 4</span>Fresnel, metals and lost energy</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

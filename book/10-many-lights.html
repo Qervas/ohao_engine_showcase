@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Many lights | Drawing Light</title>
+<meta name="description" content="Direct light from many lamps: clustered shading and its exact sums, the split of shading from visibility, ray-traced shadows shared through channels coloured by a conflict graph, where the noise of each estimator lives, resampled importance sampling, reservoirs, ReSTIR's reuse and its MIS weights, light trees and MegaLights.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch10.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 10</p>
+    <h1>Many lights</h1>
+    <p class="lede">A room at night may hold dozens of lamps, and every pixel is lit by several of them. Shading
+    each lamp at each pixel is cheap arithmetic. Knowing whether each lamp is hidden, and keeping that knowledge
+    somewhere, is not. This chapter works out where the noise of each answer lives, and then builds two answers:
+    lamps shaded without sampling, whose ray-traced shadows lamps share when no surface sees two of them at once;
+    and, when lights are too many for that, resampling, which turns a few shadow rays into an estimate of hundreds
+    of lights.</p>
+  </header>
+
+  <h2 id="problem"><span class="sn">10.1</span>The many-lights problem</h2>
+  <p>The light that reaches a point \(\x\) straight from the emitters is a sum over the lights, each an integral
+  over its surface. In the area form of <a href="02-rendering-equation.html">chapter 2</a>, with
+  \(\qo{G}(\x,\mathbf y) = \cos\theta_{\x}\cos\theta_{\mathbf y}/\lVert\x-\mathbf y\rVert^2\) and the
+  visibility \(V\) equal to 1 or 0,</p>
+  $$\qb{L_d}(\x,\wo) = \sum_{l=1}^{N}\int_{A_l}\qp{f}(\x,\omega_{\x\mathbf y},\wo)\,\qy{L_e}(\mathbf y\to\x)\,
+    \qo{G}(\x,\mathbf y)\,V(\x,\mathbf y)\,\dd A_{\mathbf y}. \tag{10.1}$$
+  <p>Everything in the integrand but \(V\) is local: the BSDF, the light's emission and the geometry need only the
+  point and the light. They are evaluated exactly for a point light, integrated in closed form for a Lambertian
+  surface under a sphere or a polygon, and approximated for a glossy lobe under an area light (linearly transformed
+  cosines, representative points; <a href="09-area-lights.html">chapter 9</a>). Call that the light's
+  <em id="def-unshadowed">unshadowed</em> contribution \(\qb{U_l}(\x)\). Visibility is the global part: it needs a ray, or a shadow
+  map, for every light. <a class="cite" href="#r-heitz18">Heitz, Hill and McGuire (2018)</a> separate the two.
+  Write each light's term as its unshadowed value times its visibility weighted by the unshadowed integrand,</p>
+  $$\int_{A_l}\qp{f}\,\qy{L_e}\,\qo{G}\,V\,\dd A = \qb{U_l}(\x)\,\bar V_l(\x),\qquad
+    \bar V_l(\x) = \frac{\int_{A_l}\qp{f}\,\qy{L_e}\,\qo{G}\,V\,\dd A}{\int_{A_l}\qp{f}\,\qy{L_e}\,\qo{G}\,\dd A}. \tag{10.2}$$
+  <p>This is an identity, not an approximation. Only \(\bar V_l\), a number between 0 and 1, needs rays. It is
+  smooth wherever the shadow is smooth, so it denoises well, and the shading it multiplies carries no noise. The
+  usual shortcut, the light times a shadow mask that counts every point of the light alike, is what Heitz et al.
+  call "mathematically wrong": the weight of the integrand inside \(\bar V_l\) is the difference, and
+  section 10.3 shows what it takes to estimate it.</p>
+  <p>The many-lights problem is then four costs, and every method in this chapter chooses which to pay: shading
+  \(N\) lights at every pixel (arithmetic), tracing their visibility (rays), keeping that visibility between frames
+  so a denoiser can work on it (memory), and, for every method that samples lights instead of summing them, the
+  noise left in the frame (variance).</p>
+
+  <h2 id="clustered"><span class="sn">10.2</span>Exact sums over short lists</h2>
+  <p>Most pixels are reached by few of a scene's lights, if every light has a range. Tiled deferred shading
+  (<a class="cite" href="#r-andersson09">Andersson 2009</a>, among others) and its forward twin,
+  Forward+ (<a class="cite" href="#r-harada12">Harada, McKee and Yang 2012</a>), list lights per region of the screen:
+  cut the screen into tiles, list for each tile the lights that reach the depth range of its pixels, and let a pixel
+  loop over its tile's list. A tile that spans a near railing and a far wall lists every light between them. Clustered shading
+  (<a class="cite" href="#r-olsson12">Olsson, Billeter and Assarsson 2012</a>) cuts depth too: the view frustum
+  becomes cells, tiles across the screen and slices in depth, and each cell lists the lights whose range reaches it
+  (figure 10.1).</p>
+  <p>The slices are spaced so that cells stay near cubes. With \(2\theta\) the vertical field of view and \(S_y\)
+  tiles from top to bottom, a cell at depth \(z\) is \(2z\tan\theta/S_y\) tall. Asking the slice that begins at
+  \(z_k\) to be as deep as its cells are tall gives \(z_{k+1} = z_k\,(1 + 2\tan\theta/S_y)\), a geometric series,
+  and its inverse finds a pixel's slice from its depth:</p>
+  $$z_k = z_{\text{near}}\Big(1+\frac{2\tan\theta}{S_y}\Big)^{k},\qquad
+    k(z)=\left\lfloor\frac{\log(z/z_{\text{near}})}{\log\big(1+2\tan\theta/S_y\big)}\right\rfloor. \tag{10.3}$$
+  <p>The number of slices grows with \(\log(z_{\text{far}}/z_{\text{near}})\), so a near plane set too close spends
+  slices on depth that holds nothing: each halving of \(z_{\text{near}}\) adds \(\log 2/\log(1+2\tan\theta/S_y)\) of
+  them. Exact cubes over a long range are many (a 60° field, 18 tiles high and depths from 0.1 m to 1 km need about
+  150 slices), so practical grids use fewer, deeper slices. <em>Z-binning</em> drops the product altogether
+  (<a class="cite" href="#r-drobot17">Drobot 2017</a>): the lights are sorted by depth, each screen tile keeps a
+  bitmask of the lights that touch it and each depth bin the range of light indices it holds, and a pixel takes its
+  tile's mask restricted to its bin's range. Storage then grows with the tiles plus the bins rather than with their
+  product.</p>
+
+  <figure class="wide" id="fig-10-1">
+    <div class="plate">
+      <svg id="cl-fig" viewBox="0 0 760 400" role="img" aria-label="Interactive. A view frustum seen from above, cut into tiles across and into depth slices that grow geometrically with distance so that cells stay near cubes. Seven numbered lamps sit in the frustum with their ranges drawn as circles. Cells are shaded by how many lamps they list; one cell is selected, and the lamps whose ranges reach it are its list."></svg>
+      <div class="controls">
+        <label>Tiles from top to bottom, \(S_y\) <input type="range" id="cl-sy" min="3" max="12" step="1" value="6"><output id="cl-sy-o" for="cl-sy"></output></label>
+      </div>
+      <p class="readout" id="cl-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 10.1</span> A light whose contribution is exactly zero beyond its range
+    can be left out of every cell it does not reach, and each cell's short sum is still the full sum. The slices
+    follow (10.3), so more tiles across means thinner slices and more of them. Choose a cell (click it, or focus the
+    drawing and use the arrow keys) to see its list; the shading of the cells is the length of their lists.</figcaption>
+  </figure>
+
+  <p>That each cell's short sum equals the full sum needs conditions, and they are worth stating exactly, because
+  with them clustering is a pure speed-up with no approximation in it. First, a light must contribute
+  <em>exactly</em> zero past its range, which the window of <a href="01-light.html#lights">chapter 1</a>, equation
+  <a href="01-light.html#lights">(1.9)</a>, guarantees and a bare inverse square never does. Second, the test that puts a light in a cell must be
+  conservative: a light listed where it gives nothing costs time, a light missing where it gives something is an
+  error. Then, if the result is to be the same bit for bit as a loop over every light, each cell's list must keep
+  the lights in the scene's order, because floating-point addition is not associative and a different order rounds
+  differently; both loops must do the same arithmetic per light, since a compiler may contract \(a b + c\) into one
+  fused multiply–add in one loop and not in the other; and evaluating a light where its window is zero must give
+  exactly zero, never a not-a-number (an infinity times the window's zero is one), which would poison the full
+  loop's sum and not the cell's. Leaving a light out costs no bits, since adding an exact zero is exact
+  (\(x + 0 = x\)). With all of these, a cell's sum is the full sum: exact, that is,
+  for the windowed light of <a href="01-light.html#lights">(1.9)</a>, which is itself a choice of model and not the inverse square of physics.</p>
+  <p>The window is not the only way to give lights a range. Stochastic light culling
+  (<a class="cite" href="#r-tokuyoshi16">Tokuyoshi and Harada 2016</a>) cuts each light off at a random range and
+  scales what it keeps, Russian roulette on distance, so that in expectation every light falls off by the inverse
+  square forever. The window buys determinism and bit-exact clustering; stochastic culling buys physical falloff at
+  the price of noise.</p>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The lamps are listed per cluster in the scene's order, so the clustered
+    sum is the full sum.</p>
+  </div>
+
+  <h2 id="shadows"><span class="sn">10.3</span>Visibility, lamp by lamp</h2>
+  <p>A shadow map answers visibility for one light with one render of the scene, six for a point light, and many
+  lights mean many renders. Caching and virtual shadow maps stretch that a long way (<a class="cite" href="#r-olsson14">Olsson
+  et al. 2014</a>; <a class="cite" href="#r-epic-vsm">Epic Games, Virtual Shadow Maps</a>), and the limit is
+  documented: in Epic's MegaLights demonstration, the virtual shadow maps fill their page cache's maximum of 4 GB
+  and still cannot hold every light, and hundreds of moving lights invalidate any cache
+  (<a class="cite" href="#r-narkowicz25">Narkowicz and Costa 2025</a>). Ray tracing asks the question directly:
+  rays leave the pixel's surface toward each lamp that reaches it, aimed at points on the lamp that change from
+  frame to frame along a blue-noise sequence designed for the spatial and temporal filters that follow
+  (<a class="cite" href="#r-wolfe22">Wolfe et al. 2022</a>; <a class="cite" href="#r-donnelly24">Donnelly et al.
+  2024</a>). The answer is only as exact as the geometry traced. Unreal Engine 5 traces simplified proxies of its
+  meshes, marches a short screen-space ray first so that a surface does not shadow itself against its own proxy,
+  and runs any-hit shaders for alpha-masked geometry (<a class="cite" href="#r-narkowicz25">Narkowicz and Costa
+  2025</a>).</p>
+
+  <h3>What the binary answers converge to</h3>
+  <p>Accumulated over frames through the reprojected history and denoised, the binary answers converge to the
+  lamp's visibility averaged over the points as they are drawn, soft shadows included. If the points
+  \(\mathbf y_j\) on lamp \(l\) have density \(\qv{p}\), the plain mean and its weighted alternative are</p>
+  $$\frac1n\sum_{j=1}^{n}V(\mathbf y_j)\;\longrightarrow\;\int_{A_l}\qv{p}\,V\,\dd A,\qquad
+    \bar V_l\;\approx\;\frac{\sum_j \big(g(\mathbf y_j)/\qv{p}(\mathbf y_j)\big)\,V(\mathbf y_j)}{\sum_j g(\mathbf y_j)/\qv{p}(\mathbf y_j)},\quad
+    g=\qp{f}\,\qy{L_e}\,\qo{G}. \tag{10.4}$$
+  <p>The plain mean is \(\bar V_l\) of (10.2) when the points are drawn in proportion to \(g\), and close to it for
+  a lamp small enough that the integrand barely changes across it. For any other density, Heitz et al. weight each
+  answer by \(g/\qv{p}\) and divide by the same sum without \(V\): a <em id="def-ratio-estimator">ratio estimator</em>, two estimates made
+  with the same samples. It is biased, since the expectation of a ratio is not the ratio of expectations, but
+  consistent, and its value stays in \([0,1]\). Where the plain mean is used with points drawn uniformly over a large
+  lamp, the error grows on glossy receivers close to it, where the lobe weighs one end of the lamp far above the
+  other. This weighting is the whole difference between (10.2) and the shadow mask of the usual shortcut, and the
+  shipped renderers that separate the two say so: Call of Duty treats shading and visibility "as separable", which
+  is "not physically accurate" (<a class="cite" href="#r-olejnik20">Olejnik and Kozłowski 2020</a>), and MegaLights
+  writes the same of its own shading (<a class="cite" href="#r-narkowicz25">Narkowicz and Costa 2025</a>).</p>
+
+  <h3>Keeping visibility between frames</h3>
+  <p>The rays scale with the number of lamps reaching each pixel. The memory need not, and here the published
+  answers differ. A denoiser needs each lamp's visibility with its history, and a scene with forty lamps cannot
+  keep forty images. One answer keeps them anyway: a visibility buffer per light, with the rays and the filter's
+  width adapted to how much each light's visibility varies (<a class="cite" href="#r-boksansky19">Boksansky, Wimmer
+  and Bittner 2019</a>). Call of Duty: Modern Warfare keeps a few <em>slots</em> per pixel instead, at half
+  resolution: four denoised visibilities, each tagged with its light's index so that lights may differ from pixel to
+  pixel, the temporal filter rejecting history whose indices do not match; three more lights get one bit each,
+  unfiltered; and the rays a light gets at a pixel are set by a constant budget for the frame
+  (<a class="cite" href="#r-olejnik20">Olejnik and Kozłowski 2020</a>). The third answer keeps one image for all
+  lights. At a pixel it stores the lamps' visibility weighted by their unshadowed light,</p>
+  $$\bar V_c(\x) = \frac{\sum_{l\in S_c} \qb{U_l}(\x)\,\bar V_l(\x)}{\sum_{l\in S_c} \qb{U_l}(\x)}, \tag{10.5}$$
+  <p>and shading multiplies every lamp's unshadowed light by it. At the pixel where it was traced this is exact
+  whatever lamps the set \(S_c\) holds, since \(\sum_{l\in S_c}\qb{U_l}\,\bar V_c = \sum_{l\in S_c}\qb{U_l}\,\bar V_l\).
+  NVIDIA's shadow denoiser describes exactly this as a "single-pass" use for many lights, and its documentation states
+  the catch: the result is unbiased with spatial filtering off and biased with it on, and where shadows overlap it
+  needs a separate pass that sorts pixels into umbra and penumbra (<a class="cite" href="#r-nrd">NVIDIA,
+  NRD</a>). A filter averages (10.5) over a footprint of neighbouring pixels. Write \(r_l = \qb{U_l}/\sum_k \qb{U_k}\)
+  for lamp \(l\)'s share of the light; then \(\bar V_c = \sum_l r_l\,\bar V_l\), and if every share is the same across
+  the footprint the average splits lamp by lamp and nothing is lost. Where the shares change across the footprint
+  and the lamps' visibilities differ, the average mixes one lamp's shadow into the other's light (figure 10.2).</p>
+  <p>Equation (10.5) has one more subtlety. The identity holds colour by colour only if the weights \(\qb{U_l}\) are
+  kept per colour; a channel stored as one luminance-weighted number is exact for lamps of one chromaticity and
+  approximate where lamps of different colours overlap, the remark Heitz et al. make about a grey weighted-shadow
+  image.</p>
+
+  <figure class="wide" id="fig-10-2">
+    <div class="plate">
+      <svg id="leak-fig" viewBox="0 0 760 410" role="img" aria-label="Interactive. Above, a floor seen from the side, lit by two lamps that share one visibility channel, with a shelf between them casting a shadow from each. Below, the light along the floor: the exact shadowed light, the light after filtering each lamp's own visibility, and the light after filtering the shared channel. Where both lamps reach one filter footprint the shared channel leaks one lamp's shadow into the other's light."></svg>
+      <div class="controls">
+        <label>Distance between the lamps <input type="range" id="leak-sep" min="1.6" max="6" step="0.1" value="2"><output id="leak-sep-o" for="leak-sep"></output></label>
+        <label>Filter footprint <input type="range" id="leak-w" min="0" max="1.6" step="0.05" value="0.8"><output id="leak-w-o" for="leak-w"></output></label>
+      </div>
+      <p class="readout" id="leak-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 10.2</span> Unfiltered, a channel shared by two lamps is exact; filtered, it
+    leaks one lamp's shadow into the other's light wherever both reach one footprint and their shares of the light
+    change across it, here under the shelf, where each lamp sees the floor the other does not. Move the lamps apart
+    until no stretch of floor is lit by both, and the shared channel is as good as two. The box filter averages only
+    pixels that a channel's lamps reach.</figcaption>
+  </figure>
+
+  <p>The cure is to choose the sets: a few <em>channels</em>, each holding the visibility of lamps that never light
+  surfaces inside one filter footprint, the spatial kernel's support together with the footprint of the
+  reprojection that feeds the history. Under such an assignment at most one lamp of a channel reaches any pixel's
+  neighbourhood, (10.5) is simply that lamp's \(\bar V_l\), the colour question does not arise, and filtering a
+  channel is filtering one lamp. Asking whether two lamps light a common surface, the test below, is that condition
+  with the footprint shrunk to a point, and the difference is worth knowing. Two lit regions that come within a
+  footprint of each other only because each ends at its lamp's range meet where both windows have faded the light
+  nearly to zero, so what still leaks there is weighted by little light. Two regions that meet across a shadow, one
+  lamp on either side of a pillar, do leak where they meet; a test that grew each lamp's lit region by the footprint
+  would see them. Deciding which lamps may share is colouring a graph.</p>
+
+  <h3>The conflict graph</h3>
+  <p>Make each lamp a vertex, and join two lamps by an edge when some surface is lit by both: within both ranges,
+  facing both, and seen from both. A valid assignment of channels is a colouring of this graph, no edge joining two
+  lamps of one colour. Range alone would over-connect it: two lamps in neighbouring rooms have overlapping ranges,
+  but the wall between them means no surface sees both. The edges are therefore found with rays. From each lamp,
+  rays leave in directions spread evenly over the sphere, a spherical Fibonacci lattice (<a class="cite" href="#r-gonzalez10">González
+  2010</a>; <a class="cite" href="#r-keinert15">Keinert et al. 2015</a>), to find the surfaces it lights; from each
+  such surface, a ray toward every other lamp in range asks whether that lamp lights it too. An unoccluded, facing
+  pair is an edge (figure 10.3).</p>
+  <p>A test by sampling can miss. \(N\) probe rays split the sphere into cells of \(4\pi/N\) steradians, so
+  neighbouring probes are about \(\sqrt{4\pi/N}\) radians apart, and a shared surface smaller than
+  \(d\sqrt{4\pi/N}\) at distance \(d\) from the lamp may be hit by none. A missed edge is not a failure of the
+  method; it is a leak, as in figure 10.2, on that small patch.</p>
+
+  <figure class="wide" id="fig-10-3">
+    <div class="plate">
+      <svg id="cg-fig" viewBox="0 0 760 380" role="img" aria-label="Interactive. Left: the plan of two rooms joined by a doorway, with three lamps in each; the lamps can be dragged. The selected lamp's probe rays are drawn as dots where they meet a surface, and the shared surfaces that make its edges are marked. Right: the conflict graph of the six lamps and its colouring, one colour per channel, with the largest clique as a lower bound on the colours needed."></svg>
+      <div class="controls">
+        <label>Channels <input type="range" id="cg-budget" min="1" max="6" step="1" value="4"><output id="cg-budget-o" for="cg-budget"></output></label>
+        <label>Probe rays a lamp <input type="range" id="cg-probes" min="4" max="10" step="1" value="9"><output id="cg-probes-o" for="cg-probes"></output></label>
+        <button type="button" id="cg-fresh">Colour from scratch</button>
+        <button type="button" id="cg-reset">Put the lamps back</button>
+      </div>
+      <p class="readout" id="cg-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 10.3</span> Two lamps conflict only where some surface sees both, so a wall
+    removes the edges that overlapping ranges would draw, and three channels serve six lamps: the graph needs as many
+    colours as its largest clique, and here no more. Drag a lamp (or select it and use the arrow keys): the graph
+    follows, and a stable recolouring changes only the colours that broke, sometimes using more than a fresh colouring
+    would. With too few channels a lamp is left without one. (Here the colours name channels, not
+    quantities.)</figcaption>
+  </figure>
+
+  <p>Colouring a graph with the fewest colours is NP-hard (<a class="cite" href="#r-karp72">Karp 1972</a>), and the
+  fewest, the <em>chromatic number</em> \(\chi\), is bounded by \(\omega \le \chi \le \Delta + 1\), with \(\omega\) the
+  size of the largest clique and \(\Delta\) the largest degree. The graphs here are small and sparse, room-sized
+  cliques joined through doorways, and a greedy rule does well. DSATUR (<a class="cite" href="#r-brelaz79">Brélaz
+  1979</a>) repeatedly picks the uncoloured vertex whose neighbours already use the most distinct colours, its
+  <em>saturation</em>, breaking ties by its number of uncoloured neighbours, and gives it the smallest colour none of
+  its neighbours has. It is exact for bipartite graphs, and whenever the colours it uses equal the size of some
+  clique, the colouring is optimal and that clique is the certificate. A room of \(k\) lamps that all light one floor
+  is a clique of size \(k\), so at least \(k\) channels are needed there; walls keep cliques small. A directional
+  light lights everything and so conflicts with every lamp: it needs a channel of its own. Unreal Engine meets the
+  same fact in its stationary lights, whose overlap test ignores shadowing, "so the Directional Light typically
+  requires a channel from the entire Level" (<a class="cite" href="#r-epic">Epic Games, Stationary Light
+  Mobility</a>).</p>
+  <p>Two refinements make it work in a running engine. The colouring must be <em>stable</em>: a lamp that changes
+  channel loses its accumulated shadow, so when the graph changes, every lamp keeps its old colour while that
+  colour is still valid, and only the lamps whose colour broke are recoloured. That is an online heuristic, and it
+  can use more colours than a fresh colouring of the same graph; the trade is history kept against channels spent.
+  And the graph can need more colours than there are channels. When it does, some lamp has no channel and must be
+  shaded unshadowed or by another method.</p>
+  <p>The idea of sharing a few shadow channels is not new. Unreal Engine's stationary lights share a fixed set:
+  at most four shadow-casting stationary lights may overlap one another or any piece of geometry, a fifth falls back
+  to dynamic whole-scene shadows, and the editor marks the offending lights (<a class="cite" href="#r-epic">Epic
+  Games, Stationary Light Mobility</a>). Here the overlap is judged by rays, and the channels hold ray-traced
+  visibility.</p>
+
+  <h3>How far a denoiser may blur</h3>
+  <p>Visibility accumulated over a few frames is still noisy in a penumbra, and the denoiser must blur it there
+  without softening edges that should be sharp. The width of a penumbra follows from similar triangles
+  (figure 10.4; <a class="cite" href="#r-fernando05">Fernando 2005</a>). A light of width \(w_L\), a blocker at
+  distance \(d_B\) from it and a receiver at \(d_R\) give a penumbra \(w_p = w_L\,(d_R - d_B)/d_B\). The shadow ray
+  measures the same ratio from its own end: traced from the receiver toward a point at distance \(d\) on the light,
+  it hits the blocker after a distance \(t\) and has \(d - t\) left to go, and with light, blocker and receiver
+  parallel, similar triangles along the ray give \(t/(d-t) = (d_R - d_B)/d_B\):</p>
+  $$w_p = w_L\,\frac{d_R - d_B}{d_B} = w_L\,\frac{t}{d-t}, \tag{10.6}$$
+  <p>with \(w_L = 2r\) for a sphere of radius \(r\). A blocker resting on the receiver, \(t \to 0\), casts a hard
+  edge whatever the light's size, and a blocker close to the light casts a wide one. The formula assumes the three
+  parallel, and a pixel's \(t\) is averaged over the rays it has accumulated, much as percentage-closer soft shadows
+  average a blocker search. A filter's steps are in pixels, so the penumbra must be too. With \(H\) the
+  image's height in pixels, the receiver at depth \(z\) and \(2\theta\) the vertical field of view,</p>
+  $$w_{\text{pix}} \approx w_p\,\frac{H}{2z\tan\theta}\,\kappa, \tag{10.7}$$
+  <p>where \(\kappa \le 1\) is the receiver's foreshortening along the penumbra's direction. Each channel is then
+  filtered with a step of \(s\) pixels only where \(w_{\text{pix}} \ge s\): a contact shadow keeps its edge while a
+  soft shadow far from its blocker is smoothed.</p>
+
+  <figure class="wide" id="fig-10-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="A light of width w L above a blocker whose edge is at distance d B below the light, and a receiver at distance d R. Lines from the two ends of the light past the blocker's edge bound a penumbra of width w p on the receiver, between the umbra and the fully lit part. A shadow ray from a point on the receiver toward the light meets the blocker after a distance t, and has d minus t left to go.">
+        <defs>
+          <linearGradient id="pen10" gradientUnits="userSpaceOnUse" x1="270" y1="0" x2="450" y2="0">
+            <stop offset="0" stop-color="#3a4357"/><stop offset="1" stop-color="#f2cd5c"/>
+          </linearGradient>
+          <marker id="tick10" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M5 0V10" class="s-m" stroke-width="1.6"/></marker>
+        </defs>
+        <path d="M300 40L450 290M420 40L270 290" class="s-y" stroke-width="1.2" opacity=".75"/>
+        <path d="M300 40L420 40L450 290L270 290Z" class="f-y" fill-opacity=".05"/>
+        <path d="M300 40H420" class="s-y" stroke-width="7" stroke-linecap="round"/>
+        <text x="360" y="26" class="t-y" font-size="18" text-anchor="middle"><tspan class="m">w</tspan><tspan font-size="13" dy="4" class="m">L</tspan></text>
+        <path d="M150 140H360" class="s-w" stroke-width="7" stroke-linecap="round"/>
+        <text x="160" y="128" class="t-m" font-size="15">blocker</text>
+        <rect x="100" y="290" width="170" height="10" fill="#3a4357"/>
+        <rect x="270" y="290" width="180" height="10" fill="url(#pen10)"/>
+        <rect x="450" y="290" width="190" height="10" class="f-y"/>
+        <path d="M90 290H660" class="surf" stroke-width="1.4"/>
+        <text x="185" y="285" class="t-m" font-size="15" text-anchor="middle">umbra</text>
+        <text x="545" y="285" class="t-m" font-size="15" text-anchor="middle">lit</text>
+        <!-- a shadow ray from the receiver toward the light -->
+        <path d="M300 290L318 140" class="s-o" stroke-width="2.2"/>
+        <path d="M318 140L330 40" class="s-o" stroke-width="1.6" stroke-dasharray="5 4"/>
+        <circle cx="300" cy="290" r="4" class="f-o"/>
+        <circle cx="318" cy="140" r="4" class="f-o"/>
+        <text x="318" y="222" class="t-o" font-size="18"><tspan class="m">t</tspan></text>
+        <text x="333" y="98" class="t-o" font-size="17"><tspan class="m">d</tspan> − <tspan class="m">t</tspan></text>
+        <path d="M270 318H450" class="s-o" stroke-width="1.6" marker-start="url(#tick10)" marker-end="url(#tick10)"/>
+        <text x="360" y="336" class="t-o" font-size="18" text-anchor="middle"><tspan class="m">w</tspan><tspan font-size="13" dy="4" class="m">p</tspan></text>
+        <path d="M70 40V140" class="ax" stroke-width="1.5" marker-start="url(#tick10)" marker-end="url(#tick10)"/>
+        <path d="M40 40V290" class="ax" stroke-width="1.5" marker-start="url(#tick10)" marker-end="url(#tick10)"/>
+        <text x="78" y="96" font-size="18"><tspan class="m">d</tspan><tspan font-size="13" dy="4" class="m">B</tspan></text>
+        <text x="48" y="222" font-size="18"><tspan class="m">d</tspan><tspan font-size="13" dy="4" class="m">R</tspan></text>
+        <text x="600" y="110" class="t-m" font-size="16" text-anchor="middle">similar triangles:</text>
+        <text x="600" y="142" font-size="19" text-anchor="middle"><tspan class="m">w</tspan><tspan font-size="13" dy="4" class="m">p</tspan><tspan dy="-4"> / </tspan><tspan class="m">w</tspan><tspan font-size="13" dy="4" class="m">L</tspan><tspan dy="-4"> = (</tspan><tspan class="m">d</tspan><tspan font-size="13" dy="4" class="m">R</tspan><tspan dy="-4"> − </tspan><tspan class="m">d</tspan><tspan font-size="13" dy="4" class="m">B</tspan><tspan dy="-4">) / </tspan><tspan class="m">d</tspan><tspan font-size="13" dy="4" class="m">B</tspan></text>
+        <text x="600" y="176" font-size="19" text-anchor="middle"><tspan dy="0">= </tspan><tspan class="m t-o">t</tspan><tspan> / (</tspan><tspan class="m t-o">d</tspan><tspan> − </tspan><tspan class="m t-o">t</tspan><tspan>)</tspan></text>
+        <text x="600" y="206" class="t-m" font-size="14" text-anchor="middle">what the shadow ray measures</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 10.4</span> By similar triangles a penumbra is
+    \(w_L(d_R-d_B)/d_B\) wide, and a shadow ray from the receiver measures the same ratio as \(t/(d-t)\), so every
+    pixel knows its penumbra and a blocker near its receiver keeps a sharp edge that the denoiser must leave
+    sharp.</figcaption>
+  </figure>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> A scene's lamps are shaded this way: the clustered loop shades every
+    analytic light without sampling and unshadowed, multiplies each casting light by its channel's denoised
+    ray-traced visibility, filtered where its penumbra allows, and a temporal gradient
+    (<a href="13-time.html">chapter 13</a>) cuts the history where visibility moved. Nothing is resampled.</p>
+  </div>
+
+
+  <h2 id="noise"><span class="sn">10.4</span>Where the noise lives</h2>
+  <p>Rays to every lamp cost a ray per lamp. The alternative is to send one ray to one lamp, chosen at random, and
+  divide by the probability of the choice: a constant cost however many lamps there are. What that costs in noise
+  can be computed exactly, and the result decides most of the rest of this chapter.</p>
+  <p>Take one pixel. Each lamp has its unshadowed light \(\qb{U_l}\) and its visibility \(\bar V_l\); the true direct
+  light is \(\qb{L} = \sum_l \qb{U_l}\,\bar V_l\), and the unshadowed total is \(\qb{U} = \sum_l \qb{U_l}\). Let a ray to
+  lamp \(l\) aim at a point drawn in proportion to its unshadowed integrand, so that by (10.4) it returns
+  \(v_l = 1\) with probability exactly \(\bar V_l\). A ray to every lamp estimates the light by
+  \(\sum_l \qb{U_l}\,v_l\), and with independent rays its variance is the sum of the lamps' Bernoulli variances,</p>
+  $$\qv{\sigma^2_{\text{per lamp}}} = \sum_l \qb{U_l}^2\,\bar V_l\,(1-\bar V_l). \tag{10.8}$$
+  <p>It vanishes wherever every lamp is wholly visible or wholly hidden. Only penumbrae are noisy. Now send one ray
+  to one lamp, chosen with probability \(\qv{q_l}\): the estimate \(X = \qb{U_l}\,v_l/\qv{q_l}\) has
+  \(\mathbb E[X] = \sum_l \qv{q_l}\,\qb{U_l}\bar V_l/\qv{q_l} = \qb{L}\), unbiased for any choice, and
+  \(\mathbb E[X^2] = \sum_l \qb{U_l}^2\,\bar V_l/\qv{q_l}\). The natural choice for a selector that cannot see
+  visibility is in proportion to the unshadowed light, \(\qv{q_l} = \qb{U_l}/\qb{U}\), which would leave no noise at
+  all were every lamp visible. Then
+  \(\mathbb E[X^2] = \qb{U}\sum_l\qb{U_l}\bar V_l = \qb{U}\,\qb{L}\), and</p>
+  $$\qv{\sigma^2_{\text{one ray}}} = \qb{L}\,(\qb{U}-\qb{L})
+    = \sum_l \qb{U_l}^2\,\bar V_l\,(1-\bar V_l) \;+\; \sum_{l\ne m}\qb{U_l}\,\bar V_l\;\qb{U_m}\,(1-\bar V_m). \tag{10.9}$$
+  <p>The expansion is \((\sum_l \qb{U_l}\bar V_l)(\sum_m \qb{U_m}(1-\bar V_m))\) multiplied out, and its first sum is
+  (10.8) again. The second is the whole story. Each of its terms is lamp \(l\) lighting the pixel while lamp \(m\) is
+  hidden, and it is large across every region lit by one lamp and shadowed from another, penumbra or not. Two equal
+  lamps, one visible and one hidden: (10.8) is 0, and (10.9) gives a standard deviation equal to the light itself.
+  No choice made without visibility removes the cross term in general: minimising \(\sum_l \qb{U_l}^2\bar V_l/\qv{q_l}\) under
+  \(\sum_l \qv{q_l} = 1\) gives \(\qv{q_l}\propto \qb{U_l}\sqrt{\bar V_l}\), which needs the visibility it is meant to
+  estimate, and which, for lamps wholly visible or hidden, sends every ray to a visible lamp and leaves no variance
+  at all.</p>
+  <p>This organises the methods. Rays to every lamp pay rays, and memory to filter them, to delete the cross term.
+  Light trees and resampling pay variance: the better they choose without visibility, the closer they come to
+  \(\qv{q_l}\propto\qb{U_l}\) and its \(\qb{L}(\qb{U}-\qb{L})\). That is what the natural blind choice leaves, not a
+  floor: a blind choice that happens to favour the lamps visible at this pixel does better there, by luck
+  (section 10.5 gives the exact trade for resampling). Reuse between pixels, and lists of lights found visible before, try to bring visibility into the
+  choice itself. Figure 10.5 computes all of them on a floor under three lamps.</p>
+
+  <figure class="wide" id="fig-10-5">
+    <div class="plate">
+      <svg id="noise-fig" viewBox="0 0 760 480" role="img" aria-label="Interactive. Above, a floor seen from the side under three lamps of different power, with two shelves casting shadows; lamps and shelves can be dragged. Below, along the floor, the unshadowed light, the shadowed light, and the noise of one estimator as a band of plus and minus one standard deviation with one frame's estimates as dots. Buttons choose the estimator: a ray to every lamp, one ray to a lamp chosen by its unshadowed light, one ray to a lamp chosen by power, or resampling from several candidates."></svg>
+      <div class="controls">
+        <button type="button" id="nz-per" aria-pressed="true">A ray to every lamp</button>
+        <button type="button" id="nz-u" aria-pressed="false">One ray, lamp by \(\qb{U_l}\)</button>
+        <button type="button" id="nz-pow" aria-pressed="false">One ray, lamp by power</button>
+        <button type="button" id="nz-ris" aria-pressed="false">Resampling, \(M\) candidates</button>
+        <label>Candidates \(M\) <input type="range" id="nz-m" min="1" max="64" step="1" value="8"><output id="nz-m-o" for="nz-m"></output></label>
+      </div>
+      <p class="readout" id="nz-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 10.5</span> A ray to every lamp leaves noise only in penumbrae, (10.8); one
+    ray to one lamp, however well chosen without visibility, leaves it wherever one lamp is visible and another hidden,
+    (10.9), and resampling more candidates only moves from the noise of choosing by power toward that. Drag the lamps
+    and the shelves. The bands are exact for all four estimators, resampling's by the formula of section 10.5; the
+    lamps are small,
+    so a uniform point on one is drawn nearly in proportion to its integrand, and each lamp's visibility is the share
+    of it seen past the shelves.</figcaption>
+  </figure>
+
+  <h2 id="ris"><span class="sn">10.5</span>Resampled importance sampling</h2>
+  <p>Summing every light stops working when the lights are too many per pixel to shade, as when every triangle of
+  an emissive surface is a light, or too many to shadow through a handful of channels. The integral (10.1) must then
+  be sampled. <a href="08-path-tracing.html">Chapter 8</a> samples it by next-event estimation: pick a light with
+  probability in proportion to its power, then a point on it. Power ignores distance, orientation and the BSDF, so
+  most samples land on lights that barely matter here, and section 10.4 showed that even the right choice by
+  unshadowed light leaves (10.9). The ideal density would follow the whole integrand, which cannot be sampled
+  directly, since we would need to integrate it to normalise it.</p>
+  <p><em id="def-resampled-importance-sampling">Resampled importance sampling</em> (<a class="cite" href="#r-talbot05">Talbot, Cline and Egbert 2005</a>)
+  gets close for the price of one shadow ray. Draw \(M\) candidates \(\qv{x_1},\dots,\qv{x_M}\) from an easy source
+  density \(\qv{p}\), for instance by power. Give each a weight</p>
+  $$\qv{w_j} = \frac{1}{M}\,\frac{\hat p(\qv{x_j})}{\qv{p}(\qv{x_j})}, \tag{10.10}$$
+  <p>where the <em>target</em> \(\hat p\) is any function shaped like the integrand that is cheap to evaluate,
+  usually the integrand without its visibility: \(\hat p = \qp{f}\,\qy{L_e}\,\qo{G}\). Keep one candidate \(\qv{y}\),
+  chosen with probability \(\qv{w_j}/\sum_k \qv{w_k}\), trace one shadow ray to it, and estimate</p>
+  $$\langle \qb{L_d}\rangle = \qp{f}(\qv{y})\,\qy{L_e}(\qv{y})\,\qo{G}(\qv{y})\,V(\qv{y})\;\qv{W},\qquad
+    \qv{W} = \frac{1}{\hat p(\qv{y})}\sum_{j=1}^{M}\qv{w_j}. \tag{10.11}$$
+  <p>The weight \(\qv{W}\) stands in for the \(1/\qv{p}(\qv{y})\) of ordinary importance sampling, which RIS cannot
+  evaluate: the density of the kept sample is an integral over every way the candidates could have fallen. Lin et
+  al. call such a weight an <em id="def-unbiased-contribution-weight">unbiased contribution weight</em> (<a class="cite" href="#r-lin22">Lin et al.
+  2022</a>): a random number whose expectation, given the sample, is the reciprocal of the sample's density,
+  \(\mathbb E[\qv{W}\mid\qv{y}] = 1/\qv{p_y}(\qv{y})\), so that \(g(\qv{y})\,\qv{W}\) has the integral of \(g\) as its
+  expectation. That the estimate is unbiased takes three lines. Write \(g\) for the integrand. Given the candidates,
+  \(y = x_j\) with probability \(w_j/\sum_k w_k\), so</p>
+  $$\mathbb E\big[g(\qv{y})\,\qv{W}\mid \qv{x}\big]
+    = \sum_{j}\frac{\qv{w_j}}{\sum_k\qv{w_k}}\;\frac{g(\qv{x_j})}{\hat p(\qv{x_j})}\sum_k\qv{w_k}
+    = \frac{1}{M}\sum_j\frac{g(\qv{x_j})}{\qv{p}(\qv{x_j})}, \tag{10.12}$$
+  <p>which is the ordinary Monte Carlo estimator over the \(M\) candidates, unbiased whenever both \(\qv{p}\) and
+  \(\hat p\) are positive wherever \(g\) is not zero (<a class="cite" href="#r-bitterli20">Bitterli et al.
+  2020</a>). A candidate with \(\hat p = 0\) has weight 0 and is never kept; for the kept sample to be distributed
+  like \(\hat p\), \(\qv{p}\) must also be positive wherever \(\hat p\) is.</p>
+  <p>The two ends of the range show what \(M\) buys. With \(M = 1\), \(\qv{W} = 1/\qv{p}(\qv{y})\) and RIS is plain
+  importance sampling by the source. As \(M\) grows the kept sample's distribution approaches \(\hat p\) normalised,
+  and \(\qv{W}\) approaches the reciprocal of that density: importance sampling by the target, which we could never
+  normalise, paid for with \(M\) cheap target evaluations and one ray. Between the two, the best \(M\) depends on the
+  relative cost of the target and of the full integrand with its ray, and on their variances
+  (<a class="cite" href="#r-talbot05">Talbot et al. 2005</a>).</p>
+  <p>One more line connects RIS to section 10.4. With the target the unshadowed integrand, \(g = \hat p\,V\), and
+  (10.11) becomes \(\langle\qb{L_d}\rangle = V(\qv{y})\cdot\frac1M\sum_j\hat p(\qv{x_j})/\qv{p}(\qv{x_j})\). The sum is an
+  estimate of \(\qb{U}\) from \(M\) candidates that costs no ray; all the ray adds is \(V(\qv{y})\). In the limit of
+  many candidates the estimate is \(\qb{U}\,V(\qv{y})\) with \(\qv{y}\) drawn in proportion to the unshadowed integrand,
+  precisely the one-ray estimator of (10.9): no number of candidates removes \(\qb{L}(\qb{U}-\qb{L})\), because the
+  target cannot see the shadows.</p>
+  <p>The path between the two ends is exact. Given the candidates, the ray finds \(\qv{y}\) visible with probability
+  \(\sum_j \qv{w_j}V(\qv{x_j})/\sum_j \qv{w_j}\), so the estimate's second moment is the expectation of a product of two
+  means over the same independent candidates, of \(\hat p/\qv{p}\) and of \(\hat p\,V/\qv{p}\). Its \(M\) diagonal terms
+  carry the second moment of one ray aimed by the source alone, and its \(M(M-1)\) other terms factor into
+  \(\qb{U}\,\qb{L}\). Subtracting \(\qb{L}^2\),</p>
+  $$\qv{\sigma^2_{\text{RIS}}}(M) = \frac1M\,\qv{\sigma^2_{p}} + \Big(1-\frac1M\Big)\,\qb{L}\,(\qb{U}-\qb{L}),$$
+  <p>with \(\qv{\sigma^2_{p}}\) the variance of that one ray aimed by the source, the \(M = 1\) end. Resampling moves the
+  variance in proportion to \(1/M\) from the source's to \(\qb{L}(\qb{U}-\qb{L})\), and no further: down when the
+  source is worse than the unshadowed light, as choosing by power usually is, and up when the source happens to
+  favour the lamps that are visible.</p>
+
+  <h3>Reservoirs</h3>
+  <p>The candidates need not be stored. <em id="def-weighted-reservoir-sampling">Weighted reservoir sampling</em> (<a class="cite" href="#r-chao82">Chao
+  1982</a>; <a class="cite" href="#r-wyman21b">Wyman 2021</a>) streams them through a reservoir that holds three numbers:
+  the kept sample \(\qv{y}\), the running sum of weights \(w_{\text{sum}}\) and the count \(M\). Each new candidate with
+  weight \(w\) adds to the sum and replaces the kept sample with probability \(w/w_{\text{sum}}\). Write
+  \(S_n = \sum_{k\le n} w_k\) for the sum after \(n\) candidates. By induction every candidate ends up kept with
+  probability \(w_j/S_M\): if after \(n-1\) candidates \(x_j\) is kept with probability \(w_j/S_{n-1}\), it survives the
+  \(n\)-th with probability \(1-w_n/S_n = S_{n-1}/S_n\), and \((w_j/S_{n-1})(S_{n-1}/S_n) = w_j/S_n\). A stream does
+  not know \(M\) in advance, so it sums the weights without the \(1/M\) of (10.10) and divides by \(M\) at the end,
+  which changes nothing: the kept sample's probabilities are ratios of weights, and \(\qv{W} = w_{\text{sum}}/(M\,\hat p(\qv{y}))\).
+  When a pixel must pick several lights at once, the reservoir of <a class="cite" href="#r-efraimidis06">Efraimidis
+  and Spirakis (2006)</a> keeps the \(k\) candidates with the largest keys \(u^{1/w}\), \(u\) uniform, in one pass.
+  Figure 10.6 lets you stream candidates into a reservoir, and hide lights from it.</p>
+
+  <figure class="wide" id="fig-10-6">
+    <div class="plate">
+      <svg id="restir-fig" viewBox="0 0 760 560" role="img" aria-label="Interactive. Top: eight lights and the target value of each at one pixel; a light can be hidden by clicking it. Middle: candidates streamed into the reservoir, each a bar as tall as its resampling weight, with the kept one outlined. Bottom: over thousands of reservoirs of M candidates each, how often each light is kept, against the target's proportions, and the mean and spread of the estimate."></svg>
+      <div class="controls">
+        <button type="button" id="restir-add">Stream one candidate</button>
+        <button type="button" id="restir-add8">Stream eight</button>
+        <button type="button" id="restir-reset">Empty the reservoir</button>
+        <label>Candidates per reservoir in the histogram <input type="range" id="restir-m" min="1" max="64" step="1" value="4"><output id="restir-m-out" for="restir-m">M = 4</output></label>
+      </div>
+      <p class="readout" id="restir-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 10.6</span> A reservoir keeps each candidate with probability in proportion
+    to its weight, holding three numbers however many stream through, and as \(M\) grows the kept light is
+    distributed more and more like the target. Candidates here are drawn uniformly from the eight lights, so with
+    \(M = 1\) every light is kept equally often. The bars are \(\hat p/\qv{p}\), the weights of (10.10) without their
+    \(1/M\), so the readout's \(\qv{W} = w_{\text{sum}}/(M\,\hat p(\qv{y}))\) is (10.11). With every light visible the
+    estimate does not depend on which light was kept, and its spread falls to zero as \(M\) grows. Hide lights (click
+    them) and the spread tends instead to \(\sqrt{\qb{L}(\qb{U}-\qb{L})}\), the limit of section 10.5: from above as a
+    rule, and from below when the lights left visible, weighted by their targets, are dimmer on average than all eight,
+    since the uniform source then picks them more often than the target does.</figcaption>
+  </figure>
+
+  <h2 id="restir"><span class="sn">10.6</span>Reuse across pixels and frames: ReSTIR</h2>
+  <p>A reservoir is itself a sample with a known weight, so reservoirs can be resampled. Neighbouring pixels have
+  nearly the same integrand, and last frame's reservoir at the same surface was built from candidates this frame
+  never drew. ReSTIR (<a class="cite" href="#r-bitterli20">Bitterli et al. 2020</a>) feeds them to the current pixel as
+  candidates: spatiotemporal reservoir resampling. Each pixel first fills a reservoir from its own \(M\) candidates,
+  then combines it with last frame's reservoir, reprojected, and with those of a few random neighbours. A pixel ends
+  up drawing on hundreds of candidates while tracing a few rays, though not on hundreds of independent ones:
+  reused candidates are shared with the neighbours and the past, and the effective count is far lower.</p>
+  <p>The paper adds a step that matters as much as the reuse. Before any reuse, each pixel traces a ray to its kept
+  sample, and a reservoir whose sample is occluded is emptied: <em>visibility reuse</em>. Occluded samples then never
+  spread to the neighbours, and since visibility is coherent over the screen, the sample a pixel finally takes from
+  its neighbourhood is likely to be visible. This is how visibility, which no target can see, enters the choice of
+  light, the move section 10.4 showed is needed to beat \(\qb{L}(\qb{U}-\qb{L})\).</p>
+  <p>Combining needs care, because a neighbour's sample was drawn for the neighbour's integrand. In the formulation of
+  generalised RIS (<a class="cite" href="#r-lin22">Lin et al. 2022</a>), input \(i\) brings its sample \(\qv{y_i}\) and
+  contribution weight \(\qv{W_i}\) and enters the current pixel's resampling with weight</p>
+  $$\qv{w_i} = m_i(\qv{y_i})\;\hat p_c(\qv{y_i})\;\qv{W_i}, \tag{10.13}$$
+  <p>where \(\hat p_c\) is the current pixel's target and the \(m_i\) are MIS weights over the inputs. The kept
+  sample's contribution weight is again \(\qv{W} = \sum_i \qv{w_i}/\hat p_c(\qv{y})\), and the result is unbiased if,
+  for every \(y\), the \(m_i(y)\) sum to one over the inputs that could have produced \(y\). For direct light a sample
+  stored as a point on a light needs nothing more: its density is measured per unit area of the light, the same
+  measure at every pixel, so moving it from one pixel to another changes no density. A sample stored as a direction
+  would need the Jacobian of that move, and a path, as in ReSTIR PT (<a class="cite" href="#r-lin22">Lin et al.
+  2022</a>), the Jacobian of its shift. Which inputs could have produced \(y\) is the delicate part: a neighbour whose surface faces away from
+  \(y\) could not, and with visibility reuse, a neighbour from which \(y\) is occluded could not either, since its
+  reservoir would have been emptied. How to choose the \(m_i\) is the subject of most of ReSTIR's literature.</p>
+  <ul>
+    <li><em>By count:</em> \(m_i = M_i/\sum_j M_j\), the original scheme. It is biased: an input that could never
+    have produced \(y\) still counts in the denominator, the producers' weights sum to less than one, and the image
+    darkens at shadow edges and creases.</li>
+    <li><em>The \(Z\) correction</em> (<a class="cite" href="#r-bitterli20">Bitterli et al. 2020</a>): resample by count
+    as above, then multiply the kept sample's \(\qv{W}\) by \(\sum_j M_j/Z(y)\), where \(Z(y)\) sums the \(M_j\) of only
+    the inputs whose target at \(y\) is positive, the point seen from their own surface, which with visibility reuse
+    costs a ray from each. Applied to the kept sample alone, this is what <a class="cite" href="#r-wyman23">Wyman et al.
+    (2023)</a> call a <em>contribution MIS weight</em>. Unbiased, but not a good MIS weight: it ignores how likely
+    each input was to draw \(y\), and nothing makes the kept sample's distribution approach the target, which only
+    proper resampling MIS weights achieve.</li>
+    <li><em>The balance heuristic</em>, \(m_i(y) = M_i\hat p_i(y)/\sum_j M_j\hat p_j(y)\), with \(\hat p_j\) input
+    \(j\)'s own target: good weights, but every input's weight evaluates every input's target, \(O(k^2)\) work for
+    \(k\) inputs.</li>
+  </ul>
+
+  <h3>Pairwise MIS</h3>
+  <p><a class="cite" href="#r-bitterli22">Bitterli's thesis (2022)</a> cuts the cost to \(O(k)\). Call the current
+  pixel's own reservoir <em>canonical</em>: its target covers every sample the pixel can use. Weigh each of the \(k\)
+  neighbours against the canonical alone, never against the other neighbours, with the canonical's target scaled by
+  \(1/k\) so that identical techniques get identical weights. With \(\hat p_c\) the canonical target and \(\hat p_i\)
+  neighbour \(i\)'s,</p>
+  $$m_i(y) = \frac{1}{k}\,\frac{\hat p_i(y)}{\hat p_i(y) + \hat p_c(y)/k},\qquad
+    m_c(y) = \frac{1}{k}\sum_{j=1}^{k}\frac{\hat p_c(y)/k}{\hat p_j(y) + \hat p_c(y)/k}. \tag{10.14}$$
+  <p>Summing over the neighbours and the canonical, each pair contributes
+  \(\tfrac1k\big(\hat p_j + \hat p_c/k\big)/\big(\hat p_j + \hat p_c/k\big) = \tfrac1k\), so the weights sum to one for
+  every \(y\), and a neighbour that cannot produce \(y\), \(\hat p_j(y) = 0\), hands its whole share to the canonical.
+  A target is only a guess at a density, so a neighbour whose target overrates a poor sample can take weight from
+  the canonical. The <em>defensive</em> form guards against it: divide by \(k+1\) instead of \(k\), and give the
+  canonical one extra share of its own,</p>
+  $$m_i(y) = \frac{1}{k+1}\,\frac{\hat p_i(y)}{\hat p_i(y) + \hat p_c(y)/k},\qquad
+    m_c(y) = \frac{1}{k+1}\Big(1+\sum_{j=1}^{k}\frac{\hat p_c(y)/k}{\hat p_j(y) + \hat p_c(y)/k}\Big),$$
+  <p>which ReSTIR PT adopts (<a class="cite" href="#r-lin22">Lin et al. 2022</a>). With confidence weights, the
+  reservoirs' counts \(M\), and \(C = \sum_{j\ne c}M_j\) the neighbours' total, each neighbour's pair is the balance
+  heuristic over \(C\,\hat p_i\) against \(M_c\,\hat p_c\), scaled by \(M_i/C\)
+  (<a class="cite" href="#r-wyman23">Wyman et al. 2023</a>, their equation 7.7):</p>
+  $$m_i(y) = \frac{M_i\,\hat p_i(y)}{C\,\hat p_i(y) + M_c\,\hat p_c(y)},\qquad
+    m_c(y) = \sum_{j\ne c}\frac{M_j}{C}\;\frac{M_c\,\hat p_c(y)}{C\,\hat p_j(y) + M_c\,\hat p_c(y)}. \tag{10.15}$$
+  <p>When every target agrees these reduce to \(m_i = M_i/(C + M_c)\), the counts' shares. With equal neighbour
+  counts the pair is \(k\,M_i\,\hat p_i\) against \(M_c\,\hat p_c\), the form NVIDIA's
+  <a class="cite" href="#r-nvidia-rtxdi">RTXDI</a> implements as one of its spatial bias-correction modes. Figure 10.7
+  draws every scheme of this section over one domain.</p>
+
+  <figure class="wide" id="fig-10-7">
+    <div class="plate">
+      <svg id="mis-fig" viewBox="0 0 760 420" role="img" aria-label="Interactive. Above, over one domain of samples y, the targets of a canonical pixel and three neighbours; the third neighbour's target is zero over the right part of the domain, which is behind its surface. Below, the MIS weights of the inputs stacked at every y for the chosen scheme. Under weighting by count, the third neighbour's share is lost where it cannot produce the sample, and the stack falls short of one; every correct scheme fills it to one."></svg>
+      <div class="controls">
+        <button type="button" id="mis-count" aria-pressed="false">By count</button>
+        <button type="button" id="mis-z" aria-pressed="false">\(Z\)</button>
+        <button type="button" id="mis-bal" aria-pressed="false">Balance</button>
+        <button type="button" id="mis-pair" aria-pressed="true">Pairwise</button>
+        <button type="button" id="mis-def" aria-pressed="false">Defensive pairwise</button>
+        <label>Sample \(y\) <input type="range" id="mis-y" min="0.01" max="0.99" step="0.01" value="0.72"><output id="mis-y-o" for="mis-y"></output></label>
+      </div>
+      <p class="readout" id="mis-readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 10.7</span> Correct MIS weights sum to one at every sample over the inputs
+    that could have produced it; weighting by count loses the share of an input that could not, which is the
+    darkening of the original scheme. Pairwise MIS weighs each neighbour against the canonical alone, \(k\)
+    comparisons instead of \(k^2\), and where a neighbour's target is zero (here neighbour 3, whose surface faces away
+    from the right part of the domain) its share passes to the canonical. The inputs have equal counts. (Here the
+    colours name inputs, not quantities.)</figcaption>
+  </figure>
+
+  <h3>Temporal reuse, correlation and boiling</h3>
+  <p>Last frame's reservoir is one more input, but an input with a long memory: its count \(M\) grows every frame.
+  Left alone it would outweigh fresh candidates without limit and the pixel would stop noticing change, so its \(M\)
+  is capped at a multiple of the current frame's (Bitterli et al. use twenty times). The previous reservoir is used
+  only where last frame's surface is this frame's surface, judged by depth, normal and material. Such a test keeps
+  the estimator unbiased only if it never looks at individual samples or weights: reasoning about the inputs'
+  domains is fine, but a decision made on a particular sample conditions it (<a class="cite" href="#r-wyman23">Wyman
+  et al. 2023</a>).</p>
+  <p>Reuse also correlates. A good sample found once is repeated: by the neighbours that take it, by the next frame
+  that takes it from them, and there are exponentially many paths by which an early sample reaches the current one.
+  A temporal filter fed the same light in two frames running, then another twice, learns less than one fed
+  alternating lights (figure 10.8); Narkowicz and Costa put it as "denoisers don't like correlation", and find that
+  the cap on \(M\) only weakens the clumping. Correlation also spreads mistakes. Spatial output feeds the next
+  frame's temporal input, so a sample whose weight is far above its neighbours', the sort made when a light the
+  source density almost never picks turns out to matter here (a large \(\hat p/\qv{p}\)), can be copied from pixel to
+  pixel and frame to frame. On screen it is <em>boiling</em>: blotches that grow and pop. RTXDI's boiling filter
+  runs after the temporal resampling and discards a reservoir whose weight exceeds a multiple of the mean nonzero
+  weight of its tile. It looks at the weights themselves, so it is biased: a legitimate bright sample can be dropped
+  too. Research attacks the correlation directly, by perturbing reused samples with Markov-chain mutations
+  (<a class="cite" href="#r-sawhney24">Sawhney et al. 2024</a>), the theory of reuse has grown to cover samples
+  that are conditioned on others (<a class="cite" href="#r-kettunen23">Kettunen et al. 2023</a>), and an MIS weight
+  has been designed to stay sound as the share of reused and temporal samples grows
+  (<a class="cite" href="#r-pan24">Pan et al. 2024</a>).</p>
+
+  <figure class="wide" id="fig-10-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 400" role="img" aria-label="ReSTIR's data flow over two frames. In each frame a pixel draws candidates, traces a ray for visibility reuse, combines with last frame's reservoir with its count capped, combines with neighbours' reservoirs, and traces a final ray to shade. The reservoir after spatial reuse is carried to the next frame's temporal input, a feedback loop. Below, two strips of six frames: reuse feeds a temporal filter the same light in runs, A A B B C C, while fresh samples alternate, A B C A B C.">
+        <defs>
+          <marker id="a109" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a109o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-o"/></marker>
+        </defs>
+        <text x="20" y="26" class="t-m" font-size="15">frame t</text>
+        <g font-size="14" text-anchor="middle">
+          <rect x="20" y="40" width="128" height="62" rx="5" class="f-v s-v" fill-opacity=".12" stroke-width="1.4"/>
+          <text x="84" y="64">candidates</text><text x="84" y="84" class="t-m" font-size="13">M from p</text>
+          <rect x="166" y="40" width="128" height="62" rx="5" class="f-y s-y" fill-opacity=".1" stroke-width="1.4"/>
+          <text x="230" y="64">visibility reuse</text><text x="230" y="84" class="t-y" font-size="13">1 ray</text>
+          <rect x="312" y="40" width="128" height="62" rx="5" class="f-v s-v" fill-opacity=".12" stroke-width="1.4"/>
+          <text x="376" y="64">temporal</text><text x="376" y="84" class="t-m" font-size="13">M capped</text>
+          <rect x="458" y="40" width="128" height="62" rx="5" class="f-v s-v" fill-opacity=".12" stroke-width="1.4"/>
+          <text x="522" y="64">spatial</text><text x="522" y="84" class="t-m" font-size="13">k neighbours</text>
+          <rect x="604" y="40" width="136" height="62" rx="5" class="f-y s-y" fill-opacity=".1" stroke-width="1.4"/>
+          <text x="672" y="64">shade</text><text x="672" y="84" class="t-y" font-size="13">1 ray</text>
+        </g>
+        <g class="s-w" stroke-width="1.5">
+          <path d="M148 71H164" marker-end="url(#a109)"/><path d="M294 71H310" marker-end="url(#a109)"/>
+          <path d="M440 71H456" marker-end="url(#a109)"/><path d="M586 71H602" marker-end="url(#a109)"/>
+        </g>
+        <text x="20" y="166" class="t-m" font-size="15">frame t + 1</text>
+        <g font-size="14" text-anchor="middle" opacity=".55">
+          <rect x="20" y="180" width="128" height="62" rx="5" class="f-v s-v" fill-opacity=".12" stroke-width="1.4"/>
+          <text x="84" y="216">candidates</text>
+          <rect x="166" y="180" width="128" height="62" rx="5" class="f-y s-y" fill-opacity=".1" stroke-width="1.4"/>
+          <text x="230" y="216">visibility reuse</text>
+          <rect x="312" y="180" width="128" height="62" rx="5" class="f-v s-v" fill-opacity=".12" stroke-width="1.4"/>
+          <text x="376" y="216">temporal</text>
+          <rect x="458" y="180" width="128" height="62" rx="5" class="f-v s-v" fill-opacity=".12" stroke-width="1.4"/>
+          <text x="522" y="216">spatial</text>
+          <rect x="604" y="180" width="136" height="62" rx="5" class="f-y s-y" fill-opacity=".1" stroke-width="1.4"/>
+          <text x="672" y="216">shade</text>
+          <g class="s-w" stroke-width="1.5">
+            <path d="M148 211H164" marker-end="url(#a109)"/><path d="M294 211H310" marker-end="url(#a109)"/>
+            <path d="M440 211H456" marker-end="url(#a109)"/><path d="M586 211H602" marker-end="url(#a109)"/>
+          </g>
+        </g>
+        <!-- the feedback: spatial output of frame t to the temporal input of frame t+1 -->
+        <path d="M522 102V140H376V178" class="s-o nf" stroke-width="2" marker-end="url(#a109o)"/>
+        <text x="449" y="133" class="t-o" font-size="13" text-anchor="middle">the reservoir carried forward</text>
+        <!-- neighbours feeding spatial reuse -->
+        <path d="M660 140C620 130 566 126 544 105" class="s-o nf" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#a109o)"/>
+        <text x="740" y="146" class="t-o" font-size="13" text-anchor="end">neighbours' reservoirs,</text>
+        <text x="740" y="162" class="t-o" font-size="13" text-anchor="end">fed back the same way</text>
+        <!-- correlation strips -->
+        <text x="20" y="296" class="t-m" font-size="14">what a temporal filter receives at one pixel over six frames</text>
+        <text x="20" y="332" font-size="14">with reuse</text>
+        <text x="20" y="376" font-size="14">fresh samples</text>
+        <g font-size="15" text-anchor="middle">
+          <rect x="160" y="312" width="36" height="30" rx="3" class="f-y" fill-opacity=".9"/><text x="178" y="333" style="fill:#1c2230">A</text>
+          <rect x="202" y="312" width="36" height="30" rx="3" class="f-y" fill-opacity=".9"/><text x="220" y="333" style="fill:#1c2230">A</text>
+          <rect x="244" y="312" width="36" height="30" rx="3" class="f-o" fill-opacity=".9"/><text x="262" y="333" style="fill:#1c2230">B</text>
+          <rect x="286" y="312" width="36" height="30" rx="3" class="f-o" fill-opacity=".9"/><text x="304" y="333" style="fill:#1c2230">B</text>
+          <rect x="328" y="312" width="36" height="30" rx="3" class="f-p" fill-opacity=".9"/><text x="346" y="333" style="fill:#1c2230">C</text>
+          <rect x="370" y="312" width="36" height="30" rx="3" class="f-p" fill-opacity=".9"/><text x="388" y="333" style="fill:#1c2230">C</text>
+          <rect x="160" y="356" width="36" height="30" rx="3" class="f-y" fill-opacity=".9"/><text x="178" y="377" style="fill:#1c2230">A</text>
+          <rect x="202" y="356" width="36" height="30" rx="3" class="f-o" fill-opacity=".9"/><text x="220" y="377" style="fill:#1c2230">B</text>
+          <rect x="244" y="356" width="36" height="30" rx="3" class="f-p" fill-opacity=".9"/><text x="262" y="377" style="fill:#1c2230">C</text>
+          <rect x="286" y="356" width="36" height="30" rx="3" class="f-y" fill-opacity=".9"/><text x="304" y="377" style="fill:#1c2230">A</text>
+          <rect x="328" y="356" width="36" height="30" rx="3" class="f-o" fill-opacity=".9"/><text x="346" y="377" style="fill:#1c2230">B</text>
+          <rect x="370" y="356" width="36" height="30" rx="3" class="f-p" fill-opacity=".9"/><text x="388" y="377" style="fill:#1c2230">C</text>
+        </g>
+        <text x="430" y="332" class="t-m" font-size="14">a good sample repeated: less noise in a frame,</text>
+        <text x="430" y="350" class="t-m" font-size="14">but runs a filter cannot average away</text>
+        <text x="430" y="377" class="t-m" font-size="14">alternating: what a temporal filter wants</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 10.8</span> ReSTIR's output feeds its own input: each frame's reservoir,
+    after spatial reuse, is the next frame's temporal candidate, and the neighbours' reservoirs come round the same
+    loop. That is where its many effective candidates come from, and also why its samples arrive in runs that a
+    temporal filter cannot average away. The strips follow Narkowicz and Costa (2025). The unbiased variants trace
+    further rays for the \(Z\) or pairwise visibility tests. (In the strips the colours name lights, not
+    quantities.)</figcaption>
+  </figure>
+
+  <h3>ReSTIR in production</h3>
+  <p>NVIDIA's <a class="cite" href="#r-nvidia-rtxdi">RTXDI</a> packages ReSTIR for direct light. Its production
+  design (<a class="cite" href="#r-wyman21">Wyman and Panteleev 2021</a>) presamples the lights each frame into
+  subsets, light tiles, and lets each block of the screen draw its pixels' candidates from one of them, so that
+  memory is read coherently rather than from the whole scene; the presampling is itself a degenerate resampling
+  step (<a class="cite" href="#r-wyman23">Wyman et al. 2023</a>). Grid-based reservoirs, ReGIR,
+  resample lights into the cells of a world-space grid first, giving any point in the scene, a pixel or the hit of a
+  bounce ray, good candidates cheaply (<a class="cite" href="#r-boksansky21">Boksansky, Jukarainen and Wyman
+  2021</a>). Cyberpunk 2077 shipped ReSTIR in its path-traced mode, and its integration is a segment of the course of
+  <a class="cite" href="#r-wyman23">Wyman et al. (2023)</a>. The price is rays: one sample a pixel costs two or
+  three traces once visibility reuse and the final shadow ray are counted, the figure Narkowicz and Costa quote from
+  the production paper.</p>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Where lights are too many for channels, ReSTIR DI runs over the lights the
+    path tracer samples, analytic lights and emissive triangles together, tracing sparsely and shading every pixel on
+    its own surface with the exact material lobes. Temporal reuse weights by \(Z\) and spatial reuse by pairwise MIS,
+    and a denoiser of the SVGF family (<a href="13-time.html">chapter 13</a>) finishes it.</p>
+  </div>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> A boiling filter trades a little bias for stability: it
+    drops outliers that are sometimes legitimate. In OHAO's frames, pairwise MIS in the temporal reuse gave more noise
+    than \(Z\), so temporal reuse keeps \(Z\); a history whose count dwarfs the fresh candidates is the case
+    <a class="cite" href="#r-pan24">Pan et al. (2024)</a> design a weight for.</p>
+  </div>
+
+  <h2 id="selection"><span class="sn">10.7</span>Choosing lights without reuse</h2>
+  <p>Reuse is one way to choose lights well. The other is a structure over the lights that makes a good choice
+  cheap at every pixel on its own. <em>Lightcuts</em> (<a class="cite" href="#r-walter05">Walter et al. 2005</a>)
+  cluster the lights into a binary tree, each node a representative light with the summed power of its children,
+  and shade a pixel by a <em>cut</em> through the tree, refined until every cluster's error bound is small; the
+  family of such many-light methods is surveyed by <a class="cite" href="#r-dachsbacher14">Dachsbacher et al.
+  (2014)</a>. Made stochastic, the tree becomes a sampler: descend from the root, choosing each child with probability
+  in proportion to an estimate of its contribution from its bounds, distance and orientation, and the product of the
+  choices is the light's probability (<a class="cite" href="#r-conty18">Conty Estevez and Kulla 2018</a>, who split
+  the descent where the estimate is uncertain; <a class="cite" href="#r-yuksel19">Yuksel 2019</a>). The same descent
+  runs in real time (<a class="cite" href="#r-moreau19">Moreau, Pharr and Clarberg 2019</a>;
+  <a class="cite" href="#r-lin20">Lin and Yuksel 2020</a>), pbrt-v4 builds its many-light sampling on a bounding volume
+  hierarchy over the lights (<a class="cite" href="#r-pharr23">Pharr, Jakob and Humphreys 2023</a>), and the
+  importance of a node can account for a glossy lobe through spherical Gaussians
+  (<a class="cite" href="#r-tokuyoshi24">Tokuyoshi et al. 2024</a>).</p>
+  <p>Equation (10.9) limits all of it. A tree, however good, approaches \(\qv{q_l}\propto\qb{U_l}\), never
+  \(\qb{U_l}\sqrt{\bar V_l}\): at one sample a pixel the cross term remains, and reuse or heavy filtering must follow.
+  The answer the field is building is selection that learns visibility. Vévoda, Kondapaneni and Křivánek (<a class="cite" href="#r-vevoda18">2018</a>)
+  learn the contribution of each cluster of lights, shadows included, online by Bayesian regression over regions of
+  the scene;
+  <a class="cite" href="#r-wang21">Wang et al. (2021)</a> learn how to cluster the lights for the pixels at hand.</p>
+  <p>MegaLights, Unreal Engine 5's stochastic direct light (<a class="cite" href="#r-narkowicz25">Narkowicz and Costa
+  2025</a>), brings visibility into the choice without reservoir reuse, which it rejects for its cost in rays and its
+  correlation. Each 8×8 tile of the screen keeps a list of the lights that last frame's samples found visible,
+  reprojected and looked up stochastically between tiles, and a pixel draws most of its samples from that list:
+  lights not on it may take at most a fifth of the samples, a limit relaxed where the visible lights are dim, so that
+  newly revealed lights are found without crowding out the known ones. A pixel chooses by
+  weighted reservoir sampling (<a class="cite" href="#r-efraimidis06">Efraimidis and Spirakis 2006</a>) over the
+  logarithm of each light's luminance through the BRDF, driven by spatiotemporal blue noise; drawing several choices
+  from one noise value without spoiling its spectrum takes sample warping (<a class="cite" href="#r-ogaki21">Ogaki
+  2021</a>) and dithered sampling (<a class="cite" href="#r-georgiev16">Georgiev and Fajardo 2016</a>). Light samples
+  are chosen at reduced resolution. In place of one sample at every pixel, MegaLights picks four at one pixel of each
+  2 by 2 block, in a checkerboard or 4-rooks pattern jittered in space and time, which makes choosing lights almost
+  four times cheaper while the rays stay as many, about one a pixel. Each full-resolution pixel takes nearby samples
+  by a stochastic bilinear upsample weighted by depth and normal. It shades the lights they found visible with its
+  own surface's analytic light evaluation, scaled by the visible samples' weights: shading separated from
+  shadowing as in the shortcut of section 10.1, not the weighted identity (10.2), which its authors say is not
+  correct and cuts corners. Then a temporal accumulation and a spatial filter, one for all lights in the
+  manner of SVGF, remove what noise is left. Choosing lights is expensive and varies slowly across the screen, so it
+  is done sparsely; shading is cheap and detailed, so it is done everywhere.</p>
+  <p>At the other end of the hardware range, HypeHype's lighting (<a class="cite" href="#r-lempiainen25">Lempiäinen
+  2025</a>) samples lights in two stages at a fixed cost that holds on phones: large screen tiles choose a subset of
+  the lights by stratified reservoir sampling under a coarse density, small tiles resample from those under a finer
+  one, and the pixels of a small tile share its samples.</p>
+
+  <h2 id="choice"><span class="sn">10.8</span>The state of the art, and OHAO's choice</h2>
+  <p>Table 10.1 sets the methods of this chapter side by side, from the sources cited and the derivations above.</p>
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 10.1. Shadowed direct light from many lights: what each method pays.</caption>
+      <thead><tr><th>Method</th><th>Rays a pixel</th><th>Kept between frames</th><th>Where the noise is</th><th>Bias</th><th>What breaks it</th></tr></thead>
+      <tbody>
+        <tr><td>Shadow maps, cached or virtual</td><td>none; a render per light</td><td>a map per light, or a page cache</td><td>none; resolution and filtering error instead</td><td>filtering, depth biases</td><td>many moving lights: caches invalidated, page pools full</td></tr>
+        <tr><td>A visibility buffer per light</td><td>one or more per light reaching it</td><td>an image per light</td><td>penumbrae</td><td>the denoiser's</td><td>memory grows with the lights</td></tr>
+        <tr><td>Slots per pixel, with light indices</td><td>a frame budget, shared out</td><td>a few slots and their indices</td><td>penumbrae</td><td>the denoiser's; lights past the slots unfiltered</td><td>more lights over a pixel than slots</td></tr>
+        <tr><td>One channel for all, (10.5)</td><td>one or more per light</td><td>one image</td><td>penumbrae</td><td>none unfiltered; leaks once filtered</td><td>overlapping shadows</td></tr>
+        <tr><td>Coloured channels, (10.5) under a colouring</td><td>one or more per lamp reaching it</td><td>a few images</td><td>penumbrae, (10.8)</td><td>the denoiser's</td><td>more colours than channels</td></tr>
+        <tr><td>One ray to a lamp from a light tree</td><td>one</td><td>nothing</td><td>wherever lamps disagree, (10.9)</td><td>none</td><td>visibility, which the tree cannot see</td></tr>
+        <tr><td>ReSTIR DI</td><td>two or three</td><td>a reservoir per pixel</td><td>where lamps disagree, correlated into blotches</td><td>by count, darkening; none with more rays</td><td>correlation, boiling, disocclusion</td></tr>
+        <tr><td>MegaLights</td><td>about one</td><td>visible-light lists; one denoiser's history</td><td>wherever a sampled light falls</td><td>shading separated from shadowing, as its authors note; history</td><td>lights its history has not found</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><em>What the field does.</em> Shipped engines list lights per region of the screen: tiled
+  (<a class="cite" href="#r-andersson09">Andersson 2009</a>), Forward+ (<a class="cite" href="#r-harada12">Harada et al.
+  2012</a>), clustered (<a class="cite" href="#r-olsson12">Olsson et al. 2012</a>) or z-binned
+  (<a class="cite" href="#r-drobot17">Drobot 2017</a>). Shadow maps, cached or virtual, still shadow most lights in
+  most games (<a class="cite" href="#r-olsson14">Olsson et al. 2014</a>; <a class="cite" href="#r-epic-vsm">Epic
+  Games</a>). Ray-traced shadows for many local lights have shipped in games, Call of Duty: Modern Warfare among them,
+  with a few visibility slots per pixel (<a class="cite" href="#r-olejnik20">Olejnik and Kozłowski 2020</a>). Resampling took
+  over ray-traced direct light at the high end after ReSTIR (<a class="cite" href="#r-bitterli20">Bitterli et al.
+  2020</a>): NVIDIA's RTXDI, and Cyberpunk 2077. MegaLights brings stochastic direct light to Unreal Engine 5, choosing
+  lights with reservoirs but without ReSTIR's reuse (<a class="cite" href="#r-narkowicz25">Narkowicz and Costa
+  2025</a>), and HypeHype's tiles bring a fixed-cost version to phones (<a class="cite" href="#r-lempiainen25">Lempiäinen
+  2025</a>). Offline renderers sample many lights through light trees (<a class="cite" href="#r-conty18">Conty Estevez
+  and Kulla 2018</a>; <a class="cite" href="#r-pharr23">pbrt-v4</a>), and research teaches the choice about glossy
+  lobes (<a class="cite" href="#r-tokuyoshi24">Tokuyoshi et al. 2024</a>) and about visibility
+  (<a class="cite" href="#r-vevoda18">Vévoda et al. 2018</a>; <a class="cite" href="#r-wang21">Wang et al. 2021</a>).</p>
+  <p><em>What OHAO takes.</em> For the lamps a scene places: clustered lists that equal the full sum
+  (<a class="cite" href="#r-olsson12">Olsson et al. 2012</a>); each lamp's unshadowed light shaded without sampling and
+  separated from its visibility as in (10.2) (<a class="cite" href="#r-heitz18">Heitz et al. 2018</a>); visibility
+  ray traced per lamp and stored in channels that lamps share when the conflict graph says no surface sees both, the
+  sharing of Unreal's stationary lights and their relatives judged by rays, coloured by DSATUR
+  (<a class="cite" href="#r-brelaz79">Brélaz 1979</a>) and filtered by the penumbra of (10.6). For scenes whose
+  lights are too many for that, or whose light comes from emissive triangles: ReSTIR DI
+  (<a class="cite" href="#r-bitterli20">Bitterli et al. 2020</a>; <a class="cite" href="#r-lin22">Lin et al. 2022</a>),
+  tracing sparsely and shading every pixel on its own surface, a split MegaLights also makes, with \(Z\) in the
+  temporal reuse and pairwise MIS (<a class="cite" href="#r-bitterli22">Bitterli 2022</a>) in the spatial.</p>
+  <p><em>What it leaves out.</em> Light trees: a perfect unshadowed choice still leaves \(\qb{L}(\qb{U}-\qb{L})\), so
+  a tree cannot remove the variance that matters for shadowed lamps, and reuse or heavy filtering would follow it.
+  Shadow maps for lamps: a render per light, and page caches that fill and break under moving lights; shadow maps
+  serve only as the sun's fallback where rays are unavailable. And a lamp the colouring cannot place is shaded
+  without a shadow: the honest boundary of the method.</p>
+  <p><em>Why.</em> Equations (10.8) and (10.9) carry the argument. Rays to every lamp leave noise only where a lamp
+  is partly hidden, and that noise is binary, smooth across the frame and settled after a few frames of history. One
+  ray to one chosen lamp, however well chosen without visibility, pays the cross terms of (10.9) across every region
+  lit by one lamp and shadowed from another, where two equal lamps with one hidden give noise as large as the light
+  itself. Reuse lowers that variance by sharing samples, and sharing correlates them, which a temporal filter
+  handles badly. Narkowicz and Costa (2025) give the strongest case on each side. For per-light denoisers: they
+  "denoise only the shadow term using shadow mask or ratio estimator, while lights are evaluated in a
+  non-stochastic fashion", so the blur a denoiser brings "is mostly visible only around penumbras", where denoising
+  the merged light of many lamps blurs all of it, the specular detail of faces included. Against: a pixel in range
+  of 50 lights, of which 15 are visible and one gives 80% of the energy, wastes most per-light work. Both hold, and they divide scenes between them. The
+  conflict graph is what lets the first side scale: it bounds the memory without mixing two lamps' shadows. Its
+  limit is the chromatic number of the whole graph, at least its largest clique, where per-pixel slots need only
+  the overlap at each pixel: slots fit any arrangement with few lights over each pixel, at the price of stored
+  indices that the filter must match; colours need neither, but a hall of \(k\) lamps that all light one floor needs
+  \(k\) channels. Resampling remains the right tool where exactness is impossible: thousands of emissive triangles
+  cannot each be shaded, and there reuse gives the most light per ray.</p>
+  <div class="result">
+    <p>Shade without sampling and trace each lamp where few lamps overlap a pixel and a colouring fits them in the
+    channels; resample where they do not, or where the light comes from emissive triangles.</p>
+  </div>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-andersson09">Johan Andersson. 2009. Parallel graphics in Frostbite: current and future. <i>SIGGRAPH 2009 course: Beyond Programmable Shading.</i></li>
+      <li id="r-bitterli20">Benedikt Bitterli, Chris Wyman, Matt Pharr, Peter Shirley, Aaron Lefohn and Wojciech Jarosz. 2020. Spatiotemporal reservoir resampling for real-time ray tracing with dynamic direct lighting. <i>ACM Transactions on Graphics</i> 39(4) (SIGGRAPH 2020).</li>
+      <li id="r-bitterli22">Benedikt Bitterli. 2022. <i>Correlations and Reuse for Fast and Accurate Physically Based Light Transport.</i> PhD thesis, Dartmouth College.</li>
+      <li id="r-boksansky19">Jakub Boksansky, Michael Wimmer and Jiří Bittner. 2019. Ray traced shadows: maintaining real-time frame rates. In <i>Ray Tracing Gems</i>, ed. Eric Haines and Tomas Akenine-Möller. Apress.</li>
+      <li id="r-boksansky21">Jakub Boksansky, Paula Jukarainen and Chris Wyman. 2021. Rendering many lights with grid-based reservoirs. In <i>Ray Tracing Gems II</i>, ed. Adam Marrs, Peter Shirley and Ingo Wald. Apress.</li>
+      <li id="r-brelaz79">Daniel Brélaz. 1979. New methods to color the vertices of a graph. <i>Communications of the ACM</i> 22(4).</li>
+      <li id="r-chao82">Min-Te Chao. 1982. A general purpose unequal probability sampling plan. <i>Biometrika</i> 69(3).</li>
+      <li id="r-conty18">Alejandro Conty Estevez and Christopher Kulla. 2018. Importance sampling of many lights with adaptive tree splitting. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 1(2) (HPG 2018).</li>
+      <li id="r-dachsbacher14">Carsten Dachsbacher, Jaroslav Křivánek, Miloš Hašan, Adam Arbree, Bruce Walter and Jan Novák. 2014. Scalable realistic rendering with many-light methods. <i>Computer Graphics Forum</i> 33(1).</li>
+      <li id="r-donnelly24">William Donnelly, Alan Wolfe, Judith Bütepage and Jon Valdés. 2024. FAST: filter-adapted spatio-temporal sampling for real-time rendering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1) (I3D 2024).</li>
+      <li id="r-drobot17">Michał Drobot. 2017. Improved culling for tiled and clustered rendering in Call of Duty: Infinite Warfare. <i>SIGGRAPH 2017 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2017/">Course page</a>.</li>
+      <li id="r-efraimidis06">Pavlos S. Efraimidis and Paul G. Spirakis. 2006. Weighted random sampling with a reservoir. <i>Information Processing Letters</i> 97(5).</li>
+      <li id="r-epic">Epic Games. Stationary Light Mobility. <i>Unreal Engine documentation.</i> <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/stationary-light-mobility-in-unreal-engine">dev.epicgames.com</a>.</li>
+      <li id="r-epic-vsm">Epic Games. Virtual Shadow Maps. <i>Unreal Engine documentation.</i> <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine">dev.epicgames.com</a>.</li>
+      <li id="r-fernando05">Randima Fernando. 2005. Percentage-closer soft shadows. <i>SIGGRAPH 2005 Sketches.</i></li>
+      <li id="r-georgiev16">Iliyan Georgiev and Marcos Fajardo. 2016. Blue-noise dithered sampling. <i>SIGGRAPH 2016 Talks.</i></li>
+      <li id="r-gonzalez10">Álvaro González. 2010. Measurement of areas on a sphere using Fibonacci and latitude–longitude lattices. <i>Mathematical Geosciences</i> 42(1).</li>
+      <li id="r-harada12">Takahiro Harada, Jay McKee and Jason C. Yang. 2012. Forward+: bringing deferred lighting to the next level. <i>Eurographics 2012, short papers.</i></li>
+      <li id="r-heitz18">Eric Heitz, Stephen Hill and Morgan McGuire. 2018. Combining analytic direct illumination and stochastic shadows. <i>Proceedings of the ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D 2018).</i> <a href="https://research.nvidia.com/publication/2018-05_combining-analytic-direct-illumination-and-stochastic-shadows">Paper page</a>.</li>
+      <li id="r-karp72">Richard M. Karp. 1972. Reducibility among combinatorial problems. In <i>Complexity of Computer Computations</i>, Plenum Press.</li>
+      <li id="r-keinert15">Benjamin Keinert, Matthias Innmann, Michael Sänger and Marc Stamminger. 2015. Spherical Fibonacci mapping. <i>ACM Transactions on Graphics</i> 34(6) (SIGGRAPH Asia 2015).</li>
+      <li id="r-kettunen23">Markus Kettunen, Daqi Lin, Ravi Ramamoorthi, Thomas Bashford-Rogers and Chris Wyman. 2023. Conditional resampled importance sampling and ReSTIR. <i>SIGGRAPH Asia 2023 Conference Papers.</i></li>
+      <li id="r-lempiainen25">Jarkko Lempiäinen. 2025. Stochastic tile-based lighting in HypeHype. <i>SIGGRAPH 2025 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2025/">Course page</a>.</li>
+      <li id="r-lin20">Daqi Lin and Cem Yuksel. 2020. Real-time stochastic lightcuts. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 3(1) (I3D 2020).</li>
+      <li id="r-lin22">Daqi Lin, Markus Kettunen, Benedikt Bitterli, Jacopo Pantaleoni, Cem Yuksel and Chris Wyman. 2022. Generalized resampled importance sampling: foundations of ReSTIR. <i>ACM Transactions on Graphics</i> 41(4) (SIGGRAPH 2022).</li>
+      <li id="r-moreau19">Pierre Moreau, Matt Pharr and Petrik Clarberg. 2019. Dynamic many-light sampling for real-time ray tracing. <i>High-Performance Graphics 2019, short papers.</i></li>
+      <li id="r-narkowicz25">Krzysztof Narkowicz and Tiago Costa. 2025. MegaLights: stochastic direct lighting in Unreal Engine 5. <i>SIGGRAPH 2025 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2025/">Course page</a>.</li>
+      <li id="r-nrd">NVIDIA. NVIDIA Real-time Denoisers (NRD): documentation of the SIGMA shadow denoiser. <a href="https://github.com/NVIDIA-RTX/NRD">github.com/NVIDIA-RTX/NRD</a>.</li>
+      <li id="r-nvidia-rtxdi">NVIDIA. RTX Dynamic Illumination (RTXDI) SDK and its documentation. <a href="https://github.com/NVIDIA-RTX/RTXDI">github.com/NVIDIA-RTX/RTXDI</a>.</li>
+      <li id="r-ogaki21">Shinji Ogaki. 2021. Vectorized reservoir sampling. <i>SIGGRAPH Asia 2021 Technical Communications.</i></li>
+      <li id="r-olejnik20">Michał Olejnik and Paweł Kozłowski. 2020. Raytraced shadows in Call of Duty: Modern Warfare. <i>Digital Dragons 2020.</i> Activision Research.</li>
+      <li id="r-olsson12">Ola Olsson, Markus Billeter and Ulf Assarsson. 2012. Clustered deferred and forward shading. <i>High-Performance Graphics 2012.</i></li>
+      <li id="r-olsson14">Ola Olsson, Erik Sintorn, Viktor Kämpe, Markus Billeter and Ulf Assarsson. 2014. Efficient virtual shadow maps for many lights. <i>Proceedings of the ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D 2014)</i>; extended as More efficient virtual shadow maps for many lights, <i>IEEE Transactions on Visualization and Computer Graphics</i> 21(6), 2015.</li>
+      <li id="r-pan24">Xingyue Pan, Jiaxuan Zhang, Jiancong Huang and Ligang Liu. 2024. Enhancing spatiotemporal resampling with a novel MIS weight. <i>Computer Graphics Forum</i> 43(2) (Eurographics 2024).</li>
+      <li id="r-pharr23">Matt Pharr, Wenzel Jakob and Greg Humphreys. 2023. <i>Physically Based Rendering: From Theory to Implementation</i>, fourth edition. MIT Press.</li>
+      <li id="r-sawhney24">Rohan Sawhney, Daqi Lin, Markus Kettunen, Benedikt Bitterli, Ravi Ramamoorthi, Chris Wyman and Matt Pharr. 2024. Decorrelating ReSTIR samplers via MCMC mutations. <i>ACM Transactions on Graphics</i> 43(1).</li>
+      <li id="r-talbot05">Justin F. Talbot, David Cline and Parris Egbert. 2005. Importance resampling for global illumination. <i>Eurographics Symposium on Rendering 2005.</i></li>
+      <li id="r-tokuyoshi16">Yusuke Tokuyoshi and Takahiro Harada. 2016. Stochastic light culling. <i>Journal of Computer Graphics Techniques</i> 5(1).</li>
+      <li id="r-tokuyoshi24">Yusuke Tokuyoshi, Sho Ikeda, Paritosh Kulkarni and Takahiro Harada. 2024. Hierarchical light sampling with accurate spherical Gaussian lighting. <i>SIGGRAPH Asia 2024 Conference Papers.</i></li>
+      <li id="r-vevoda18">Petr Vévoda, Ivo Kondapaneni and Jaroslav Křivánek. 2018. Bayesian online regression for adaptive direct illumination sampling. <i>ACM Transactions on Graphics</i> 37(4) (SIGGRAPH 2018).</li>
+      <li id="r-walter05">Bruce Walter, Sebastian Fernandez, Adam Arbree, Kavita Bala, Michael Donikian and Donald P. Greenberg. 2005. Lightcuts: a scalable approach to illumination. <i>ACM Transactions on Graphics</i> 24(3) (SIGGRAPH 2005).</li>
+      <li id="r-wang21">Yu-Chen Wang, Yu-Ting Wu, Tzu-Mao Li and Yung-Yu Chuang. 2021. Learning to cluster for rendering with many lights. <i>ACM Transactions on Graphics</i> 40(6) (SIGGRAPH Asia 2021).</li>
+      <li id="r-wolfe22">Alan Wolfe, Nathan Morrical, Tomas Akenine-Möller and Ravi Ramamoorthi. 2022. Spatiotemporal blue noise masks. <i>Eurographics Symposium on Rendering 2022.</i></li>
+      <li id="r-wyman21">Chris Wyman and Alexey Panteleev. 2021. Rearchitecting spatiotemporal resampling for production. <i>High-Performance Graphics 2021.</i></li>
+      <li id="r-wyman21b">Chris Wyman. 2021. Weighted reservoir sampling: randomly sampling streams. In <i>Ray Tracing Gems II</i>, ed. Adam Marrs, Peter Shirley and Ingo Wald. Apress.</li>
+      <li id="r-wyman23">Chris Wyman, Markus Kettunen, Daqi Lin, Benedikt Bitterli, Cem Yuksel, Wojciech Jarosz, Pawel Kozlowski and Giovanni De Francesco. 2023. A gentle introduction to ReSTIR: path reuse in real-time. <i>SIGGRAPH 2023 Courses.</i> <a href="https://intro-to-restir.cwyman.org/">intro-to-restir.cwyman.org</a>.</li>
+      <li id="r-yuksel19">Cem Yuksel. 2019. Stochastic lightcuts. <i>High-Performance Graphics 2019.</i></li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a href="09-area-lights.html"><span>Chapter 9</span>Area lights</a>
+    <a class="next" href="11-indirect-light.html"><span>Chapter 11</span>Indirect light in real time</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

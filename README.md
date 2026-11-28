@@ -1,15 +1,14 @@
 # OHAO Engine
 
-**The site: https://qervas.github.io/ohao_engine_showcase/**
+**The site: https://qervas.github.io/ohao_engine_showcase/** · **The book: https://qervas.github.io/ohao_engine_showcase/book/**
 
 **A C++20 / Vulkan game engine built to be driven by AI agents, with a real-time renderer checked against its own path
 tracer.**
 
 <p align="center">
-  <img src="images/showcase_sponza_night.jpg" width="100%" alt="Sponza at night, lit by 37 coloured lamps in OHAO's real-time deferred frame">
+  <img src="images/showcase_flight_helmet.jpg" width="100%" alt="The FlightHelmet model in OHAO's real-time frame">
   <br>
-  <sub>Sponza at night, lit by 37 lamps with no sun and no sky. Every lamp's light is exact each frame, with one
-  ray-traced shadow ray a pixel, and every bounce comes through ray-traced GI. This is the real-time deferred frame.</sub>
+  <sub>FlightHelmet in OHAO's real-time frame, its glass lenses drawn by the sorted transparent pass.</sub>
 </p>
 
 ## What it is
@@ -26,16 +25,7 @@ tracer.**
 All images are rendered by OHAO.
 
 <table>
-  <tr>
-    <td width="50%"><img src="images/showcase_sponza_day.jpg" alt="Sponza by day"></td>
-    <td width="50%"><img src="images/showcase_flight_helmet.jpg" alt="FlightHelmet"></td>
-  </tr>
-  <tr>
-    <td><sub><b>Sponza by day.</b> A sun, five atrium lamps and an HDRI sky. The sky lights the scene through
-    ray-traced GI, and specular reflections are ray-traced (there is no SSR).</sub></td>
-    <td><sub><b>FlightHelmet</b>, with its blended lenses drawn by the sorted forward pass. Each lamp is also a mesh
-    the camera can see.</sub></td>
-  </tr>
+
   <tr>
     <td><img src="images/showcase_glass_deferred.jpg" alt="Glass, deferred"></td>
     <td><img src="images/showcase_glass_pt.jpg" alt="Glass, path traced"></td>
@@ -79,7 +69,6 @@ For access or licensing, contact [@Qervas](https://github.com/Qervas).
 ## Credits
 
 - The models in these renders come from the Khronos glTF sample models:
-  - Sponza: Crytek's public donation.
   - FlightHelmet: CC0, donated by Microsoft.
   - Boom Box: CC0, Microsoft.
 - The materials, scenes, lighting and every image here are OHAO's own.

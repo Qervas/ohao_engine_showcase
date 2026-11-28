@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Rough diffuse | Drawing Light</title>
+<meta name="description" content="Rough diffuse reflection: why rough surfaces backscatter, Oren and Nayar's model and its failures, Fujii's improvement with its albedo derived, EON's energy-preserving second lobe and its colour, clipped-LTC importance sampling, environment lighting, and the other models of the field.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch05.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 5</p>
+    <h1>Rough diffuse</h1>
+    <p class="lede">Plaster, clay, cloth and the full moon are not Lambertian: they send light back toward its source,
+    and they look flatter than a perfect diffuser would. The classic model of that, Oren and Nayar's, loses energy as
+    it gets rough, and in places gains it. This chapter follows the line from Lambert to EON, a rough diffuse
+    reflectance that gives back every bit of light it should, and shows how to sample it.</p>
+  </header>
+
+  <h2 id="lambert"><span class="sn">5.1</span>Lambert, and what it misses</h2>
+  <p>The Lambertian BRDF of <a href="01-light.html#hemisphere">chapter 1</a> is a constant,
+  \(\qp{f} = \rho/\pi\). Its directional albedo, the fraction of light from one direction that it reflects into the
+  whole hemisphere, is</p>
+  $$E(\wo) = \int_{H^2} \qp{f}\,\qo{\cos\theta_i}\,\dd\wi = \frac{\rho}{\pi}\,\pi = \rho \tag{5.1}$$
+  <p>at every angle. It is reciprocal, and for a white surface, \(\rho = 1\), it returns exactly what it receives.
+  Two words for that property recur through the chapter, and they are used strictly.</p>
+
+  <div class="result">
+    <p>A BRDF <em id="def-conserves">conserves</em> energy when a white surface never reflects more than it receives:
+    \(E(\wo) \le 1\) for every \(\wo\). It <em id="def-preserves">preserves</em> energy when a white surface reflects all of it:
+    \(E(\wo) = 1\) for every \(\wo\), so that it vanishes in the white furnace of
+    <a href="02-rendering-equation.html#furnace">chapter 2</a>. Preserving implies conserving. The converse fails, and the
+    gap between them is this chapter's subject.</p>
+  </div>
+
+  <p>What Lambert gets wrong is the shape. Light a ball from directly behind the viewer. A Lambertian ball shows each
+  point with radiance proportional to \(\cos\theta\), the angle between its normal and the light, so it darkens
+  smoothly to black at its rim and looks round. The full moon, lit from behind us, does not: it looks like a flat
+  disc, nearly as bright at the limb as at the centre. Plaster walls, clay and dusty paths do the same thing more
+  quietly. Figure 5.1 renders the models of this chapter on spheres, each pixel from its formula; its furnace switch
+  returns in section 5.4.</p>
+
+  <figure class="wide" id="fig-5-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 430" role="img" aria-label="Interactive. Four spheres computed per pixel: Lambert, FON, EON and the Lommel-Seeliger law, lit by a distant light at a chosen phase angle, or placed in a white furnace. Below them, a plot of luminance along each sphere's equator. Lit from behind the viewer, Lambert darkens to black at the rim, the rough models stay bright, and Lommel-Seeliger is flat. In the furnace, white Lambert and EON spheres vanish while FON shows a grey disc darkest at its centre.">
+        <rect id="lab-furnace" x="8" y="8" width="744" height="214" rx="6" fill="#cecece" visibility="hidden"/>
+        <image id="lab-img" x="0" y="14" width="760" height="182" preserveAspectRatio="none"/>
+        <g id="lab-dyn"></g>
+      </svg>
+      <div class="controls">
+        <label for="lab-phase">Phase angle <output id="lab-phase-o">0°</output><input type="range" id="lab-phase" min="0" max="150" step="1" value="0"></label>
+        <label for="lab-r">Roughness <output id="lab-r-o">1.00</output><input type="range" id="lab-r" min="0" max="1" step="0.01" value="1"></label>
+        <span role="group" aria-label="Albedo" class="group">
+          <button type="button" data-rho="white" aria-pressed="false">White</button>
+          <button type="button" data-rho="grey" aria-pressed="true">Grey 0.8</button>
+          <button type="button" data-rho="terracotta" aria-pressed="false">Terracotta</button>
+        </span>
+        <button type="button" id="lab-furnace-b" aria-pressed="false">White furnace</button>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 5.1</span> Lit from behind the viewer (phase angle 0°), Lambert's sphere
+    darkens to black at its rim, while EON's at \(r = 1\), in the grey it opens with, is at least as bright as its
+    centre over most of the disc, brightest in a ring part-way out, and keeps over three quarters of the centre's
+    brightness at the rim; the Lommel–Seeliger law, the
+    moon's single-scattering law of section 5.2, is perfectly flat. In the white furnace, white Lambert and EON spheres
+    vanish while FON's shows grey, darkest at its centre. The phase angle is the angle between the light and the
+    viewer, seen from the sphere; the plot is the luminance along the equator, where 1 is a white surface facing the
+    light.</figcaption>
+  </figure>
+
+  <p>The rest of the chapter climbs a short ladder (table 5.1). Oren and Nayar's qualitative model, QON, gets the
+  shape and breaks the energy in both directions. Fujii's form, FON, stops the gain. EON stops the loss, and comes
+  with a sampler.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 5.1. The line this chapter follows. "Cosine" means that cosine-weighted sampling is the usual
+      sampler; it is unbiased, but poor for a rough lobe seen near grazing (section 5.6).</caption>
+      <thead><tr><th>Model</th><th>Backscatter</th><th>Reciprocal</th><th>Conserves</th><th>Preserves</th><th>Closed-form albedo</th><th>Sampler</th></tr></thead>
+      <tbody>
+        <tr><td>Lambert</td><td>no</td><td>yes</td><td>yes</td><td>yes</td><td>\(\rho\)</td><td>cosine, exact</td></tr>
+        <tr><td>QON (5.3)</td><td>yes</td><td>yes</td><td>no</td><td>no</td><td>(5.5)</td><td>cosine</td></tr>
+        <tr><td>FON (5.6)</td><td>yes</td><td>yes</td><td>yes</td><td>no</td><td>(5.8)</td><td>cosine</td></tr>
+        <tr><td>EON (5.10)</td><td>yes</td><td>yes</td><td>yes</td><td>yes</td><td>(5.14)</td><td>clipped LTC and uniform</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="grooves"><span class="sn">5.2</span>Grooves</h2>
+  <p>The reason is geometry at a scale below the pixel. Model a rough surface as
+  <a class="cite" href="#r-oren94">Oren and Nayar</a> did: the field of V-shaped grooves that
+  <a class="cite" href="#r-torrance67">Torrance and Sparrow</a> used for mirror-like facets, but with each face
+  Lambertian. A face tilted toward the light receives more of it than a face tilted away, and the gap between them
+  widens as the light descends. What the eye sees of a groove is each face foreshortened by its own tilt toward the
+  eye: an eye beside the light sees mostly the faces tilted toward it, which are the bright ones, and an eye on the
+  far side sees mostly the dim ones (figure 5.2). A rough surface therefore sends more light back toward its source
+  than a smooth diffuser does: it <em id="def-backscatters">backscatters</em>, or retro-reflects, and the effect grows toward grazing
+  angles, where the gap in brightness between a groove's lit and unlit faces widens and the eye sees almost only the
+  faces turned toward it.</p>
+  <p>Shadows come later. While the light is higher above the surface than the faces are steep, every face is lit,
+  the faces turned away only dimly; once it is lower, those faces fall into shadow and cast shadows onto their
+  neighbours. Seen and lit from straight above, a groove is darker than a flat surface, since every face is tilted
+  away from the light. That is the coefficient \(A \lt 1\) of the models that follow.</p>
+
+  <figure class="wide" id="fig-5-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="Interactive cross-section of a surface of V-shaped grooves with Lambertian faces. Sliders move the light and the eye. Each face is shaded by the cosine of the light on it; shadowed spans are grey; a green rule beside each face marks the part the eye can see. Two bars below show what the eye sees of one groove and of a flat Lambertian surface, with a readout of their mean brightness. An option draws light bouncing once between a groove's faces."><g id="g52"></g></svg>
+      <div class="controls">
+        <label for="l52">Light <output id="l52o">−50°</output><input type="range" id="l52" min="-80" max="80" step="1" value="-50"></label>
+        <label for="e52">Eye <output id="e52o">−40°</output><input type="range" id="e52" min="-80" max="80" step="1" value="-40"></label>
+        <button type="button" id="b52" aria-pressed="false">Show a second bounce</button>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 5.2</span> With the eye beside the light it sees mostly the bright faces of
+    each groove; from the far side, mostly the dim ones, so a groove of Lambertian faces sends more light back toward
+    its source. The bars show what the eye sees of one groove, each face at its visible width and its brightness;
+    faces are 45° steep, and shadows begin only when the light is lower than that.</figcaption>
+  </figure>
+
+  <div class="aside">
+    <p><span class="tag">The moon is not a groove.</span> Oren and Nayar cite the full moon as the classic case of the
+    flat look, but its flat disc is mostly a different mechanism. Lunar soil is dark, so most of the light that leaves it has scattered once,
+    inside a loose layer of grains. Single scattering in a half-space of particles gives the Lommel–Seeliger law, a
+    radiance proportional to \(\mu_i/(\mu_i+\mu_o)\) (<a class="cite" href="#r-hapke12">Hapke 2012</a>), which at
+    zero phase, \(\mu_i = \mu_o\), is the same at every point of the disc: the fourth sphere of figure 5.1. Hapke's
+    model of planetary surfaces adds macroscopic roughness to it, the effect of this chapter
+    (<a class="cite" href="#r-hapke84">Hapke 1984</a>), and an opposition surge, a sharp brightening near zero phase,
+    from shadow hiding (<a class="cite" href="#r-hapke86">Hapke 1986</a>) and coherent backscatter
+    (<a class="cite" href="#r-hapke93">Hapke, Nelson and Smythe 1993</a>). Oren and Nayar set the surge aside as a
+    mechanism other than theirs. Grooves explain part of why rough things look flat, not all of it.</p>
+  </div>
+
+  <h2 id="oren-nayar"><span class="sn">5.3</span>Oren and Nayar</h2>
+  <p><a class="cite" href="#r-oren94">Oren and Nayar (1994</a>; at length, <a class="cite" href="#r-oren95">1995)</a>
+  worked the groove model through: grooves of every orientation, their slopes normally distributed with standard
+  deviation \(\sigma\), an angle, with masking, shadowing, and light that bounces once between a groove's two faces.
+  Their functional approximation has three terms for the direct light and one for that bounce, the
+  interreflection,</p>
+  $$\qp{f_2} = 0.17\,\frac{\rho^2}{\pi}\,\frac{\sigma^2}{\sigma^2+0.13}
+    \left[1-\cos(\phi_i-\phi_o)\left(\frac{2\beta}{\pi}\right)^{\!2}\,\right]. \tag{5.2}$$
+  <p>Two things about it matter later. It carries \(\rho^2\), because the light has met the surface twice. And it is
+  largest when the light and the eye are on opposite sides, \(\cos(\phi_i-\phi_o) \lt 0\), where the faces the eye
+  sees are the ones the light reaches least. The authors then gave a <em>qualitative</em> model that drops
+  interreflection and keeps two coefficients, and that is the one renderers adopted:</p>
+  $$\qp{f_q} = \frac{\rho}{\pi}\Big(A + B\,\max\!\big(0,\cos(\phi_i-\phi_o)\big)\sin\alpha\,\tan\beta\Big), \tag{5.3}$$
+  $$\alpha = \max(\theta_i,\theta_o),\qquad \beta = \min(\theta_i,\theta_o),$$
+  $$A = 1 - 0.5\,\frac{\sigma^2}{\sigma^2+0.33},\qquad B = 0.45\,\frac{\sigma^2}{\sigma^2+0.09}.$$
+  <p>(They note that replacing 0.33 by 0.57 in \(A\) partly makes up for the missing interreflection.) The bracket
+  reads more simply in vectors. With \(\mu_i = \n\cdot\wi\) and \(\mu_o = \n\cdot\wo\), write each direction as its
+  part along the normal plus its projection onto the surface, \(\omega = \mu\,\n + \omega_\parallel\) with
+  \(\lVert\omega_\parallel\rVert = \sin\theta\). Then \(\wi\cdot\wo = \mu_i\mu_o + \omega_{i\parallel}\cdot\omega_{o\parallel}\),
+  and the projections meet at the azimuth difference, so</p>
+  $$s = \wi\cdot\wo - \mu_i\,\mu_o = \cos(\phi_i-\phi_o)\,\sin\theta_i\,\sin\theta_o: \tag{5.4}$$
+  <p>positive when the light and the eye are on the same side, negative when they are opposite. Since
+  \(\{\alpha,\beta\} = \{\theta_i,\theta_o\}\), \(\sin\alpha\sin\beta = \sin\theta_i\sin\theta_o\), so
+  \(\sin\alpha\tan\beta = \sin\theta_i\sin\theta_o/\cos\beta\) with \(\cos\beta = \max(\mu_i,\mu_o)\). The bracket of
+  (5.3) is therefore \(A + B\,s/\max(\mu_i,\mu_o)\) when \(s \gt 0\) and \(A\) otherwise: three dot products and a
+  division. The backscatter of figure 5.2 is this term, largest when light and view share a side and approach
+  grazing.</p>
+  <p>Its directional albedo has a closed form (<a class="cite" href="#r-portsmouth25">Portsmouth et al. 2025</a>
+  derive it; section 5.4 repeats the derivation for Fujii's form):</p>
+  $$\hat E_q(\theta) = A + \frac{B}{\pi}\Big[\sin\theta\,(\theta - \sin\theta\cos\theta) + \tfrac23\tan\theta\,(1-\sin^3\theta)\Big], \tag{5.5}$$
+  <p>with the hat marking a white surface. Its two ends show both failures. Head-on, \(\beta = 0\), the backscatter
+  term vanishes and \(\hat E_q = A\) exactly: 0.62 at \(\sigma = 1\) rad and 0.56 at \(\sigma = \pi/2\), so a white
+  QON surface seen head-on returns barely more than half of the light. At grazing the bracket tends to \(\pi/2\) and
+  \(\hat E_q \to A + B/2\), which for small \(\sigma\) is \(1 + 0.985\,\sigma^2 + O(\sigma^4)\): more than 1, with a
+  peak of 1.015 near \(\sigma = 0.2\) (figure 5.3). A passive surface never returns more than it receives. QON is
+  reciprocal, but it neither conserves nor preserves energy. And the clamp \(\max(0,\cdot)\) costs something of its
+  own: the term turns off where \(s\) changes sign, its value continuous there but its slope not, and on the far
+  side the model is a constant, Lambert's shape, whatever the roughness.</p>
+
+  <h2 id="fujii"><span class="sn">5.4</span>Fujii's improvement</h2>
+  <p><a class="cite" href="#r-fujii12">Fujii (c. 2012)</a> set out to fix two artefacts of QON: dark rings on lit
+  spheres, which he traced to the borders where \(s\) changes sign, and the Lambertian far side. His article
+  gives two forms. Both keep QON's structure but let the term keep its sign on the far side, with \(t = 1\) where
+  \(s \le 0\), instead of clamping it to zero. The first matches the full model, interreflection included, by a
+  change of coefficients: \(A\) gains \(+0.17\,\rho\,\sigma^2/(\sigma^2+0.13)\), the interreflection of (5.2)
+  without its angular factor. The second, which
+  <a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill</a> call FON, trades the fit for a normalisation.
+  The roughness becomes a weight \(r\in[0,1]\) (Fujii's \(\sigma'\)), the ratio in which the backscatter term is
+  mixed with the diffuse one, and \(A\) is set so that the albedo is exactly 1 at grazing view, where the backscatter
+  term is largest:</p>
+  $$\qp{f_F}(\wi,\wo) = \frac{\rho}{\pi}\left(A_F + B_F\,\frac{s}{t}\right),\qquad
+    t = \begin{cases} 1 &amp; s \le 0,\\ \max(\mu_i,\mu_o) &amp; s \gt 0,\end{cases} \tag{5.6}$$
+  $$A_F = \frac{1}{1 + c_1 r},\qquad B_F = r\,A_F,\qquad c_1 = \frac12 - \frac{2}{3\pi}.$$
+  <p>It needs no trigonometry, only \(\mu_i\), \(\mu_o\) and \(\wi\cdot\wo\). The range of \(r\) is forced. On the
+  far side \(t = 1\) and \(s \ge -1\), the bound reached with both directions grazing and opposite, so
+  \(\qp{f_F} \ge (\rho/\pi)\,A_F(1-r)\): the BRDF stays non-negative exactly while \(r \le 1\). And \(r\) is a mixing
+  weight, not Oren and Nayar's slope angle. When EON's authors compare the two they set \(r = 1/2\) beside
+  \(\sigma = \pi/4\), a convention of range rather than an equivalence; OpenPBR writes the same weight as
+  \(\sigma \in [0,1]\).</p>
+  <h3>The albedo, derived</h3>
+  <p>FON's directional albedo for a white surface is \(\hat E_F(\theta_o) = A_F + (B_F/\pi)\,G(\theta_o)\), with
+  \(G(\theta_o) = \int_{H^2} (s/t)\,\qo{\mu_i}\,\dd\wi\). Split the hemisphere of light directions by the sign of
+  \(s\) and, where \(s \gt 0\), by which angle is larger. The azimuthal integral of \(\cos(\phi_i-\phi_o)\) is
+  \(+2\) over the half where \(s \gt 0\) and \(-2\) over the other, and each region is one line:</p>
+  $$\begin{aligned}
+    s \gt 0,\ \theta_i \lt \theta_o\ (t = \mu_i):&amp;\quad 2\sin\theta_o\!\int_0^{\theta_o}\!\sin^2\theta_i\,\dd\theta_i
+      = \sin\theta_o\,(\theta_o - \sin\theta_o\cos\theta_o),\\
+    s \gt 0,\ \theta_i \gt \theta_o\ (t = \mu_o):&amp;\quad 2\tan\theta_o\!\int_{\theta_o}^{\pi/2}\!\sin^2\theta_i\cos\theta_i\,\dd\theta_i
+      = \tfrac23\tan\theta_o\,(1-\sin^3\theta_o),\\
+    s \le 0\ (t = 1):&amp;\quad -2\sin\theta_o\!\int_0^{\pi/2}\!\sin^2\theta_i\cos\theta_i\,\dd\theta_i
+      = -\tfrac23\sin\theta_o.
+  \end{aligned} \tag{5.7}$$
+  <p>Adding them,</p>
+  $$\begin{aligned}
+    \hat E_F(\theta) &amp;= A_F + \frac{B_F}{\pi}\,G(\theta),\\
+    G(\theta) &amp;= \sin\theta\,(\theta - \sin\theta\cos\theta) + \tfrac23\tan\theta\,(1-\sin^3\theta) - \tfrac23\sin\theta,
+  \end{aligned} \tag{5.8}$$
+  <p>and \(E_F = \rho\,\hat E_F\) for a coloured surface; from here on \(\hat E_F\) takes either the angle or its
+  cosine, \(\mu = \cos\theta\), whichever is convenient. QON's bracket in (5.5) is the first two lines alone, since
+  its far side contributes nothing. At normal incidence \(G = 0\) and \(\hat E_F = A_F\). At grazing the second
+  region shrinks to nothing and its term vanishes (\(\tan\theta\) grows like \(1/\cos\theta\) while
+  \(1-\sin^3\theta\) falls like \(\tfrac32\cos^2\theta\)), the first tends to \(\pi/2\) and the last to \(-2/3\), so
+  \(G = \pi/2 - 2/3\) and \(\hat E_F = A_F(1 + c_1 r) = 1\) exactly: \(c_1\) is that limit divided by \(\pi\). In
+  between, \(G\) rises monotonically, so FON never reflects more than it receives. It <em>conserves</em>
+  energy.</p>
+  <p>It does not <em>preserve</em> it. Weighting by \(2\mu\) and integrating gives the average albedo,</p>
+  $$\langle \hat E_F\rangle = 2\int_0^1 \hat E_F(\mu)\,\mu\,\dd\mu = A_F + c_2 B_F,\qquad
+    c_2 = \frac23 - \frac{28}{15\pi} \approx 0.0725. \tag{5.9}$$
+  <p>Each line of (5.7) integrates in closed form against \(\mu\,\dd\mu\): the first two give \(\pi/6 - 16/45\)
+  each, and the third \(-2/9\), so \((2/\pi)\int_0^1 G\,\mu\,\dd\mu = (2/\pi)(\pi/3 - 14/15) = c_2\). QON's average
+  lacks the third: \(\langle\hat E_q\rangle = A + \big(\tfrac23 - \tfrac{64}{45\pi}\big)B\).</p>
+  <p>At \(r = 1\), \(\langle\hat E_F\rangle = (1+c_2)/(1+c_1) \approx 0.833\) and \(\hat E_F\) at normal incidence is
+  \(1/(1+c_1) \approx 0.777\). A white FON surface at full roughness swallows 17% of the light that reaches it on
+  average, and 22% of the light that arrives head-on (figure 5.3). In a white furnace a convex object shows its
+  directional albedo at every pixel, so a white FON sphere shows grey, darkest at its centre and invisible at its
+  limb: switch figure 5.1 to the furnace.</p>
+
+  <figure class="wide" id="fig-5-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="Directional albedo of a white surface against the angle of the view. EON is a flat line at 1 for every roughness, as Lambert is. Fujii's FON curves, dashed, start below 1 at normal incidence, down to 0.777 at roughness 1, and rise to exactly 1 at grazing; the gap under 1 is shaded for roughness 1. Two dotted curves are the qualitative Oren-Nayar model: at sigma 1 it starts at 0.62, and at sigma 0.2 it rises above 1 near grazing. A column on the right marks FON's average albedo for each roughness, 0.833 at roughness 1.">
+      <path d="M80 274.0H520" class="grid" stroke-width="1"/>
+      <text x="72" y="279.0" font-size="14" text-anchor="end" class="t-m">0.6</text>
+      <path d="M80 222.0H520" class="grid" stroke-width="1"/>
+      <text x="72" y="227.0" font-size="14" text-anchor="end" class="t-m">0.7</text>
+      <path d="M80 170.0H520" class="grid" stroke-width="1"/>
+      <text x="72" y="175.0" font-size="14" text-anchor="end" class="t-m">0.8</text>
+      <path d="M80 118.0H520" class="grid" stroke-width="1"/>
+      <text x="72" y="123.0" font-size="14" text-anchor="end" class="t-m">0.9</text>
+      <path d="M80 66.0H520" class="grid" stroke-width="1"/>
+      <text x="72" y="71.0" font-size="14" text-anchor="end" class="t-m">1.0</text>
+      <text x="80.0" y="320" font-size="14" text-anchor="middle" class="t-m">0°</text>
+      <text x="226.7" y="320" font-size="14" text-anchor="middle" class="t-m">30°</text>
+      <text x="373.3" y="320" font-size="14" text-anchor="middle" class="t-m">60°</text>
+      <text x="520.0" y="320" font-size="14" text-anchor="middle" class="t-m">90°</text>
+      <path d="M80 300H520M80 300V34" class="ax" stroke-width="1.2"/>
+      <text x="300.0" y="342" font-size="15" text-anchor="middle" class="t-m">angle of the view, <tspan class="m">θ</tspan></text>
+      <text x="22" y="170.0" font-size="15" text-anchor="middle" class="t-m" transform="rotate(-90 22 170.0)">directional albedo, white surface</text>
+      <text x="84" y="294" font-size="12" class="t-m" text-anchor="start">axis from 0.55</text>
+      <path d="M80.0 182.2L84.9 182.2L89.8 182.2L94.7 182.2L99.6 182.2L104.4 182.2L109.3 182.2L114.2 182.1L119.1 182.1L124.0 182.0L128.9 182.0L133.8 181.9L138.7 181.8L143.6 181.7L148.4 181.6L153.3 181.4L158.2 181.3L163.1 181.1L168.0 180.9L172.9 180.6L177.8 180.4L182.7 180.1L187.6 179.7L192.4 179.4L197.3 179.0L202.2 178.6L207.1 178.1L212.0 177.6L216.9 177.1L221.8 176.5L226.7 175.9L231.6 175.3L236.4 174.6L241.3 173.9L246.2 173.1L251.1 172.3L256.0 171.4L260.9 170.5L265.8 169.5L270.7 168.5L275.6 167.5L280.4 166.4L285.3 165.2L290.2 164.0L295.1 162.8L300.0 161.5L304.9 160.1L309.8 158.7L314.7 157.3L319.6 155.8L324.4 154.2L329.3 152.6L334.2 150.9L339.1 149.2L344.0 147.5L348.9 145.7L353.8 143.8L358.7 142.0L363.6 140.0L368.4 138.1L373.3 136.0L378.2 134.0L383.1 131.9L388.0 129.7L392.9 127.6L397.8 125.4L402.7 123.1L407.6 120.9L412.4 118.6L417.3 116.3L422.2 113.9L427.1 111.5L432.0 109.2L436.9 106.8L441.8 104.3L446.7 101.9L451.6 99.5L456.4 97.0L461.3 94.6L466.2 92.1L471.1 89.7L476.0 87.2L480.9 84.8L485.8 82.4L490.7 80.0L495.6 77.6L500.4 75.2L505.3 72.9L510.2 70.6L515.1 68.3L520.0 66.0L520.0 66.0L80.0 66.0Z" class="f-p" fill-opacity=".13"/>
+      <path d="M80.0 100.9L84.9 100.9L89.8 100.9L94.7 100.9L99.6 100.9L104.4 100.9L109.3 100.9L114.2 100.9L119.1 100.9L124.0 100.9L128.9 100.8L133.8 100.8L138.7 100.8L143.6 100.8L148.4 100.7L153.3 100.7L158.2 100.6L163.1 100.6L168.0 100.5L172.9 100.4L177.8 100.3L182.7 100.3L187.6 100.2L192.4 100.1L197.3 99.9L202.2 99.8L207.1 99.7L212.0 99.5L216.9 99.4L221.8 99.2L226.7 99.0L231.6 98.8L236.4 98.6L241.3 98.4L246.2 98.2L251.1 97.9L256.0 97.7L260.9 97.4L265.8 97.1L270.7 96.8L275.6 96.5L280.4 96.1L285.3 95.8L290.2 95.4L295.1 95.1L300.0 94.7L304.9 94.3L309.8 93.8L314.7 93.4L319.6 93.0L324.4 92.5L329.3 92.0L334.2 91.5L339.1 91.0L344.0 90.5L348.9 89.9L353.8 89.4L358.7 88.8L363.6 88.2L368.4 87.6L373.3 87.0L378.2 86.4L383.1 85.8L388.0 85.1L392.9 84.5L397.8 83.8L402.7 83.2L407.6 82.5L412.4 81.8L417.3 81.1L422.2 80.4L427.1 79.7L432.0 79.0L436.9 78.2L441.8 77.5L446.7 76.8L451.6 76.1L456.4 75.3L461.3 74.6L466.2 73.8L471.1 73.1L476.0 72.4L480.9 71.7L485.8 70.9L490.7 70.2L495.6 69.5L500.4 68.8L505.3 68.1L510.2 67.4L515.1 66.7L520.0 66.0" class="s-p nf" stroke-width="2.2" stroke-dasharray="7 4" opacity="0.45"/>
+      <text x="86" y="116.9" font-size="13" class="t-p" opacity="0.45"><tspan class="m">r</tspan> = 0.25</text>
+      <path d="M80.0 131.4L84.9 131.4L89.8 131.4L94.7 131.4L99.6 131.4L104.4 131.4L109.3 131.4L114.2 131.4L119.1 131.3L124.0 131.3L128.9 131.3L133.8 131.2L138.7 131.2L143.6 131.1L148.4 131.1L153.3 131.0L158.2 130.9L163.1 130.8L168.0 130.7L172.9 130.5L177.8 130.4L182.7 130.2L187.6 130.0L192.4 129.8L197.3 129.6L202.2 129.4L207.1 129.1L212.0 128.8L216.9 128.5L221.8 128.2L226.7 127.9L231.6 127.5L236.4 127.1L241.3 126.7L246.2 126.3L251.1 125.8L256.0 125.3L260.9 124.8L265.8 124.3L270.7 123.7L275.6 123.1L280.4 122.5L285.3 121.9L290.2 121.2L295.1 120.5L300.0 119.7L304.9 119.0L309.8 118.2L314.7 117.4L319.6 116.5L324.4 115.6L329.3 114.7L334.2 113.8L339.1 112.9L344.0 111.9L348.9 110.9L353.8 109.8L358.7 108.8L363.6 107.7L368.4 106.6L373.3 105.4L378.2 104.3L383.1 103.1L388.0 101.9L392.9 100.7L397.8 99.4L402.7 98.2L407.6 96.9L412.4 95.6L417.3 94.3L422.2 93.0L427.1 91.6L432.0 90.3L436.9 88.9L441.8 87.6L446.7 86.2L451.6 84.8L456.4 83.5L461.3 82.1L466.2 80.7L471.1 79.3L476.0 78.0L480.9 76.6L485.8 75.2L490.7 73.9L495.6 72.5L500.4 71.2L505.3 69.9L510.2 68.6L515.1 67.3L520.0 66.0" class="s-p nf" stroke-width="2.2" stroke-dasharray="7 4" opacity="0.65"/>
+      <text x="86" y="147.4" font-size="13" class="t-p" opacity="0.65"><tspan class="m">r</tspan> = 0.5</text>
+      <path d="M80.0 158.3L84.9 158.3L89.8 158.3L94.7 158.3L99.6 158.3L104.4 158.3L109.3 158.3L114.2 158.3L119.1 158.2L124.0 158.2L128.9 158.1L133.8 158.1L138.7 158.0L143.6 157.9L148.4 157.8L153.3 157.7L158.2 157.6L163.1 157.4L168.0 157.2L172.9 157.1L177.8 156.8L182.7 156.6L187.6 156.4L192.4 156.1L197.3 155.8L202.2 155.4L207.1 155.1L212.0 154.7L216.9 154.3L221.8 153.8L226.7 153.3L231.6 152.8L236.4 152.3L241.3 151.7L246.2 151.1L251.1 150.4L256.0 149.7L260.9 149.0L265.8 148.3L270.7 147.5L275.6 146.6L280.4 145.7L285.3 144.8L290.2 143.9L295.1 142.9L300.0 141.8L304.9 140.8L309.8 139.6L314.7 138.5L319.6 137.3L324.4 136.1L329.3 134.8L334.2 133.5L339.1 132.1L344.0 130.7L348.9 129.3L353.8 127.8L358.7 126.3L363.6 124.8L368.4 123.2L373.3 121.6L378.2 120.0L383.1 118.3L388.0 116.6L392.9 114.9L397.8 113.2L402.7 111.4L407.6 109.6L412.4 107.8L417.3 105.9L422.2 104.1L427.1 102.2L432.0 100.3L436.9 98.4L441.8 96.5L446.7 94.5L451.6 92.6L456.4 90.7L461.3 88.7L466.2 86.8L471.1 84.8L476.0 82.9L480.9 80.9L485.8 79.0L490.7 77.1L495.6 75.2L500.4 73.3L505.3 71.5L510.2 69.6L515.1 67.8L520.0 66.0" class="s-p nf" stroke-width="2.2" stroke-dasharray="7 4" opacity="0.82"/>
+      <text x="86" y="174.3" font-size="13" class="t-p" opacity="0.82"><tspan class="m">r</tspan> = 0.75</text>
+      <path d="M80.0 182.2L84.9 182.2L89.8 182.2L94.7 182.2L99.6 182.2L104.4 182.2L109.3 182.2L114.2 182.1L119.1 182.1L124.0 182.0L128.9 182.0L133.8 181.9L138.7 181.8L143.6 181.7L148.4 181.6L153.3 181.4L158.2 181.3L163.1 181.1L168.0 180.9L172.9 180.6L177.8 180.4L182.7 180.1L187.6 179.7L192.4 179.4L197.3 179.0L202.2 178.6L207.1 178.1L212.0 177.6L216.9 177.1L221.8 176.5L226.7 175.9L231.6 175.3L236.4 174.6L241.3 173.9L246.2 173.1L251.1 172.3L256.0 171.4L260.9 170.5L265.8 169.5L270.7 168.5L275.6 167.5L280.4 166.4L285.3 165.2L290.2 164.0L295.1 162.8L300.0 161.5L304.9 160.1L309.8 158.7L314.7 157.3L319.6 155.8L324.4 154.2L329.3 152.6L334.2 150.9L339.1 149.2L344.0 147.5L348.9 145.7L353.8 143.8L358.7 142.0L363.6 140.0L368.4 138.1L373.3 136.0L378.2 134.0L383.1 131.9L388.0 129.7L392.9 127.6L397.8 125.4L402.7 123.1L407.6 120.9L412.4 118.6L417.3 116.3L422.2 113.9L427.1 111.5L432.0 109.2L436.9 106.8L441.8 104.3L446.7 101.9L451.6 99.5L456.4 97.0L461.3 94.6L466.2 92.1L471.1 89.7L476.0 87.2L480.9 84.8L485.8 82.4L490.7 80.0L495.6 77.6L500.4 75.2L505.3 72.9L510.2 70.6L515.1 68.3L520.0 66.0" class="s-p nf" stroke-width="2.2" stroke-dasharray="7 4" opacity="1.0"/>
+      <text x="86" y="198.2" font-size="13" class="t-p" opacity="1.0"><tspan class="m">r</tspan> = 1: 0.777 head-on</text>
+      <path d="M80.0 261.5L84.9 260.7L89.8 259.9L94.7 259.1L99.6 258.3L104.4 257.5L109.3 256.7L114.2 255.9L119.1 255.1L124.0 254.3L128.9 253.5L133.8 252.6L138.7 251.8L143.6 251.0L148.4 250.1L153.3 249.3L158.2 248.4L163.1 247.6L168.0 246.7L172.9 245.8L177.8 244.9L182.7 244.0L187.6 243.1L192.4 242.2L197.3 241.3L202.2 240.3L207.1 239.4L212.0 238.4L216.9 237.4L221.8 236.4L226.7 235.4L231.6 234.4L236.4 233.3L241.3 232.2L246.2 231.2L251.1 230.1L256.0 229.0L260.9 227.9L265.8 226.7L270.7 225.6L275.6 224.4L280.4 223.2L285.3 222.0L290.2 220.8L295.1 219.5L300.0 218.2L304.9 217.0L309.8 215.7L314.7 214.4L319.6 213.0L324.4 211.7L329.3 210.3L334.2 209.0L339.1 207.6L344.0 206.2L348.9 204.8L353.8 203.3L358.7 201.9L363.6 200.4L368.4 199.0L373.3 197.5L378.2 196.0L383.1 194.5L388.0 193.0L392.9 191.5L397.8 190.0L402.7 188.5L407.6 186.9L412.4 185.4L417.3 183.9L422.2 182.4L427.1 180.8L432.0 179.3L436.9 177.8L441.8 176.3L446.7 174.8L451.6 173.3L456.4 171.8L461.3 170.3L466.2 168.9L471.1 167.4L476.0 166.0L480.9 164.6L485.8 163.2L490.7 161.8L495.6 160.5L500.4 159.2L505.3 157.9L510.2 156.6L515.1 155.4L520.0 154.1" class="s-p nf" stroke-width="2" stroke-dasharray="1.5 4" stroke-linecap="round"/>
+      <path d="M80.0 94.1L84.9 93.8L89.8 93.6L94.7 93.3L99.6 93.0L104.4 92.8L109.3 92.5L114.2 92.2L119.1 92.0L124.0 91.7L128.9 91.4L133.8 91.1L138.7 90.9L143.6 90.6L148.4 90.3L153.3 90.0L158.2 89.7L163.1 89.4L168.0 89.1L172.9 88.9L177.8 88.6L182.7 88.3L187.6 87.9L192.4 87.6L197.3 87.3L202.2 87.0L207.1 86.7L212.0 86.4L216.9 86.0L221.8 85.7L226.7 85.4L231.6 85.0L236.4 84.7L241.3 84.3L246.2 83.9L251.1 83.6L256.0 83.2L260.9 82.8L265.8 82.4L270.7 82.1L275.6 81.7L280.4 81.3L285.3 80.9L290.2 80.4L295.1 80.0L300.0 79.6L304.9 79.2L309.8 78.7L314.7 78.3L319.6 77.9L324.4 77.4L329.3 77.0L334.2 76.5L339.1 76.0L344.0 75.6L348.9 75.1L353.8 74.6L358.7 74.1L363.6 73.6L368.4 73.1L373.3 72.6L378.2 72.1L383.1 71.6L388.0 71.1L392.9 70.6L397.8 70.1L402.7 69.6L407.6 69.1L412.4 68.6L417.3 68.1L422.2 67.6L427.1 67.1L432.0 66.6L436.9 66.0L441.8 65.5L446.7 65.0L451.6 64.5L456.4 64.0L461.3 63.5L466.2 63.0L471.1 62.6L476.0 62.1L480.9 61.6L485.8 61.1L490.7 60.7L495.6 60.2L500.4 59.8L505.3 59.4L510.2 58.9L515.1 58.5L520.0 58.1" class="s-p nf" stroke-width="2" stroke-dasharray="1.5 4" stroke-linecap="round"/>
+      <text x="528" y="158.1" font-size="13" class="t-p">QON, <tspan class="m">σ</tspan> = 1</text>
+      <text x="528" y="52.1" font-size="13" class="t-p">QON, <tspan class="m">σ</tspan> = 0.2</text>
+      <path d="M80 66.0H520" class="s-p" stroke-width="2.8"/>
+      <text x="528" y="83.0" font-size="14" class="t-p">EON, every <tspan class="m">r</tspan></text>
+      <text x="528" y="100.0" font-size="13" class="t-p">FON → 1</text>
+      <path d="M668 300.0V40.0" class="ax" stroke-width="1.2"/>
+      <text x="668" y="22.0" font-size="13" class="t-m" text-anchor="middle">average</text>
+      <text x="668" y="38.0" font-size="14" class="t-p" text-anchor="middle">⟨<tspan class="m">Ê</tspan><tspan font-size="10" dy="3">F</tspan><tspan dy="-3">⟩</tspan></text>
+      <path d="M660 92.1h16" class="s-p" stroke-width="2.4" opacity="0.45"/>
+      <text x="680" y="96.1" font-size="12" class="t-p" opacity="0.45">0.95</text>
+      <text x="656" y="96.1" font-size="12" class="t-m" text-anchor="end"><tspan class="m">r</tspan> = 0.25</text>
+      <path d="M660 114.9h16" class="s-p" stroke-width="2.4" opacity="0.65"/>
+      <text x="680" y="118.9" font-size="12" class="t-p" opacity="0.65">0.91</text>
+      <text x="656" y="118.9" font-size="12" class="t-m" text-anchor="end"><tspan class="m">r</tspan> = 0.5</text>
+      <path d="M660 135.1h16" class="s-p" stroke-width="2.4" opacity="0.82"/>
+      <text x="680" y="139.1" font-size="12" class="t-p" opacity="0.82">0.87</text>
+      <text x="656" y="139.1" font-size="12" class="t-m" text-anchor="end"><tspan class="m">r</tspan> = 0.75</text>
+      <path d="M660 152.9h16" class="s-p" stroke-width="2.4" opacity="1.0"/>
+      <text x="680" y="156.9" font-size="12" class="t-p" opacity="1.0">0.833</text>
+      <text x="656" y="156.9" font-size="12" class="t-m" text-anchor="end"><tspan class="m">r</tspan> = 1</text>
+      <path d="M660 66.0h16" class="s-p" stroke-width="2.8"/>
+      <text x="680" y="70.0" font-size="12" class="t-p">EON</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 5.3</span> A white FON surface reflects less than it receives at every angle
+    but grazing, losing more the rougher it is; QON loses more still head-on, and at small \(\sigma\) gains near
+    grazing; EON reflects all of it at every angle and every roughness. The shaded gap under 1, at \(r = 1\), is
+    what EON's second lobe returns; the column on the right is FON's average albedo (5.9). Curves from (5.5), (5.8)
+    and (5.14); the vertical axis starts at 0.55.</figcaption>
+  </figure>
+
+  <h2 id="eon"><span class="sn">5.5</span>EON: giving the energy back</h2>
+  <p>Where does the missing light go? Into the grooves: the light a face reflects toward the opposite face, which
+  scatters again. Oren and Nayar followed one such bounce, (5.2); the qualitative models leave them all out, and
+  EON's authors treat FON as single scattering. A real white surface returns every bounce; a coloured one returns
+  each reduced by its albedo.</p>
+  <p>EON (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>) adds them back with a second
+  lobe, built the way <a class="cite" href="#r-kulla17">Kulla and Conty (2017)</a> compensate microfacet reflection
+  (<a href="04-fresnel-and-energy.html#kulla-conty">chapter 4</a>):</p>
+  $$\qp{f_{\text{EON}}} = \qp{f_F} + \qp{f_{ms}}, \tag{5.10}$$
+  $$\qp{f_{ms}}(\wi,\wo) = \frac{\rho_{ms}}{\pi}\,
+    \frac{\big(1-\hat E_F(\mu_i)\big)\big(1-\hat E_F(\mu_o)\big)}{1-\langle\hat E_F\rangle}, \tag{5.11}$$
+  $$\rho_{ms} = \frac{\rho^2\,\langle\hat E_F\rangle}{1 - \rho\,\big(1-\langle\hat E_F\rangle\big)}. \tag{5.12}$$
+  <p>In <a href="04-fresnel-and-energy.html">chapter 4</a>'s names this is the lobe <a href="04-fresnel-and-energy.html#kulla-conty">(4.13)</a> with \(E \to \hat E_F\) and \(E_{\text{avg}} \to \langle\hat E_F\rangle\),
+  and \(\rho_{ms}\) is its colour factor \(F_{\text{ms}}\), <a href="04-fresnel-and-energy.html#kulla-conty">(4.15)</a>, with \(F_{\text{avg}} \to \rho\): the same
+  geometric series, now over bounces inside the grooves rather than between microfacets. Its assumption deserves
+  saying outright. Every bounce after the first is taken to see uniform light, to absorb \(1-\rho\) of it, and to let
+  the average fraction \(\langle\hat E_F\rangle\) escape, as though the light inside the grooves were perfectly
+  diffuse.</p>
+  <p>The energy checks in two lines. The albedo of the new lobe seen from \(\wo\) is</p>
+  $$\begin{aligned}\int_{H^2}\qp{f_{ms}}\,\qo{\mu_i}\,\dd\wi
+    &amp;= \rho_{ms}\,\frac{1-\hat E_F(\mu_o)}{1-\langle\hat E_F\rangle}\cdot
+      \underbrace{2\int_0^1 \big(1-\hat E_F(\mu)\big)\mu\,\dd\mu}_{=\,1-\langle\hat E_F\rangle}
+    = \rho_{ms}\,\big(1-\hat E_F(\mu_o)\big).\end{aligned}$$
+  <p>For a white surface (5.12) gives \(\rho_{ms} = 1\), and the total is
+  \(\hat E_F(\mu_o) + 1 - \hat E_F(\mu_o) = 1\) at every angle: the lobe returns exactly what FON lost, where FON lost
+  it. The lobe is symmetric in \(\wi\) and \(\wo\), so EON stays reciprocal.</p>
+
+  <h3>The shape of the second lobe</h3>
+  <p>Substituting (5.8) and (5.9) into (5.11) shows something the paper leaves implicit. Since
+  \(1-\hat E_F(\theta) = rA_F\,(c_1 - G(\theta)/\pi)\) and \(1-\langle\hat E_F\rangle = rA_F\,(c_1-c_2)\),</p>
+  $$\qp{f_{ms}} = \frac{\rho_{ms}}{\pi}\;\frac{r\,A_F}{c_1-c_2}\;h(\theta_i)\,h(\theta_o),\qquad
+    h(\theta) = c_1 - \frac{G(\theta)}{\pi}. \tag{5.13}$$
+  <p>The angular shape \(h(\theta_i)h(\theta_o)\) does not depend on the roughness at all; roughness only scales it.
+  \(h\) falls monotonically from \(c_1\) head-on to 0 at grazing, so the returned light is largest toward the normal
+  and vanishes when either direction grazes, the opposite of FON's backscatter peak. The scale grows linearly from
+  \(r = 0\), so EON tends continuously to Lambert, and the \(0/0\) of (5.11) at \(r = 0\) is removable. Whatever is
+  wrong with this lobe is wrong in where the light goes, never in how much of it there is.</p>
+
+  <h3>Colour</h3>
+  <p>For a coloured surface the total albedo simplifies
+  (<a class="cite" href="#r-portsmouth25">Portsmouth et al. 2025</a>, appendix A):</p>
+
+  <div class="result">
+    <p>EON's directional and average albedos are</p>
+    $$\begin{aligned}
+      E(\mu) &amp;= \rho\,\hat E_F(\mu) + \rho_{ms}\big(1-\hat E_F(\mu)\big)\\
+      &amp;= \rho\;\frac{(1-\rho)\,\hat E_F(\mu) + \rho\,\langle\hat E_F\rangle}{(1-\rho) + \rho\,\langle\hat E_F\rangle},\\
+      \langle E\rangle &amp;= \frac{\rho\,\langle\hat E_F\rangle}{1-\rho\,\big(1-\langle\hat E_F\rangle\big)}.
+    \end{aligned} \tag{5.14}$$
+    <p>As \(\rho \to 1\), \(E = 1\) at every angle and roughness. As \(\rho \to 0\), \(E \approx \rho\,\hat E_F\):
+    dark grooves return almost nothing of a second bounce, and EON is FON. No tables, no fitting.</p>
+  </div>
+
+  <p>The average is the whole geometric series, \(\langle E\rangle = \sum_{k\ge1}\rho^k\langle\hat E_F\rangle(1-\langle\hat E_F\rangle)^{k-1}\):
+  light that escapes after any number of bounces. The \(\rho^2\) at the head of (5.12) is why a rough coloured
+  surface is darker and more saturated than a smooth one of the same \(\rho\): light that bounced twice was filtered
+  twice, and a channel loses more the darker it is. For a terracotta, \(\rho = (0.60, 0.25, 0.12)\), at \(r = 1\),
+  \(\langle E\rangle = (0.555, 0.217, 0.102)\): red keeps 93% of its Lambertian value and blue 85%
+  (figure 5.4).</p>
+  <p>Whether that shift is wanted is a choice of meaning. OpenPBR keeps it: its specification calls the darker, more
+  saturated albedo of a rough base physically realistic (<a class="cite" href="#r-openpbr">ASWF 2026</a>). EON's
+  authors offer two ways out for anyone who wants the base colour to be the colour seen. One inverts the albedo. To
+  make the average albedo a target \(C\),</p>
+  $$\rho = \frac{C}{C + \langle\hat E_F\rangle\,(1-C)}, \tag{5.15}$$
+  <p>and a quadratic does the same for normal incidence under a white sky, though it divides by
+  \(\langle\hat E_F\rangle - A_F = c_2B_F\), which vanishes as \(r \to 0\), so a Taylor expansion takes over there.
+  The other evaluates EON with \(\rho = 1\) and multiplies the result by the colour. Inversion changes what \(\rho\)
+  means; the multiplication keeps the meaning and drops the colour physics of the second bounce.</p>
+
+  <figure class="wide" id="fig-5-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 290" role="img" aria-label="Two rows of terracotta swatches at roughness 0, 0.25, 0.5, 0.75 and 1. In the top row the albedo parameter is kept at the target colour, and the swatches grow darker and more saturated as the roughness rises. In the bottom row the albedo parameter is inverted for each roughness, and every swatch matches the target; the parameter it needs is printed under each.">
+      <text x="40" y="34" font-size="14" class="t-m">target</text>
+      <rect x="40" y="46" width="76" height="76" rx="4" fill="#cb8961"/>
+      <text x="78" y="142" font-size="12" class="t-m" text-anchor="middle">0.60, 0.25, 0.12</text>
+      <text x="216" y="34" font-size="14" text-anchor="middle"><tspan class="m">r</tspan> = 0</text>
+      <rect x="170" y="46" width="92" height="76" rx="4" fill="#cb8961"/>
+      <text x="216" y="142" font-size="12" class="t-m" text-anchor="middle">0.60, 0.25, 0.12</text>
+      <rect x="170" y="166" width="92" height="76" rx="4" fill="#cb8961"/>
+      <text x="216" y="262" font-size="12" class="t-m" text-anchor="middle"><tspan class="m">ρ</tspan> = 0.60, 0.25, 0.12</text>
+      <text x="332" y="34" font-size="14" text-anchor="middle"><tspan class="m">r</tspan> = 0.25</text>
+      <rect x="286" y="46" width="92" height="76" rx="4" fill="#ca875f"/>
+      <text x="332" y="142" font-size="12" class="t-m" text-anchor="middle">0.59, 0.24, 0.11</text>
+      <rect x="286" y="166" width="92" height="76" rx="4" fill="#cb8961"/>
+      <text x="332" y="262" font-size="12" class="t-m" text-anchor="middle"><tspan class="m">ρ</tspan> = 0.61, 0.26, 0.13</text>
+      <text x="448" y="34" font-size="14" text-anchor="middle"><tspan class="m">r</tspan> = 0.5</text>
+      <rect x="402" y="46" width="92" height="76" rx="4" fill="#c8845d"/>
+      <text x="448" y="142" font-size="12" class="t-m" text-anchor="middle">0.58, 0.23, 0.11</text>
+      <rect x="402" y="166" width="92" height="76" rx="4" fill="#cb8961"/>
+      <text x="448" y="262" font-size="12" class="t-m" text-anchor="middle"><tspan class="m">ρ</tspan> = 0.62, 0.27, 0.13</text>
+      <text x="564" y="34" font-size="14" text-anchor="middle"><tspan class="m">r</tspan> = 0.75</text>
+      <rect x="518" y="46" width="92" height="76" rx="4" fill="#c6825b"/>
+      <text x="564" y="142" font-size="12" class="t-m" text-anchor="middle">0.57, 0.22, 0.11</text>
+      <rect x="518" y="166" width="92" height="76" rx="4" fill="#cb8961"/>
+      <text x="564" y="262" font-size="12" class="t-m" text-anchor="middle"><tspan class="m">ρ</tspan> = 0.63, 0.28, 0.14</text>
+      <text x="680" y="34" font-size="14" text-anchor="middle"><tspan class="m">r</tspan> = 1</text>
+      <rect x="634" y="46" width="92" height="76" rx="4" fill="#c5805a"/>
+      <text x="680" y="142" font-size="12" class="t-m" text-anchor="middle">0.56, 0.22, 0.10</text>
+      <rect x="634" y="166" width="92" height="76" rx="4" fill="#cb8961"/>
+      <text x="680" y="262" font-size="12" class="t-m" text-anchor="middle"><tspan class="m">ρ</tspan> = 0.64, 0.29, 0.14</text>
+      <text x="745" y="88" font-size="13" class="t-m" text-anchor="end" transform="rotate(-90 745 88)">ρ kept</text>
+      <text x="745" y="206" font-size="13" class="t-m" text-anchor="end" transform="rotate(-90 745 206)">ρ inverted</text>
+      <text x="380" y="284" font-size="13" class="t-m" text-anchor="middle">each swatch: EON's average albedo ⟨<tspan class="m">E</tspan>⟩ under uniform white light</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 5.4</span> A terracotta at five roughnesses. Kept as the parameter, \(\rho\)
+    gives an average albedo that grows darker and more saturated with roughness, by (5.14); inverted by (5.15) it
+    restores the target at every roughness, and \(\rho\) is then no longer the colour the surface shows. The shift is
+    slight, as the specification says: a few hundredths in each channel.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> EON is not derived from a microphysical theory, as its
+    authors say: its shape is FON's, and FON's follows Oren and Nayar's assumptions, V-grooves with Lambertian faces.
+    The second lobe has exactly the right energy for a white surface and, by (5.13), one fixed shape that roughness
+    only scales; the true distribution of second and later bounces is neither separable nor fixed, and (5.2) puts
+    most of the first of them where the light and the eye are on opposite sides. Its colour, (5.12), assumes
+    uniform light inside the grooves. The authors also give a cheaper albedo, a quartic in \(1-\cos\theta\) for
+    \(G\) that keeps the albedo within 0.1%. The exact form (5.8) needs an arccosine, a square root and a division per direction;
+    in the authors' single-thread CPU timings, exact EON takes about 109 ns an evaluation, the quartic version about
+    21 ns, and FON alone about 6 ns.</p>
+  </div>
+
+  <p>Figure 5.5 shows the lobes in the plane of incidence, relative to Lambert's. At \(r = 0\) both are Lambert's
+  half circle. As the roughness grows, FON's lobe leans toward the light and shrinks overall; EON's leans the same
+  way but keeps its size, because the light FON lost comes back as the broad second lobe of (5.13), largest toward
+  the normal. Lowering the albedo shrinks the second lobe faster than the first: the saturation of (5.12), seen as a
+  shape.</p>
+
+  <figure class="wide" id="fig-5-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 340" role="img" aria-label="Interactive polar plot of rough diffuse reflection in the plane of incidence, relative to Lambert's lobe for the same albedo. A yellow line shows the direction of the light. A dashed grey half circle is Lambert's lobe, a fixed size. A darker pink fill is FON's lobe and a lighter pink fill on top of it is EON's second lobe; the outline of both is EON. Raising the roughness tilts the lobes toward the light; FON's also shrinks, and the second lobe fills the loss."></svg>
+      <div class="controls">
+        <label for="r55">Roughness <output id="r55o">0.60</output><input type="range" id="r55" min="0" max="1" step="0.01" value="0.6"></label>
+        <label for="t55">Light's angle <output id="t55o">50°</output><input type="range" id="t55" min="0" max="80" step="1" value="50"></label>
+        <label for="a55">Albedo <output id="a55o">0.80</output><input type="range" id="a55" min="0" max="1" step="0.01" value="0.8"></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 5.5</span> FON's lobe, the darker fill, leans toward the light and loses
+    energy as the roughness grows; EON's second lobe, the lighter fill above it, returns the loss, broad and largest
+    toward the normal. Radii are \(\qp{f}/(\rho/\pi)\), so Lambert's half circle keeps one size; a darker albedo shrinks
+    the second lobe, because light that bounced twice was absorbed twice.</figcaption>
+  </figure>
+
+  <h2 id="sampling"><span class="sn">5.6</span>Sampling EON</h2>
+  <p>A path tracer draws light directions in proportion to \(\qp{f}\,\qo{\mu_i}\)
+  (<a href="02-rendering-equation.html">chapter 2</a>), and each sample carries the weight
+  \(w = \qp{f}\,\qo{\mu_i}/\qv{p}\). For Lambert, cosine-weighted sampling, \(\qv{p} = \mu_i/\pi\), is exact: every
+  weight is \(\rho\). For EON it is still unbiased, but the backscatter grows toward grazing view, where cosine
+  sampling puts few samples. For a white EON surface at \(r = 1\) the variance of the weights is about 190 times
+  larger at \(\mu_o = 0.05\) than head-on (computed by quadrature for figure 5.6; EON's authors report the same
+  growth, more than a hundredfold).</p>
+  <p>EON's authors fit the lobe instead with a <em id="def-linearly-transformed-cosine">linearly transformed cosine</em>
+  (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>; <a href="09-area-lights.html">chapter 9</a> treats them
+  as a model for area lights). Draw \(\omega_H\) from the clamped cosine \(D_H(\omega_H) = (\omega_H\cdot\n)^+/\pi\),
+  apply a \(3\times3\) matrix and normalise:</p>
+  $$\wi = \frac{\mathbf M\,\omega_H}{\lVert\mathbf M\,\omega_H\rVert},\qquad
+    \mathbf M = \begin{pmatrix} a &amp; 0 &amp; b\\ 0 &amp; c &amp; 0\\ d &amp; 0 &amp; 1\end{pmatrix}, \tag{5.16}$$
+  <p>in a frame whose \(x\) axis lies along the view's azimuth, so that \(\wo = (\sin\theta_o, 0, \cos\theta_o)\).
+  Here \(a\) and \(c\) stretch the lobe across the surface, and \(b\) and \(d\) shear it in the plane of the view,
+  toward the backscatter side, toward \(\wo\). Each is a small polynomial or rational function of \(\mu_o\) and
+  \(r\) that the authors fitted; in their fit \(b \gt 0\) and, except within a hair of normal incidence, where both
+  nearly vanish, \(d \lt 0\), with \(b \approx 0.67\) and \(d \approx -0.46\) at \(\mu_o = 0.05\), \(r = 1\). The lobe drawn for a fixed \(\wo\) leans toward the viewer, as figure 5.5's, drawn for
+  a fixed \(\wi\), leans toward the light: reciprocity seen from the other end. The density of the transformed
+  directions follows from the change of variables, as in <a href="09-area-lights.html#ltc">(9.6)</a>:</p>
+  $$D(\wi) = D_H\!\left(\frac{\mathbf M^{-1}\wi}{\lVert\mathbf M^{-1}\wi\rVert}\right)
+    \frac{\lvert\mathbf M^{-1}\rvert}{\lVert\mathbf M^{-1}\wi\rVert^3}, \tag{5.17}$$
+  <p>which is exact whatever the fit's error. An estimator built on it is unbiased only if this density is non-zero
+  wherever EON's lobe is, though, and the transformed lobe is zero on some directions where EON is not, which is one
+  reason for the uniform mixture below.</p>
+  <p>One problem remains. With \(d \ne 0\) the matrix tilts part of the cosine lobe below the horizon, and samples
+  drawn there are wasted. The directions above the horizon are the images of the \(\omega_H\) on the positive side
+  of a plane \(P\) through the origin, with normal \(\mathbf M^{\mathsf T}\hat z = (d, 0, 1)\), since the height of
+  \(\mathbf M\omega_H\) is \(\hat z\cdot\mathbf M\omega_H = (\mathbf M^{\mathsf T}\hat z)\cdot\omega_H\).
+  EON's <em>clipped</em> LTC, CLTC, samples only
+  that part: the hemisphere less a lune of opening angle \(\theta_P\), \(\tan\theta_P = \lvert d\rvert\). Seen from
+  above, the region left is a half-disk joined to a half-ellipse of semi-minor axis
+  \(\cos\theta_P = 1/\sqrt{1+d^2}\), of area \(A_P = \tfrac{\pi}{2}(1+\cos\theta_P)\). By Nusselt's analogue, points
+  drawn uniformly in a region of the disk and lifted to the hemisphere are cosine distributed: a solid angle
+  \(\dd\omega\) projects to the area \(\dd A = (\omega_H\cdot\n)\,\dd\omega\), so a uniform density \(1/A_P\) on the
+  disk is, per solid angle,</p>
+  $$\qv{p}(\omega_H) = \frac{(\omega_H\cdot\n)^+}{A_P} = \frac{2\,D_H(\omega_H)}{1+\cos\theta_P}, \tag{5.18}$$
+  <p>and \(\qv{p_{\text{CLTC}}}(\wi)\) is (5.17) with this \(\qv{p}\) in place of \(D_H\). As \(r \to 0\),
+  \(d \to 0\) and it is cosine sampling again. Points uniform in a half-disk joined to a half-ellipse are drawn the
+  way <a class="cite" href="#r-heitz18">Heitz (2018)</a> draws visible normals
+  (<a href="03-microfacets.html#vndf">chapter 3</a>): an affine squeeze of each chord of a disk.</p>
+  <p>Plain CLTC has two flaws the authors measured: high outliers, fireflies, where its density falls toward zero
+  while EON's lobe does not, and a slight bias from the directions it never draws. Both go when uniform hemisphere
+  sampling is mixed in by one-sample multiple importance sampling, a form of defensive importance sampling
+  (<a class="cite" href="#r-owen00">Owen and Zhou 2000</a>):</p>
+  $$\qv{p}(\wi) = \qv{P_u}\,\frac{1}{2\pi} + (1-\qv{P_u})\,\qv{p_{\text{CLTC}}}(\wi). \tag{5.19}$$
+  <p>The uniform share covers the directions the fit misses, which removes that bias, and it bounds every sample's
+  weight: since \(t \ge \mu_i\), \(\qp{f}\,\mu_i\) is bounded, and \(w \le 2\pi\,\qp{f}\,\mu_i/P_u\). The authors chose
+  \(P_u\) to minimise the largest weight at \(r = 1\), as a cubic in \(\mu_o\) running from about 4% head-on to about
+  15% near grazing, and multiplied it by \(r^{0.1}\) so that it vanishes in the Lambertian limit.</p>
+  <p>Figure 5.6 shows the steps and the weights. At \(\mu_o = 0.05\) and \(r = 1\) the variance of the weight is 0.93
+  with cosine sampling and 0.036 with CLTC and its uniform share, and the largest weight falls from 16 to 1.5; plain
+  CLTC's weights are unbounded, and its density is zero on directions that carry 0.7% of the reflected light. The
+  authors time CLTC sampling of their approximate model at about twice the cost of cosine sampling of it. The fitted
+  matrix could in principle serve an LTC's other use, approximating the lobe's integral over a polygonal light in
+  closed form (<a href="09-area-lights.html">chapter 9</a>), though its authors fitted it and present it only as a sampler.</p>
+
+  <figure class="wide" id="fig-5-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Interactive. Three panels show clipped linearly transformed cosine sampling. Left: points uniform in a unit disk clipped to a half-disk joined to a half-ellipse. Middle: the points lifted to the hemisphere, seen from the side, with the lune that is never sampled shaded. Right: the points transformed by the matrix, seen from the side, leaning toward the view direction, over the outline of EON's lobe. Dot size is the sample's weight. Buttons switch between cosine sampling, clipped LTC alone, and clipped LTC mixed with uniform sampling; a readout gives each sampler's exact variance and largest weight."><g id="g56"></g></svg>
+      <div class="controls">
+        <label for="t56">View angle <output id="t56o">87°</output><input type="range" id="t56" min="0" max="89" step="1" value="87"></label>
+        <label for="r56">Roughness <output id="r56o">1.00</output><input type="range" id="r56" min="0" max="1" step="0.01" value="1"></label>
+        <span role="group" aria-label="Sampler" class="group">
+          <button type="button" data-mode="cos" aria-pressed="false">Cosine</button>
+          <button type="button" data-mode="cltc" aria-pressed="false">Clipped LTC</button>
+          <button type="button" data-mode="mix" aria-pressed="true">Clipped LTC + uniform</button>
+          <button type="button" id="n56">New draw</button>
+        </span>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 5.6</span> Clipped LTC sampling in three steps: points uniform in the
+    clipped disk (1), lifted to cosine-distributed directions on the hemisphere less the lune (2), and transformed by
+    \(\mathbf M\) toward the backscatter peak of EON's \(\qp{f}\,\mu_i\), outlined (3); panels 2 and 3 are seen from the
+    side. A dot's size is its weight, and hollow dots came from the uniform share. The readout's statistics are
+    exact, by quadrature over the hemisphere, for a white surface.</figcaption>
+  </figure>
+
+  <h2 id="environment"><span class="sn">5.7</span>Under environment light</h2>
+  <p>Real-time renderers light most of a frame from prefiltered environments and probes, and the classic ones
+  assume Lambert. Irradiance in spherical harmonics (<a class="cite" href="#r-ramamoorthi01">Ramamoorthi and
+  Hanrahan 2001</a>) stores the irradiance \(E_n\) arriving at each normal, and a Lambertian surface's radiance is
+  \((\rho/\pi)E_n\): a function of the normal alone. A view-dependent diffuse breaks that factorisation. The usual
+  repair is the split that serves specular image-based lighting,</p>
+  $$\qb{L_o}(\wo) \approx E(\mu_o)\;\frac{1}{\pi}\int_{H^2}\qb{L_i}(\wi)\,\qo{(\n\cdot\wi)^+}\,\dd\wi, \tag{5.20}$$
+  <p>the directional albedo times the cosine-weighted mean of the incoming radiance. It is exact for Lambert, and
+  exact for any BRDF under uniform light, where the furnace makes \(\qb{L_o} = E(\mu_o)\,\qb{L}\). Frostbite applies it
+  to Burley's diffuse with the albedo pre-integrated into a table over view angle and roughness
+  (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>); EON's analytic \(E(\mu_o)\), (5.14), gives
+  the same factor with no table. They also fitted a dominant direction to shift the lookup for the retro-reflective
+  lobe, and found the difference too subtle to adopt.</p>
+  <p>What (5.20) loses is exactly what makes the model rough. Under uniform light a white EON surface cannot be told
+  from a white Lambertian one, since (5.14) is 1 everywhere: all of its character is in how it answers light from one
+  side. A probe whose light comes mostly from one direction, a low sun in a captured sky, keeps EON's albedo under
+  (5.20) but loses its backscatter. The draft glTF extension for diffuse roughness proposed to Khronos
+  (<a class="cite" href="#r-khronos25">Hsu and Bond 2025</a>) lists three real-time options: filter the environment every
+  frame by importance sampling, so that the BRDF sees real light directions; store an average light direction with
+  the probe; or bend the normal toward the view by the roughness, the cheapest and the least correct.</p>
+
+  <h2 id="others"><span class="sn">5.8</span>Other rough diffuse models</h2>
+  <p><a class="cite" href="#r-burley12">Burley's diffuse for the Disney BRDF (2012)</a> multiplies Lambert by a
+  Schlick-like factor in each direction,</p>
+  $$\begin{aligned}
+    \qp{f_d} &amp;= \frac{\rho}{\pi}\big(1 + (F_{D90}-1)(1-\mu_i)^5\big)\big(1 + (F_{D90}-1)(1-\mu_o)^5\big),\\
+    F_{D90} &amp;= \tfrac12 + 2R\cos^2\theta_d,
+  \end{aligned} \tag{5.21}$$
+  <p>where \(\theta_d\) is the angle between the light and the half vector and \(R\) is the material's one
+  roughness, the same that drives its specular. At grazing it darkens smooth surfaces by half and brightens rough
+  ones by up to 2.5 times; Burley found it "a reasonable match to the MERL data" and artistically pleasing. Its
+  albedo is not bounded by \(\rho\). Frostbite renormalised it so that, with the specular, its albedo stays close to
+  1 (<a class="cite" href="#r-lagarde14">Lagarde and de Rousiers 2014</a>).
+  <a class="cite" href="#r-burley15">Burley's 2015 revision</a> rewrites the same function, exactly, as a Lambertian
+  part and a retro-reflection term,</p>
+  $$\qp{f_d} = \frac{\rho}{\pi}\Big(1-\tfrac{F_L}{2}\Big)\Big(1-\tfrac{F_V}{2}\Big)
+    + \frac{\rho}{\pi}\,R_R\,\big(F_L + F_V + F_LF_V(R_R-1)\big), \tag{5.22}$$
+  $$F_L = (1-\mu_i)^5,\qquad F_V = (1-\mu_o)^5,\qquad R_R = 2R\cos^2\theta_d,$$
+  <p>so that subsurface scattering can replace the Lambertian part and keep the microsurface effects.</p>
+  <p>The darkening at grazing is not a rival diffuse shape. Burley calls it a diffuse Fresnel shadow: at grazing
+  angles more light reflects at the interface and less enters to be scattered back
+  (<a href="04-fresnel-and-energy.html">chapter 4</a>). In OpenPBR that effect belongs to the dielectric layer above
+  the base, which is index-matched to an EON substrate so that Fresnel acts only at the top
+  (<a href="06-layers.html">chapter 6</a>). A fair comparison sets Burley's whole diffuse against EON under its
+  specular layer, not against EON alone. Both effects appear in
+  <a class="cite" href="#r-wolff98">Wolff, Nayar and Oren (1998)</a>, who brought diffuse models for rough and for
+  smooth dielectric surfaces together for computer vision; as <a class="cite" href="#r-chan18">Chan (2018)</a>
+  summarises them, rough surfaces look flatter than Lambert's and smooth ones rounder, the second because at grazing
+  angles the interface reflects most and leaves least for the diffuse.</p>
+  <p>A third family ties the diffuse to the specular microsurface. <a class="cite" href="#r-hammon17">Hammon
+  (2017)</a> derived a diffuse for the same GGX and Smith microsurface as the specular, fitted in closed form with a
+  single-scattering term and a multiple-scattering one that carries the albedo twice, so that one roughness drives
+  both lobes. <a class="cite" href="#r-chan18">Chan (2018)</a> simulated a GGX microsurface
+  with Lambertian facets by the random walk of Heitz et al. below, with a diffuse Fresnel factor at each bounce for
+  the energy taken by the specular, and fitted the result, for the same normal distribution in the diffuse as in the
+  specular. Unreal Engine's Substrate builds its diffuse on Chan's model, with its roughness coupled to the primary
+  specular's by default (<a class="cite" href="#r-hillaire23">Hillaire and de Rousiers 2023</a>). For a surface with
+  one micro-geometry the coupling is physical; for a material model whose diffuse and specular roughness are
+  separate parameters, it is a restriction.</p>
+  <p>Behind those fits stands the reference. <a class="cite" href="#r-heitz16ms">Heitz, Hanika, d'Eon and
+  Dachsbacher (2016)</a> derived the multiple-scattering BSDF of the Smith microsurface model as a random walk through
+  a microflake volume, for diffuse facets as well as conductors and dielectrics: reciprocal, energy-conserving,
+  every order of scattering, evaluated stochastically. (An earlier report by
+  <a class="cite" href="#r-heitz15">Heitz and Dupuy (2015)</a> evaluates the single-scattering rough diffuse of
+  Lambertian facets on an anisotropic Beckmann or GGX microsurface the same way, by sampling a visible normal.) It is
+  ground truth for its microsurface, and each evaluation is a random number.</p>
+  <p>A different physics treats rough diffuse as a volume of grains rather than a height field.
+  <a class="cite" href="#r-deon21">d'Eon (2021)</a> derived a BRDF for a porous medium of spherical Lambertian
+  scatterers, with one parameter, the particles' albedo: it shows backscatter and saturation that height-field
+  models such as Oren and Nayar's cannot reproduce. <a class="cite" href="#r-deon24">VMF Diffuse (d'Eon and Weidlich
+  2024)</a> runs one roughness from smooth Lambert, through moderately rough height fields with Beckmann-like
+  statistics, to porous behaviour, and at its maximum reduces to the Lambert-sphere BRDF. EON's authors name both as
+  the comparison they would like to make, and give their reasons for not starting there: as far as they know,
+  neither is explicitly energy-preserving, both cost considerably more to evaluate, and neither has a sampler better
+  than cosine.</p>
+  <p>The newest result reaches for exactness. <a class="cite" href="#r-dupuy26">Dupuy's preprint (2026)</a> derives a
+  diffuse-like microfacet BRDF that accounts for every order of scattering under the Smith assumption, with an
+  elementary expression for both evaluation and importance sampling. Its appearance is not the groove model's:
+  Lambertian at normal incidence, it concentrates the light around the mirror direction as incidence approaches
+  grazing, rather than sending it back toward the light.</p>
+
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The diffuse lobe of every OpenPBR material is EON, evaluated with its exact
+    albedo in both renderers and sampled, wherever a direction is drawn, by clipped LTCs mixed with uniform sampling.
+    The same lobe shapes the diffuse light that crosses thin-walled sheets
+    (<a href="07-subsurface.html#sheet">chapter 7</a>). White materials vanish in a white furnace in both
+    renderers.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">5.9</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> The qualitative model has long been the diffuse roughness of production
+  renderers and shading languages, MaterialX, OSL, MDL and Arnold among them, its energy loss accepted
+  (<a class="cite" href="#r-portsmouth25">Portsmouth et al. 2025</a>). It is giving way to EON. OpenPBR Surface
+  defines its diffuse as EON (<a class="cite" href="#r-openpbr">ASWF 2026</a>). MaterialX 1.39's Oren–Nayar node
+  has an energy-compensation switch that selects EON, off by default, which keeps the qualitative model, and on in
+  MaterialX's own OpenPBR graph (<a class="cite" href="#r-materialx">MaterialX 1.39</a>). Maxon documents EON for
+  Redshift's OpenPBR material (<a class="cite" href="#r-redshift">Maxon</a>), and Blender's Cycles made its
+  Oren–Nayar energy-preserving, with multiple scattering, in version 4.3 (<a class="cite" href="#r-blender">Blender
+  2024</a>). In real time, Lambert and Burley's diffuse remain common, Frostbite's renormalised. Chan's fit came
+  from Call of Duty: WWII, and Unreal's Substrate builds on it with the diffuse roughness tied to the specular by
+  default. A draft glTF extension gives diffuse its own roughness, separate from the specular, and lists Burley's,
+  Oren and Nayar's and OpenPBR's EON as informative choices (<a class="cite" href="#r-khronos25">Hsu and Bond 2025</a>). Beyond EON
+  stand the Smith random walk, the particulate models and Dupuy's exact multiple-scattering BRDF. EON is the
+  standard, not the frontier.</p>
+  <p><em>What OHAO needs.</em> Four requirements, from the earlier chapters and from OpenPBR. (a) A white surface stays white in a white
+  furnace in both renderers, because the path tracer is the referee and the furnace is its first test
+  (<a href="04-fresnel-and-energy.html#choice">chapter 4</a>). (b) Reciprocity, so that the path tracer stays a
+  correct reference. (c) A diffuse roughness of its own, because OpenPBR makes it a separate parameter. (d) A
+  deterministic closed form, which runs the same rasterised and path traced. Table 5.2 sets the candidates against
+  them.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 5.2. The candidates against the four requirements, from the sections above and the authors'
+      own statements. A dash marks a property this chapter does not examine.</caption>
+      <thead><tr><th>Model</th><th>(a) White furnace</th><th>(b) Reciprocal</th><th>(c) Own roughness</th><th>(d) Deterministic closed form</th></tr></thead>
+      <tbody>
+        <tr><td>Lambert</td><td>1</td><td>yes</td><td>none: no backscatter at all</td><td>yes</td></tr>
+        <tr><td>QON</td><td>0.62 head-on at \(\sigma = 1\); above 1 near grazing at small \(\sigma\)</td><td>yes</td><td>yes</td><td>yes</td></tr>
+        <tr><td>FON</td><td>0.78 head-on at \(r = 1\)</td><td>yes</td><td>yes</td><td>yes</td></tr>
+        <tr><td>Burley 2012, 2015</td><td>above 1 for rough surfaces; close to 1 with the specular once renormalised</td><td>yes</td><td>no: the specular's</td><td>yes</td></tr>
+        <tr><td>Chan 2018, Substrate</td><td>with the specular, approximately, by a fit</td><td>—</td><td>no: the GGX surface's</td><td>yes</td></tr>
+        <tr><td>Smith random walk</td><td>1</td><td>yes</td><td>yes</td><td>no: stochastic</td></tr>
+        <tr><td>Lambert spheres, VMF Diffuse</td><td>not explicitly preserved</td><td>—</td><td>VMF: yes</td><td>yes, at a considerably higher cost</td></tr>
+        <tr><td>EON</td><td>1, exactly</td><td>yes</td><td>yes</td><td>yes</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>EON is the only row that meets all four. The choice still deserves its strongest objections.</p>
+  <ul>
+    <li><em>"EON is not derived from microphysics."</em> Its authors say so. But its shape is FON's, which Fujii made
+    to follow the full Oren–Nayar model, and the requirements ask for energy, reciprocity and conformance, which EON
+    meets by construction. The one microphysical model that meets (a) to (c), the random walk, fails (d).</li>
+    <li><em>"The second lobe's shape is arbitrary."</em> It is a choice, and (5.13) shows how much of one: a single
+    separable shape that roughness only scales, unlike Oren and Nayar's own interreflection (5.2). Its error is in
+    where the returned light goes, never in how much.</li>
+    <li><em>"The colour shifts with roughness."</em> It does, by (5.14). OpenPBR calls the shift physical; for those
+    who would rather the base colour be the colour seen, the published inversion (5.15) removes it.</li>
+    <li><em>"A major real-time engine couples its diffuse to the GGX microsurface."</em> For a surface of one
+    micro-geometry that is physical. For a material model whose diffuse and specular roughness are separate
+    parameters, a smooth varnish over rough plaster, say, it cannot represent the material, which is requirement
+    (c).</li>
+  </ul>
+  <p><em>What OHAO takes.</em> EON as published: FON's single scattering (5.6) with its exact albedo (5.8) and its
+  average (5.9), the compensating lobe (5.11) with its colour (5.12), and sampling by clipped LTCs, (5.16) to (5.18),
+  mixed with uniform sampling (5.19).</p>
+  <p><em>What it leaves out.</em> Diffuse models tied to the specular microsurface, since OpenPBR's diffuse roughness
+  is a parameter of its own; Burley's diffuse, whose albedo exceeds \(\rho\) on rough surfaces and whose roughness is
+  the specular's; the stochastic random walk; the particulate models; and the quartic albedo approximation. The
+  quartic's error is below 0.1%; the exact form is exact by construction, so the reference carries no model error in
+  its energy, at the cost the authors measured: about five times the quartic's evaluation time on their CPU.</p>
+  <p><em>Why.</em> A renderer judged against closed forms cannot use a diffuse that turns white into grey: in a white
+  furnace a white FON sphere at full roughness shows grey, 22% dark where it faces the viewer. EON passes the furnace
+  exactly and stays reciprocal, so the path tracer remains a correct reference. It needs no tables. And it is the
+  model OpenPBR names, which keeps OHAO's materials meaning what they mean in other tools. The frontier models are
+  stochastic, not explicitly energy-preserving, or an unreviewed preprint with a different look; for a renderer
+  whose materials must mean the same thing everywhere, the standard is the right pick.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-openpbr">Academy Software Foundation. 2026. OpenPBR Surface specification, version 1.1.2, 2026-10-28. <a href="https://academysoftwarefoundation.github.io/OpenPBR/">Specification</a>.</li>
+      <li id="r-materialx">Academy Software Foundation. MaterialX physically based shading nodes, version 1.39 (release 1.39.5, 2026). <a href="https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.5/documents/Specification/MaterialX.PBRSpec.md">Specification</a>.</li>
+      <li id="r-blender">Blender. 2024. Blender 4.3 release notes: Cycles. <a href="https://developer.blender.org/docs/release_notes/4.3/cycles/">developer.blender.org</a>.</li>
+      <li id="r-burley12">Brent Burley. 2012. Physically-based shading at Disney. <i>SIGGRAPH 2012 course: Practical Physically Based Shading in Film and Game Production.</i> <a href="https://blog.selfshadow.com/publications/s2012-shading-course/">Course page</a>.</li>
+      <li id="r-burley15">Brent Burley. 2015. Extending the Disney BRDF to a BSDF with integrated subsurface scattering. <i>SIGGRAPH 2015 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2015-shading-course/">Course page</a>.</li>
+      <li id="r-chan18">Danny Chan. 2018. Material advances in Call of Duty: WWII. <i>SIGGRAPH 2018 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2018/">Course page</a>.</li>
+      <li id="r-deon21">Eugene d'Eon. 2021. An analytic BRDF for materials with spherical Lambertian scatterers. <i>Computer Graphics Forum</i> 40(4), 153–161 (EGSR 2021).</li>
+      <li id="r-deon24">Eugene d'Eon and Andrea Weidlich. 2024. VMF Diffuse: a unified rough diffuse BRDF. <i>Computer Graphics Forum</i> 43(4) (EGSR 2024).</li>
+      <li id="r-dupuy26">Jonathan Dupuy. 2026. An elementary expression for multiple scattering in homogeneous microflake media. Preprint. <a href="https://arxiv.org/abs/2609.20394">arXiv:2609.20394</a>.</li>
+      <li id="r-fujii12">Yasuhiro Fujii. c. 2012. A tiny improvement of Oren–Nayar reflectance model. Web article, undated; on the author's site by December 2012 (EON's authors date it 2013). <a href="https://mimosa-pudica.net/improved-oren-nayar.html">mimosa-pudica.net</a>.</li>
+      <li id="r-hammon17">Earl Hammon, Jr. 2017. PBR diffuse lighting for GGX+Smith microsurfaces. <i>Game Developers Conference 2017.</i></li>
+      <li id="r-hapke84">Bruce Hapke. 1984. Bidirectional reflectance spectroscopy 3: correction for macroscopic roughness. <i>Icarus</i> 59(1), 41–59.</li>
+      <li id="r-hapke86">Bruce Hapke. 1986. Bidirectional reflectance spectroscopy 4: the extinction coefficient and the opposition effect. <i>Icarus</i> 67(2), 264–280.</li>
+      <li id="r-hapke12">Bruce Hapke. 2012. <i>Theory of Reflectance and Emittance Spectroscopy</i>, 2nd edition. Cambridge University Press.</li>
+      <li id="r-hapke93">Bruce W. Hapke, Robert M. Nelson and William D. Smythe. 1993. The opposition effect of the moon: the contribution of coherent backscatter. <i>Science</i> 260(5107), 509–511.</li>
+      <li id="r-heitz15">Eric Heitz and Jonathan Dupuy. 2015. Implementing a simple anisotropic rough diffuse material with stochastic evaluation. Technical report. <a href="https://eheitzresearch.wordpress.com/research/">Author's page</a>.</li>
+      <li id="r-heitz16">Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt. 2016. Real-time polygonal-light shading with linearly transformed cosines. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016).</li>
+      <li id="r-heitz16ms">Eric Heitz, Johannes Hanika, Eugene d'Eon and Carsten Dachsbacher. 2016. Multiple-scattering microfacet BSDFs with the Smith model. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016).</li>
+      <li id="r-heitz18">Eric Heitz. 2018. Sampling the GGX distribution of visible normals. <i>Journal of Computer Graphics Techniques</i> 7(4).</li>
+      <li id="r-hillaire23">Sébastien Hillaire and Charles de Rousiers. 2023. Authoring materials that matters: Substrate in Unreal Engine 5. <i>SIGGRAPH 2023 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2023/">Course page</a>.</li>
+      <li id="r-khronos25">Gary Hsu and Mike Bond. 2025. Diffuse roughness: a draft glTF 2.0 extension, proposed to the Khronos Group. <a href="https://github.com/KhronosGroup/glTF/pull/2481">Proposal</a>.</li>
+      <li id="r-kulla17">Christopher Kulla and Alejandro Conty. 2017. Revisiting physically based shading at Imageworks. <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2017-shading-course/">Course page</a>.</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to physically based rendering. <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">Course page</a>.</li>
+      <li id="r-redshift">Maxon. Redshift documentation: the OpenPBR material. <a href="https://help.maxon.net/c4d/en-us/Content/_REDSHIFT_/html/Material+OpenPBR.html">help.maxon.net</a>.</li>
+      <li id="r-oren94">Michael Oren and Shree K. Nayar. 1994. Generalization of Lambert's reflectance model. <i>Proceedings of SIGGRAPH 94</i>, 239–246.</li>
+      <li id="r-oren95">Michael Oren and Shree K. Nayar. 1995. Generalization of the Lambertian model and implications for machine vision. <i>International Journal of Computer Vision</i> 14(3), 227–251.</li>
+      <li id="r-owen00">Art Owen and Yi Zhou. 2000. Safe and effective importance sampling. <i>Journal of the American Statistical Association</i> 95(449), 135–143.</li>
+      <li id="r-portsmouth25">Jamie Portsmouth, Peter Kutz and Stephen Hill. 2025. EON: a practical energy-preserving rough diffuse BRDF. <i>Journal of Computer Graphics Techniques</i> 14(1), 116–139. <a href="https://jcgt.org/published/0014/01/06/">JCGT</a>, <a href="https://arxiv.org/abs/2410.18026">arXiv:2410.18026</a>.</li>
+      <li id="r-ramamoorthi01">Ravi Ramamoorthi and Pat Hanrahan. 2001. An efficient representation for irradiance environment maps. <i>Proceedings of SIGGRAPH 2001</i>, 497–500.</li>
+      <li id="r-torrance67">Kenneth E. Torrance and Ephraim M. Sparrow. 1967. Theory for off-specular reflection from roughened surfaces. <i>Journal of the Optical Society of America</i> 57(9), 1105–1114.</li>
+      <li id="r-wolff98">Lawrence B. Wolff, Shree K. Nayar and Michael Oren. 1998. Improved diffuse reflection models for computer vision. <i>International Journal of Computer Vision</i> 30(1), 55–71.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="04-fresnel-and-energy.html"><span>Chapter 4</span>Fresnel, metals and lost energy</a>
+    <a class="next" href="06-layers.html"><span>Chapter 6</span>Layers</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

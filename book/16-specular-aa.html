@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Specular anti-aliasing | Drawing Light</title>
+<meta name="description" content="Why glossy highlights sparkle, and how filtering the normal distribution by a pixel's footprint stops them: the law of total variance, Toksvig, vMF and LEAN, roughness mips, slope-space and projected-space NDF filtering, the deferred isotropic filter, coverage-preserving alpha mips, and the state of the art.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch16.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 16</p>
+    <h1>Specular anti-aliasing</h1>
+    <p class="lede">A glossy surface on curved or bumpy geometry shows highlights smaller than a pixel. One sample a
+    pixel finds them or misses them, and as the camera moves they flash on and off. This chapter explains the flashing
+    as aliasing of the normal distribution, and its cure: widen each pixel's distribution by the spread of normals the
+    pixel covers, measured in two halves that add, inside a texel by the texture's mips and across the pixel by the
+    derivatives on screen.</p>
+  </header>
+
+  <h2 id="sparkle"><span class="sn">16.1</span>Why highlights sparkle</h2>
+  <p>A pixel's value is not the radiance at its centre. It is an average over the pixel's footprint, weighted by the
+  pixel filter \(k\):</p>
+  $$\qb{I} = \int k(\mathbf x)\,\qb{L}(\mathbf x)\,\dd\mathbf x. \tag{16.1}$$
+  <p>For a glossy surface lit by a distant light and seen from far away, almost everything in the microfacet BRDF of
+  <a href="03-microfacets.html">chapter 3</a> changes slowly across the footprint: Fresnel, masking and the cosines
+  barely move. The normal distribution \(\qr{D}\) is the exception. Evaluated at the half vector \(\qr{\mathbf h}\) in
+  the frame of the local normal, it can swing from nothing to its peak inside one pixel. <a class="cite" href="#r-kaplanyan16">Kaplanyan et al. (2016)</a>
+  take the slow terms out as a constant \(C\):</p>
+  $$\qb{I} \approx C \int k(\mathbf x)\,\qr{D}\big(\qr{\mathbf h}(\mathbf x)\big)\,\dd\mathbf x, \tag{16.2}$$
+  <p>where \(\qr{\mathbf h}(\mathbf x)\) is the fixed world-space half vector written in the frame of the normal at
+  \(\mathbf x\). A small turn of the normal moves \(\qr{\mathbf h}\) across that frame almost as a rigid shift, so
+  (16.2) is the material's distribution convolved with the distribution of half vectors that the footprint
+  produces. The shift is a good picture near the normal and a poor one toward grazing angles, and section 16.4 is
+  about that failure.</p>
+  <p>The narrower \(\qr D\) is, the worse the trouble. A GGX highlight's solid angle shrinks as \(\alpha^2\) while its
+  peak grows as \(1/\alpha^2\), so its energy stays the same while it shrinks into a spike. Suppose the normal turns by
+  \(|\qv{\Delta\mathbf n}|\) from one pixel to the next, about one axis, as across a cylinder. Then the spike fills a
+  fraction \(f\) of the pixel, of order \(\alpha/|\qv{\Delta\mathbf n}|\). One sample a pixel returns either nothing or
+  about \(1/f\) times the pixel's true value. That is right on average, with a relative standard deviation of
+  \(\sqrt{(1-f)/f}\). Sparkle sets in when the ratio \(|\qv{\Delta\mathbf n}|/\alpha\) passes about 1, and grows as its
+  square root beyond that. Where the normal turns about both axes, as on a bump, \(f\) falls as the square of the
+  inverse ratio and the sparkle grows as the ratio itself. A mirror-like material on finely curved or finely bumped
+  geometry is the worst case (figure 16.1).</p>
+
+  <figure class="wide" id="fig-16-1">
+    <div class="plate">
+      <canvas class="pixels" width="192" height="108" style="background:var(--plate)" role="img" aria-label="Interactive. Sun on wavy water at 192 by 108 pixels, one sample each, the sample drifting inside its pixel. Buttons switch between no filtering, roughness from the mips, roughness from the derivatives, both, and a reference that averages many samples over each pixel; another switch shows where each term adds roughness."></canvas>
+      <div class="controls">
+        <div role="group" aria-label="What widens the roughness" class="group">
+          <button type="button" data-mode="none" aria-pressed="true">No filter</button>
+          <button type="button" data-mode="mip" aria-pressed="false">Mips (16.6)</button>
+          <button type="button" data-mode="deriv" aria-pressed="false">Derivatives (16.13)</button>
+          <button type="button" data-mode="both" aria-pressed="false">Both</button>
+          <button type="button" data-mode="ref" aria-pressed="false">Reference</button>
+        </div>
+        <div role="group" aria-label="What to show" class="group">
+          <button type="button" data-view="image" aria-pressed="true">Image</button>
+          <button type="button" data-view="added" aria-pressed="false">Added roughness</button>
+          <button type="button" data-play aria-pressed="false">Play</button>
+        </div>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 16.1</span> Sun on wavy water, rendered as a real-time frame would be:
+    192 × 108 pixels, one sample each, a GGX lobe of roughness 0.03. The sample drifts inside its pixel, as it does when
+    the camera moves by a fraction of a pixel. Unfiltered, the glitter path is a scatter of pixels that flash on and
+    off. In the distance, where the mips have averaged the ripples flat, it narrows to a mirror's streak. The roughness
+    mips of section 16.3 restore the broad glow, since the ripples are finer than a pixel almost everywhere in this
+    view. The derivatives of section 16.4 calm the swells, most in the middle distance, where a swell turns the normal
+    most from one pixel to the next. Together they come close to the reference, which averages up to 1,024 samples
+    over each pixel and ignores the drift. The filtered frames are somewhat dimmer than the reference, about half of that because masking is evaluated
+    at the widened roughness. <em>Added roughness</em> shows where each term acts.</figcaption>
+  </figure>
+
+  <p>Temporal anti-aliasing (<a href="13-time.html">chapter 13</a>) looks like the answer, and on a still image it
+  would be. Jittering the sample through the pixel and accumulating frames is supersampling spread over time, and it
+  converges to (16.1), highlights included. What defeats it is the rectification that motion makes necessary. Before
+  the history is blended, it is clipped to a box built from the current frame's 3 × 3 neighbourhood, its range
+  (<a class="cite" href="#r-karis14">Karis 2014</a>) or its variance (<a class="cite" href="#r-salvi16">Salvi 2016</a>), as <a href="13-time.html#taa">section 13.3</a> describes. A highlight caught by one sample in
+  one frame lies far outside the box its dark neighbours build in the next, so its history is clipped away. The pixel
+  flashes when a sample catches the highlight and stays dark otherwise, and on average the material loses its highlight. Both papers this chapter builds on open
+  with this observation (<a class="cite" href="#r-kaplanyan16">Kaplanyan et al. 2016</a>; <a class="cite" href="#r-tokuyoshi21">Tokuyoshi and Kaplanyan 2021</a>). The survey of
+  <a class="cite" href="#r-yang20">Yang et al. (2020)</a> describes the general case: rectification clips a history that only the jitter changed, which disables
+  accumulation. Figure 16.8 shows it happen. Under a temporal upscaler (<a href="13-time.html#upsampling">section 13.4</a>) the footprint that matters is the
+  render-resolution pixel, larger than the display's, and the problem grows with it.</p>
+  <p>The cure is to compute, at each pixel, what (16.2) would have given: the material's lobe convolved with the
+  distribution of normals the pixel covers (figure 16.2). The result is a wider, dimmer lobe, and one sample evaluates
+  it correctly wherever in the pixel it lands.</p>
+
+  <figure class="wide" id="fig-16-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Left: a curved surface cut into four pixel footprints. Within one pixel the normals fan out, and a highlight narrower than a pixel sits on a pixel boundary. In one frame every pixel's sample misses it; a frame later one sample lands on it and returns about nine times the pixel's true value. Bars under the pixels compare these one-sample values with the pixels' averages, which are the same in both frames. Right, in the slope domain: the material's narrow lobe, the pixel's spread of normals, and their convolution, which is wider and a quarter as tall.">
+        <defs>
+          <marker id="a162" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a162r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+          <radialGradient id="g162"><stop offset="0" stop-color="#f2cd5c" stop-opacity=".95"/><stop offset="1" stop-color="#f2cd5c" stop-opacity="0"/></radialGradient>
+        </defs>
+        <!-- left: surface and pixels -->
+        <path d="M125 30V266M210 30V266M295 30V266" class="s-m" stroke-width="1" stroke-dasharray="4 5"/>
+        <path d="M40 30V266M380 30V266" class="s-m" stroke-width="1" stroke-dasharray="4 5" opacity=".5"/>
+        <path d="M125 20h85" class="ax" stroke-width="1"/>
+        <path d="M125 16v8M210 16v8" class="ax" stroke-width="1"/>
+        <text x="167.5" y="12" class="t-m" font-size="13" text-anchor="middle">one pixel</text>
+        <path d="M40 170.1A380 380 0 0 1 380 170.1" class="surf" stroke-width="2.2"/>
+        <path d="M40 170.1A380 380 0 0 1 380 170.1L380 205L40 205Z" class="f-w" fill-opacity=".05"/>
+        <ellipse cx="210" cy="130" rx="9" ry="6" fill="url(#g162)"/>
+        <circle cx="210" cy="130" r="2.5" class="f-y"/>
+        <g class="s-w" stroke-width="1.6">
+          <path d="M140 136.5L130.8 87.4" marker-end="url(#a162)"/>
+          <path d="M155 134L147.8 84.5" marker-end="url(#a162)"/>
+          <path d="M170 132.1L164.7 82.4" marker-end="url(#a162)"/>
+          <path d="M185 130.8L181.7 80.9" marker-end="url(#a162)"/>
+          <path d="M200 130.1L198.7 80.1" marker-end="url(#a162)"/>
+        </g>
+        <g class="f-v">
+          <circle cx="82.5" cy="152" r="4.5"/><circle cx="167.5" cy="132.4" r="4.5"/><circle cx="252.5" cy="132.4" r="4.5"/><circle cx="337.5" cy="152" r="4.5"/>
+        </g>
+        <g class="s-v nf" stroke-width="1.8">
+          <circle cx="122.5" cy="140.2" r="4.5"/><circle cx="207.5" cy="130" r="4.5"/><circle cx="292.5" cy="139" r="4.5"/><circle cx="377.5" cy="168.9" r="4.5"/>
+        </g>
+        <path d="M262 66V36" class="s-r" stroke-width="2.2" marker-end="url(#a162r)"/>
+        <text x="270" y="48" class="t-r" font-size="17" font-weight="bold">h</text>
+        <text x="219" y="118" class="t-y" font-size="13">the highlight</text>
+        <!-- bars: one sample in frame 1 and frame 2, and the pixel's average -->
+        <path d="M40 266H380" class="ax" stroke-width="1"/>
+        <g class="f-b">
+          <rect x="62.5" y="264" width="11" height="2"/><rect x="147.5" y="264" width="11" height="2"/><rect x="232.5" y="264" width="11" height="2"/><rect x="317.5" y="264" width="11" height="2"/>
+        </g>
+        <g class="s-b nf" stroke-width="1.6">
+          <rect x="77" y="264" width="11" height="2"/><path d="M162 266V213l3 -4 3 4 3 -4 2 3V266"/><rect x="247" y="264" width="11" height="2"/><rect x="332" y="264" width="11" height="2"/>
+        </g>
+        <text x="167.5" y="204" class="t-b" font-size="13" text-anchor="middle">× 9</text>
+        <g class="f-w">
+          <rect x="91.5" y="264" width="11" height="2"/><rect x="176.5" y="252" width="11" height="14"/><rect x="261.5" y="252" width="11" height="14"/><rect x="346.5" y="264" width="11" height="2"/>
+        </g>
+        <g font-size="13">
+          <rect x="40" y="290" width="11" height="11" class="f-b"/><text x="57" y="300">one sample, a frame</text>
+          <rect x="190" y="290" width="11" height="11" class="s-b nf" stroke-width="1.6"/><text x="207" y="300">and the next</text>
+          <rect x="40" y="310" width="11" height="11" class="f-w"/><text x="57" y="320">the pixel's average, in both</text>
+          <circle cx="291" cy="295.5" r="4.5" class="f-v"/><circle cx="305" cy="295.5" r="4.5" class="s-v nf" stroke-width="1.8"/><text x="316" y="300" class="t-v">samples</text>
+        </g>
+        <!-- right: the lobes in slope -->
+        <path d="M430 230H740" class="ax" stroke-width="1.2"/>
+        <path d="M455.8 230v6M585 230v6M714.2 230v6" class="ax" stroke-width="1.1"/>
+        <g font-size="13" class="t-m" text-anchor="middle">
+          <text x="455.8" y="256">−0.5</text><text x="714.2" y="256">0.5</text>
+        </g>
+        <rect x="530.75" y="236" width="108.5" height="6" class="f-v" fill-opacity=".85"/>
+        <text x="585" y="258" class="t-v" font-size="13" text-anchor="middle">the pixel's normals</text>
+        <text x="585" y="284" class="lab" font-size="13" text-anchor="middle">slope of <tspan class="t-r" font-weight="bold" font-style="normal">h</tspan> in the normal's frame</text>
+        <path d="M430.0 229.9L495.1 229.5L525.1 228.3L537.5 226.7L545.2 224.6L550.9 221.9L556.1 217.7L559.2 213.9L563.3 206.3L565.9 199.3L569.0 187.5L571.6 173.9L574.2 156.2L581.9 90.5L583.5 82.7L584.5 80.3L585.0 80.0L585.5 80.3L586.5 82.7L588.1 90.5L590.2 106.3L595.3 152.2L598.4 173.9L601.0 187.5L604.1 199.3L606.7 206.3L610.8 213.9L613.9 217.7L619.1 221.9L624.8 224.6L632.5 226.7L644.9 228.3L674.9 229.5L740.0 229.9" class="s-r nf" stroke-width="2.2"/>
+        <path d="M430.0 229.9L487.4 229.2L502.9 228.1L510.6 226.7L515.8 225.0L518.4 223.7L522.5 220.7L526.1 217.0L536.4 203.6L540.0 200.2L545.2 197.0L551.9 194.8L558.6 193.7L569.5 192.9L582.9 192.6L600.5 192.9L611.4 193.7L618.1 194.8L624.8 197.0L630.5 200.6L633.6 203.6L643.9 217.0L647.5 220.7L651.6 223.7L654.2 225.0L661.5 227.2L673.3 228.7L682.6 229.2L740.0 229.9" class="s-w nf" stroke-width="2.6"/>
+        <text x="596" y="84" class="t-r" font-size="13">the material's lobe</text>
+        <text x="646" y="178" font-size="13">seen through</text><text x="646" y="194" font-size="13">the pixel</text>
+        <text x="440" y="40" class="lab" font-size="13">covariances add:</text>
+        <text x="440" y="62" font-size="17"><tspan class="m">Ā</tspan> = <tspan class="m t-r">A</tspan> + 2<tspan class="t-v">Σ</tspan></text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 16.2</span> Left: within one pixel a curved surface shows a spread of normals,
+    and a highlight narrower than a pixel can sit between the samples. One sample a pixel misses it in one frame and
+    returns about nine times the right value in the next; the pixel's average is the same in both. Right, in the slope
+    domain: the material's lobe, red, and the pixel's spread of normals, violet. Their convolution, white, is the lobe
+    the pixel should show, here a quarter as tall. For Gaussians the covariances add, (16.3).</figcaption>
+  </figure>
+
+  <h2 id="filtering"><span class="sn">16.2</span>Filtering a distribution of normals</h2>
+  <p>The convolution has a closed form for one distribution. In the slope domain, where a facet of normal
+  \((m_x, m_y, m_z)\) has slope \(\mathbf s = (m_x, m_y)/m_z\), Beckmann's distribution is a Gaussian: a lobe of
+  roughness \(\alpha\) has slopes of variance \(\alpha^2/2\) along each axis. That factor of 2 is Beckmann's
+  convention, and it runs through the whole chapter. Write the roughness as a matrix \(\qr A\),
+  \(\qr A = \mathrm{diag}(\alpha_x^2, \alpha_y^2)\) for an anisotropic lobe. The slopes' covariance is then
+  \(\qr A/2\). Convolving with a Gaussian spread of slopes of covariance \(\qv\Sigma\) adds covariances, so
+  \(\bar A/2 = \qr A/2 + \qv\Sigma\) and the filtered lobe is again Beckmann, with</p>
+  $$\bar A = \qr A + 2\,\qv\Sigma. \tag{16.3}$$
+  <p>GGX is not a Gaussian, and for it the rule is a model, not an identity. Its distribution of slopes,
+  \(\qr P(\mathbf s) = 1/\big(\pi\alpha^2(1 + |\mathbf s|^2/\alpha^2)^2\big)\), falls only as \(|\mathbf s|^{-4}\), the
+  long tail of <a href="03-microfacets.html">chapter 3</a>. Its variance \(\int |\mathbf s|^2\,\qr P\,\dd\mathbf s\) diverges logarithmically, so there
+  is no covariance to add. The filter adds variances anyway, treating GGX as the Gaussian with the same \(\alpha\) and
+  the same peak, \(1/(\pi\alpha^2)\) (figure 16.3). The two differ in shape. GGX falls to half its peak at
+  \(|\mathbf s| = 0.64\,\alpha\), the Gaussian at \(0.83\,\alpha\), and GGX's tail is far heavier. Widening
+  \(\alpha\) scales GGX's whole shape, tail included, where a true convolution with a narrow kernel would leave the
+  far tail as it was. <a class="cite" href="#r-tokuyoshi21">Tokuyoshi and Kaplanyan (2021)</a> list over-blurred GGX highlights among the method's limits.
+  <a class="cite" href="#r-kaplanyan16">Kaplanyan et al. (2016)</a> showed that the rule is still a good approximation for GGX, and every method below uses it.</p>
+
+  <figure class="wide" id="fig-16-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 252" role="img" aria-label="GGX's distribution of slopes against the Gaussian with the same roughness and the same peak, along one axis. On linear axes, GGX's core is narrower: half its peak at 0.64 alpha against 0.83 alpha. On a logarithmic axis, the Gaussian plunges while GGX falls only as a power of the slope.">
+        <g font-size="13">
+          <path d="M40 18h22" class="s-r" stroke-width="2.4"/><text x="68" y="22" class="t-r">GGX</text>
+          <path d="M120 18h22" class="s-m" stroke-width="2" stroke-dasharray="5 4"/><text x="148" y="22">the Gaussian of the same <tspan class="m">α</tspan> and peak</text>
+        </g>
+        <text x="40" y="44" class="lab" font-size="13">linear</text>
+        <text x="420" y="44" class="lab" font-size="13">logarithmic</text>
+        <!-- left: linear -->
+        <path d="M40 210H340" class="ax" stroke-width="1.1"/>
+        <path d="M90 210v5M140 210v5M190 210v5M240 210v5M290 210v5" class="ax" stroke-width="1"/>
+        <g font-size="13" class="t-m" text-anchor="middle">
+          <text x="90" y="230">−2<tspan class="m">α</tspan></text><text x="140" y="230">−<tspan class="m">α</tspan></text><text x="190" y="230">0</text><text x="240" y="230"><tspan class="m">α</tspan></text><text x="290" y="230">2<tspan class="m">α</tspan></text>
+        </g>
+        <text x="190" y="248" class="lab" font-size="13" text-anchor="middle">slope</text>
+        <path d="M40.0 210.0L73.0 209.4L83.0 208.5L90.0 207.3L97.0 205.3L105.0 201.7L110.0 198.4L115.0 194.2L121.0 187.7L126.0 180.9L130.0 174.5L136.0 163.3L146.0 140.9L164.0 95.5L170.0 82.2L174.0 74.6L178.0 68.4L182.0 63.8L184.0 62.1L187.0 60.5L190.0 60.0L193.0 60.5L195.0 61.5L199.0 64.8L203.0 69.8L208.0 78.2L216.0 95.5L234.0 140.9L244.0 163.3L250.0 174.5L254.0 180.9L259.0 187.7L263.0 192.2L270.0 198.4L275.0 201.7L283.0 205.3L290.0 207.3L297.0 208.5L307.0 209.4L340.0 210.0" class="s-m nf" stroke-width="2" stroke-dasharray="5 4"/>
+        <path d="M40.0 208.5L62.0 207.4L78.0 205.9L88.0 204.4L97.0 202.5L107.0 199.4L116.0 195.3L124.0 190.1L129.0 185.8L134.0 180.5L139.0 174.0L144.0 166.0L149.0 156.4L153.0 147.4L158.0 134.5L172.0 92.4L179.0 73.5L184.0 64.2L187.0 61.1L189.0 60.1L190.0 60.0L191.0 60.1L193.0 61.1L196.0 64.2L201.0 73.5L208.0 92.4L222.0 134.5L227.0 147.4L231.0 156.4L236.0 166.0L241.0 174.0L246.0 180.5L251.0 185.8L256.0 190.1L264.0 195.3L273.0 199.4L283.0 202.5L292.0 204.4L302.0 205.9L318.0 207.4L340.0 208.5" class="s-r nf" stroke-width="2.4"/>
+        <path d="M157.8 135H222.2" class="s-r" stroke-width="1.4"/>
+        <path d="M148.4 135H157.8M222.2 135H231.6" class="s-m" stroke-width="1.4"/>
+        <path d="M157.8 130v10M222.2 130v10" class="s-r" stroke-width="1.2"/>
+        <path d="M148.4 130v10M231.6 130v10" class="s-m" stroke-width="1.2"/>
+        <text x="250" y="122" font-size="13" class="t-r">half peak: 0.64<tspan class="m">α</tspan></text>
+        <text x="250" y="140" font-size="13" class="t-m">and 0.83<tspan class="m">α</tspan></text>
+        <!-- right: logarithmic -->
+        <path d="M420 50H740M420 82H740M420 114H740M420 146H740M420 178H740" class="grid" stroke-width="1"/>
+        <path d="M420 210H740" class="ax" stroke-width="1.1"/>
+        <path d="M420 50V210" class="ax" stroke-width="1"/>
+        <g font-size="12" class="t-m" text-anchor="end">
+          <text x="414" y="54">1</text><text x="414" y="118">10<tspan dy="-5" font-size="9">−2</tspan></text><text x="414" y="182">10<tspan dy="-5" font-size="9">−4</tspan></text>
+        </g>
+        <path d="M500 210v5M580 210v5M660 210v5M740 210v5" class="ax" stroke-width="1"/>
+        <g font-size="13" class="t-m" text-anchor="middle">
+          <text x="420" y="230">0</text><text x="500" y="230">2<tspan class="m">α</tspan></text><text x="580" y="230">4<tspan class="m">α</tspan></text><text x="660" y="230">6<tspan class="m">α</tspan></text><text x="740" y="230">8<tspan class="m">α</tspan></text>
+        </g>
+        <text x="580" y="248" class="lab" font-size="13" text-anchor="middle">slope</text>
+        <path d="M420.0 50.0L430.4 50.9L436.0 52.2L444.8 55.3L452.8 59.3L459.2 63.3L468.0 70.0L477.6 78.8L487.2 89.2L496.8 101.2L505.6 113.6L516.0 130.0L524.0 143.9L539.2 173.4L555.2 208.8" class="s-m nf" stroke-width="2" stroke-dasharray="5 4"/>
+        <path d="M420.0 50.0L425.6 50.5L428.8 51.3L433.6 53.0L438.4 55.3L449.6 62.1L480.0 82.8L494.4 91.6L508.0 99.1L524.0 107.0L536.8 112.7L564.8 123.6L585.6 130.6L600.0 135.0L620.0 140.6L642.4 146.3L692.0 157.2L740.0 166.0" class="s-r nf" stroke-width="2.4"/>
+        <text x="604" y="100" font-size="13" class="t-r">a power-law tail:</text>
+        <text x="604" y="116" font-size="13" class="t-r">infinite variance</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 16.3</span> GGX's distribution of slopes against the Gaussian of the same
+    \(\alpha\) and the same peak, along one axis through the peak. On linear axes GGX's core is narrower. On a
+    logarithmic axis GGX falls only as a power of the slope and never catches up with the Gaussian, so its variance
+    is infinite. Adding variances to GGX's \(\alpha\) models the convolution; it is not the convolution.</figcaption>
+  </figure>
+
+  <p>Everything then turns on \(\qv\Sigma\), the spread of slopes inside a pixel's footprint, and it has a structure
+  worth stating before any method. The slopes a pixel sees form a mixture: pick a point \(\mathbf x\) of the
+  footprint by the pixel filter, then a microfacet slope \(\mathbf s\) from the lobe at that point, all in the tangent
+  plane of the underlying surface. The covariance of a mixture is the mean of the parts' covariances plus the
+  covariance of their means. This is the law of total variance,
+  \(\mathrm{Cov}(\mathbf s) = \mathrm E_{\mathbf x}\big[\mathrm{Cov}(\mathbf s\mid\mathbf x)\big] +
+  \mathrm{Cov}_{\mathbf x}\big(\mathrm E[\mathbf s\mid\mathbf x]\big)\). A normal map splits the first term once
+  more, into the material's own lobe and the spread of the map's detail inside one texel. Written for one isotropic
+  roughness, with each variance taken per axis as the mean of the two axes, it reads</p>
+  $$\bar\alpha^2 = \underbrace{\qr{\alpha^2 + 2\,\mathrm E\big[\mathrm{Var}(\mathbf s\mid\text{texel})\big]}}_{\text{each texel's lobe: the mips}}
+    + \underbrace{2\,\mathrm{Var}\big(\qv{\mathrm E[\mathbf s\mid\text{texel}]}\big)}_{\text{across the footprint: the screen}}. \tag{16.4}$$
+  <p>The middle term is detail inside a texel. A mip averages that detail away, so the mip must put it back as
+  roughness, and the texel's lobe is the material's widened by it (section 16.3). The last term is the variation
+  between texels, and across curved geometry, within the footprint, and only the screen can measure it (section 16.4).
+  The two terms are disjoint by construction, so they add (figure 16.4). Every method in this chapter computes one of
+  them, or both.</p>
+
+  <figure class="wide" id="fig-16-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 236" role="img" aria-label="The law of total variance in the slope domain. Left: five small lobes, one for each texel under a pixel, each centred on its texel's mean slope. Middle: their spread splits into one small lobe, the mean of the lobes' spreads, plus a larger ellipse, the spread of their means. Right: the pixel's lobe, an ellipse whose covariance is the sum of the two.">
+        <!-- left: the texels' lobes -->
+        <g transform="translate(130 112)">
+          <path d="M-100 0H100M0 -90V90" class="grid" stroke-width="1"/>
+          <g class="s-r f-r" fill-opacity=".14" stroke-width="1.6">
+            <ellipse cx="-60" cy="-18" rx="28.9" ry="17.8" transform="rotate(-28.2 -60 -18)"/>
+            <ellipse cx="36" cy="-48" rx="25.2" ry="19.3" transform="rotate(61.8 36 -48)"/>
+            <ellipse cx="66" cy="36" rx="24.4" ry="18.4" transform="rotate(-16.8 66 36)"/>
+            <ellipse cx="-18" cy="54" rx="25.5" ry="19" transform="rotate(-90 -18 54)"/>
+            <ellipse cx="-24" cy="-24" rx="25.5" ry="19" transform="rotate(45 -24 -24)"/>
+          </g>
+          <g class="f-v">
+            <circle cx="-60" cy="-18" r="3.5"/><circle cx="36" cy="-48" r="3.5"/><circle cx="66" cy="36" r="3.5"/><circle cx="-18" cy="54" r="3.5"/><circle cx="-24" cy="-24" r="3.5"/>
+          </g>
+        </g>
+        <text x="130" y="222" font-size="13" text-anchor="middle">the lobes under one pixel</text>
+        <!-- middle: mean of the spreads + spread of the means -->
+        <text x="262" y="118" font-size="22" text-anchor="middle" class="t-m">=</text>
+        <g transform="translate(312 112)">
+          <path d="M-36 0H36M0 -36V36" class="grid" stroke-width="1"/>
+          <ellipse cx="0" cy="0" rx="22.8" ry="22.4" transform="rotate(-22.5)" class="s-r f-r" fill-opacity=".14" stroke-width="1.6"/>
+        </g>
+        <text x="312" y="200" font-size="13" text-anchor="middle" class="t-r">mean of the</text>
+        <text x="312" y="216" font-size="13" text-anchor="middle" class="t-r">lobes' spreads</text>
+        <text x="370" y="119" font-size="22" text-anchor="middle" class="t-m">+</text>
+        <g transform="translate(462 112)">
+          <path d="M-80 0H80M0 -70V70" class="grid" stroke-width="1"/>
+          <ellipse cx="0" cy="0" rx="46.2" ry="37.1" transform="rotate(22.1)" class="s-v f-v" fill-opacity=".14" stroke-width="1.8"/>
+          <g class="f-v">
+            <circle cx="-60" cy="-18" r="3.5"/><circle cx="36" cy="-48" r="3.5"/><circle cx="66" cy="36" r="3.5"/><circle cx="-18" cy="54" r="3.5"/><circle cx="-24" cy="-24" r="3.5"/>
+          </g>
+        </g>
+        <text x="462" y="200" font-size="13" text-anchor="middle" class="t-v">spread of</text>
+        <text x="462" y="216" font-size="13" text-anchor="middle" class="t-v">their means</text>
+        <text x="547" y="119" font-size="22" text-anchor="middle" class="t-m">=</text>
+        <!-- right: the pixel's lobe -->
+        <g transform="translate(652 112)">
+          <path d="M-88 0H88M0 -90V90" class="grid" stroke-width="1"/>
+          <g class="s-r nf" stroke-width="1" opacity=".45">
+            <ellipse cx="-60" cy="-18" rx="28.9" ry="17.8" transform="rotate(-28.2 -60 -18)"/>
+            <ellipse cx="36" cy="-48" rx="25.2" ry="19.3" transform="rotate(61.8 36 -48)"/>
+            <ellipse cx="66" cy="36" rx="24.4" ry="18.4" transform="rotate(-16.8 66 36)"/>
+            <ellipse cx="-18" cy="54" rx="25.5" ry="19" transform="rotate(-90 -18 54)"/>
+            <ellipse cx="-24" cy="-24" rx="25.5" ry="19" transform="rotate(45 -24 -24)"/>
+          </g>
+          <ellipse cx="0" cy="0" rx="51.5" ry="43.4" transform="rotate(21.4)" class="s-w f-w" fill-opacity=".08" stroke-width="2.4"/>
+        </g>
+        <text x="652" y="222" font-size="13" text-anchor="middle">the pixel's lobe</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 16.4</span> The law of total variance in the slope domain, ellipses at one
+    standard deviation. Left: the lobes of five texels under one pixel, red, each centred on its texel's mean slope,
+    violet. Their combined spread is the mean of the lobes' spreads plus the spread of their means, and the pixel's
+    lobe, white, has the sum as its covariance. Each red lobe is what a roughness mip stores for its texel, and the
+    violet spread of their means is what the screen's derivatives measure: the two terms of (16.4).</figcaption>
+  </figure>
+
+  <h2 id="mips"><span class="sn">16.3</span>The texture side: roughness in the mips</h2>
+  <p>When a normal map is mipmapped, four texels whose normals disagree are averaged into one. The average points
+  along their mean direction and is shorter than unit length. What the coarser texel has lost is how much they
+  disagreed, which is exactly the roughness the surface should now have, and the shortening measures it. For small
+  slopes \(\mathbf s\) of per-axis variance \(v\) about their mean, a unit normal is
+  \(\mathbf n \approx (s_x, s_y, 1 - |\mathbf s|^2/2)\). The averaged normal therefore has length
+  \(|\bar{\mathbf n}| \approx 1 - \mathrm E|\mathbf s|^2/2 = 1 - v\), and (16.4) gives</p>
+  $$\bar\alpha^2 \approx \qr{\alpha^2} + 2\,\big(1 - |\bar{\mathbf n}|\big). \tag{16.5}$$
+  <p>Three methods in use are this one law in three encodings.</p>
+  <ul>
+    <li><em>Toksvig's length</em> (<a class="cite" href="#r-toksvig05">Toksvig 2005</a>). He fits a Gaussian of angular variance \(\sigma_t^2\) to the
+    normals and estimates \(\sigma_t^2 = (1 - |\bar{\mathbf n}|)/|\bar{\mathbf n}|\) from the length at run time. A
+    Blinn-Phong exponent \(s\) is close to a Gaussian lobe of variance \(1/s\), so the two add,
+    \(1/s' = 1/s + \sigma_t^2\), or \(s' = |\bar{\mathbf n}|\,s/\big(|\bar{\mathbf n}| + s(1 - |\bar{\mathbf n}|)\big)\).
+    With \(s \approx 2/\alpha^2\), the exponent that matches Beckmann's lobe near its peak, this is
+    \(\bar\alpha^2 = \alpha^2 + 2(1 - |\bar{\mathbf n}|)/|\bar{\mathbf n}|\), which is (16.5) to first order. It costs
+    no storage, but the length must survive until shading. It does not survive the usual compression, which stores two
+    channels and rebuilds the third to unit length (<a class="cite" href="#r-hill11">Hill 2011</a>; <a class="cite" href="#r-neubelt13">Neubelt and Pettineo 2013</a>).</li>
+    <li><em>A von Mises–Fisher fit</em> (<a class="cite" href="#r-han07">Han et al. 2007</a>). A vMF lobe, a Gaussian on the sphere of concentration
+    \(c\), has a mean normal of length \(\coth c - 1/c \approx 1 - 1/c\) and a per-axis variance of about \(1/c\): (16.5)
+    again. <a class="cite" href="#r-neubelt13">Neubelt and Pettineo (2013)</a> fit one lobe per mip texel to all the base-level normals beneath it, using the
+    estimate \(c \approx (3r - r^3)/(1 - r^2)\) for a mean length \(r\). They found the result very similar to Toksvig's
+    formula computed in advance.</li>
+    <li><em id="def-lean-mapping">LEAN mapping</em> (<a class="cite" href="#r-olano10">Olano and Baker 2010</a>) stores the moments themselves, the mean slope
+    \(\mathbf b = \mathrm E[\mathbf s]\) and the second moment \(M = \mathrm E[\mathbf s\mathbf s^\top]\), in the
+    tangent plane of the underlying surface. Both are linear, so mips and the texture unit's trilinear and anisotropic
+    filtering average them exactly. The covariance \(M - \mathbf b\mathbf b^\top\) at any footprint holds the normal
+    map's share of both terms of (16.4) at once, anisotropic and correlated. The turn of the underlying surface lies
+    outside the texture, and the moments cannot see it (<a class="cite" href="#r-kaplanyan16">Kaplanyan et al. 2016</a>). The price is extra channels at
+    16-bit precision, since the second moment of a smooth surface is tiny, and exactness only for Beckmann's Gaussian
+    lobes. CLEAN mapping (<a class="cite" href="#r-baker11">Baker 2011</a>) is a cheaper variant that gives up the anisotropy for about half the
+    storage (<a class="cite" href="#r-hill11">Hill 2011</a>), and LEADR mapping (<a class="cite" href="#r-dupuy13">Dupuy et al. 2013</a>) extends the moments to
+    displacement maps, with the masking that goes with them.</li>
+  </ul>
+  <p>The real differences are where the length or the moments are measured, and how far from small angles each
+  stays accurate. Measured at run time, after the texture unit has filtered, they see exactly the footprint, but
+  Toksvig's length is lost to compression and LEAN's moments cost channels. Computed when the texture is built, they
+  cost nothing at run time and see full-precision normals. Production engines chose the latter, and so sidestepped
+  both the compression and the channels. They computed Toksvig or CLEAN in advance into roughness or gloss mips (<a class="cite" href="#r-hill11">Hill 2011</a>;
+  <a class="cite" href="#r-mcauley12">McAuley 2012</a>; <a class="cite" href="#r-hill12">Hill and Baker 2012</a>), fitted vMF lobes (<a class="cite" href="#r-neubelt13">Neubelt and Pettineo 2013</a>), or stored the standard
+  deviation of the top mip's tangent-space normals per texel, isotropic or along two axes, and added it to the authored
+  roughness (<a class="cite" href="#r-vlachos15">Vlachos 2015</a>).</p>
+
+  <h3>Roughness mips</h3>
+  <p>Folding a normal map's variance into its roughness map's mips is an old idea; Olano and Baker trace it to
+  <a class="cite" href="#r-schilling97">Schilling (1997)</a>. A texel of the next mip covers four texels whose lobes have mean slopes \(\boldsymbol\mu_i\) and
+  roughnesses \(\alpha_i\). By the mixture rule, along each axis,</p>
+  $$\bar\alpha^2 = \overline{\qr{\alpha_i^2}} + 2\,\qv{\mathrm{Var}(\mu_i)}, \tag{16.6}$$
+  <p>and the coarser roughness map stores \(\bar\alpha\); a map that holds one roughness stores the mean of the two
+  axes' \(\bar\alpha^2\) (figure 16.5). Three details decide whether it is right.</p>
+  <ul>
+    <li>Applied mip by mip, from each level's means and roughnesses, (16.6) gives exactly what it gives computed from
+    the base level at once. The law of total variance composes when the parts have equal weights, as a box-filtered
+    mip's four children do.</li>
+    <li>The mean it needs is the mean slope, the mip of the slopes, not a renormalised normal.</li>
+    <li>It accounts only for what the mip's box averages. When the texture unit blends texels, bilinearly between
+    neighbours or along an anisotropic footprint, it averages their roughnesses without adding the variance between
+    their means. That variance lies between texels across the footprint, the last term of (16.4), and the
+    screen-space derivatives of section 16.4 are what measure it.</li>
+  </ul>
+  <p>A related mismatch: under anisotropic filtering the texture unit reads a finer mip than the footprint's size
+  suggests, and that mip's roughness has seen too few texels. Neubelt and Pettineo sampled their roughness map
+  trilinearly instead, and accepted some over-blurring at grazing angles.</p>
+
+  <figure class="wide" id="fig-16-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 260" role="img" aria-label="Left: four texels of a normal map, each with a narrow lobe of roughness 0.15 around a normal tilted by minus 20, minus 5, 10 and 25 degrees. Right: the one texel of the next mip, whose lobe around the mean normal is much wider, with roughness 0.46.">
+        <defs>
+          <marker id="a165" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a165m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-m"/></marker>
+        </defs>
+        <path d="M40 200H360M480 200H720" class="surf" stroke-width="2"/>
+        <path d="M40 194v12M120 194v12M200 194v12M280 194v12M360 194v12M480 194v12M720 194v12" class="s-m" stroke-width="1.2"/>
+        <g class="f-r s-r" fill-opacity=".28" stroke-width="1.4">
+          <path d="M80 200L79.6 199.7L79 199L78.3 198L77.4 196.6L76.4 194.9L74.9 192.2L72.7 187.8L69.2 180.5L64.1 168.7L57.3 151.3L50.4 130.2L46.8 113.6L47.5 110.7L49.9 112.5L57.8 127.4L66.1 148.1L72.1 165.8L75.7 178.1L77.8 185.9L78.9 190.8L79.6 194.9L80 197.4L80.1 199.5Z"/>
+          <path d="M160 200L159.5 199.2L159 198L158.6 196.7L158.2 195.2L157.5 192.8L156.6 189L155.4 182.8L153.7 172.7L151.7 157.1L149.9 136.1L149.6 114.9L151.7 105.4L153.5 107.7L157.4 124.2L160 146.3L161.2 164.9L161.6 177.7L161.5 185.8L161.3 190.8L161.1 193.9L160.9 195.8L160.7 197.1L160.5 198.7L160.2 199.7Z"/>
+          <path d="M240 200L239.7 199L239.6 197.5L239.5 195.8L239.5 193.8L239.5 190.7L239.8 185.7L240.4 177.7L241.8 165L244.7 146.5L249.2 124.7L254.5 108.6L256.5 106.4L257.7 109.2L257.8 116.2L255.7 137.2L252 158L248.7 173.4L246.1 183.3L244.3 189.4L243.1 193.1L242.3 195.4L241.7 196.8L241.1 198.1L240.7 199L240.2 199.9Z"/>
+          <path d="M320 200L320 199L320.2 197.8L320.4 196.4L320.8 194.9L321.4 192.6L322.6 188.8L324.6 182.8L328.2 173.2L334.2 158.7L343.2 139.6L353.5 121.1L360.1 113.9L360.6 116.8L355.6 133L346.9 153.5L338.6 170.2L332.5 181.5L328.4 188.5L325.7 192.7L324 195.2L322.9 196.8L322.1 197.8L321.4 198.7L320.8 199.4L320 200Z"/>
+          <path class="s-w f-w" fill-opacity=".14" d="M595.7 199.7L595.5 198.6L595.1 197.7L594.6 196.8L594.1 195.7L593.6 194.6L592.9 193.2L592.4 191.9L592 190.8L591.5 189.6L591 188.2L590.5 186.6L590 184.7L589.4 182.6L588.9 180.1L588.3 177.3L587.7 174L587.2 170.3L586.8 166L586.4 161.2L586.3 155.9L586.4 150L586.7 143.7L587.5 137.1L588.6 130.4L590.3 123.8L592.4 117.7L595 112.4L598 108.4L601.2 105.9L604.5 105.1L607.8 106.2L610.8 109L613.3 113.3L615.4 118.8L616.9 125.1L617.9 131.8L618.5 138.6L618.6 145.3L618.3 151.6L617.9 157.4L617.2 162.7L616.4 167.4L615.6 171.6L614.7 175.3L613.8 178.5L613 181.3L612.2 183.7L611.4 185.8L610.7 187.6L610 189.1L609.4 190.5L608.9 191.6L608.4 192.7L607.9 193.5L607.3 194.7L606.6 195.8L606 196.8L605.5 197.7L605 198.5L604.5 199.3L604.3 199.8Z"/>
+        </g>
+        <g class="s-w" stroke-width="1.6">
+          <path d="M80 200L64.3 156.8" marker-end="url(#a165)"/>
+          <path d="M160 200L156 154.2" marker-end="url(#a165)"/>
+          <path d="M240 200L248 154.7" marker-end="url(#a165)"/>
+          <path d="M320 200L339.4 158.3" marker-end="url(#a165)"/>
+          <path d="M600 200L602.2 154.1" marker-end="url(#a165)"/>
+        </g>
+        <path d="M385 150H455" class="ax" stroke-width="1.4" marker-end="url(#a165m)"/>
+        <text x="420" y="140" class="lab" font-size="13" text-anchor="middle">one mip</text>
+        <text x="200" y="232" font-size="14" text-anchor="middle">four texels, <tspan class="m t-r">α</tspan> = 0.15 each</text>
+        <text x="600" y="232" font-size="14" text-anchor="middle">one texel, <tspan class="m">α</tspan> = 0.46</text>
+        <text x="600" y="252" font-size="13" text-anchor="middle" class="t-m">0.15² + 2 × <tspan class="t-v">variance of the four slopes</tspan></text>
+        <text x="200" y="40" class="lab" font-size="13" text-anchor="middle">normals tilted −20°, −5°, 10° and 25°</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 16.5</span> When a mip averages normals that disagree, their disagreement
+    becomes roughness. By (16.6) the averaged texel's \(\alpha^2\) is the four texels' mean \(\alpha^2\) plus twice the
+    variance of their slopes, and its lobe is three times as wide. (One axis shown; lobes drawn to a common
+    height.)</figcaption>
+  </figure>
+
+  <h2 id="geometry"><span class="sn">16.4</span>The geometric side: what the pixel covers</h2>
+  <p>Mips handle detail smaller than a texel. They cannot see geometry: a smooth sphere with no normal map still
+  turns its normal across a pixel, faster the smaller the sphere is on screen, and a dense mesh aliases with no
+  texture at all. That spread must be measured where the pixel is. <a class="cite" href="#r-amanatides92">Amanatides (1992)</a> band-limited a
+  highlight by the pixel's sampling rate, lowering a Phong exponent wherever the normal turned too far across a
+  pixel. The first real-time answers were heuristics on
+  the normal's screen-space derivatives. <a class="cite" href="#r-hill12">Hill and Baker (2012)</a> fed them to Toksvig's formula, and
+  <a class="cite" href="#r-vlachos15">Vlachos (2015)</a> took the cube root of the larger squared derivative of the vertex normal as a floor on the
+  roughness. Both suppress the sparkle, and both change the material's look (<a class="cite" href="#r-kaplanyan16">Kaplanyan et al. 2016</a>, their
+  figure 2). <a class="cite" href="#r-kaplanyan16">Kaplanyan et al. (2016)</a> derived the term properly instead: carry the pixel's footprint into the slope
+  domain, where the distribution is defined, and convolve there.</p>
+
+  <h3>In slope space</h3>
+  <p>Across a pixel the half vector, written in slopes, moves with the screen position \(\mathbf x\), in pixels. To
+  first order \(\qr{\mathbf h}(\mathbf x) \approx \qr{\mathbf h}_0 + J\mathbf x\), where the Jacobian
+  \(J = [\,\Delta\qr{\mathbf h}_u\ \ \Delta\qr{\mathbf h}_v\,]\) has as its columns the half vector's change in slope
+  per pixel along the screen's two axes. If the pixel filter is a Gaussian, \(\mathbf x \sim \mathcal N(0,
+  \sigma^2 I)\), the slopes it covers have covariance</p>
+  $$\qv{\Sigma_s} = \sigma^2 J J^\top = \sigma^2\big(\Delta\qr{\mathbf h}_u\,\Delta\qr{\mathbf h}_u^{\!\top}
+    + \Delta\qr{\mathbf h}_v\,\Delta\qr{\mathbf h}_v^{\!\top}\big), \tag{16.7}$$
+  <p>and (16.3) filters the lobe. The pixel filter's variance \(\sigma^2\), in pixels², is a choice.
+  <a class="cite" href="#r-kaplanyan16">Kaplanyan et al. (2016)</a> and <a class="cite" href="#r-tokuyoshi19">Tokuyoshi and Kaplanyan (2019)</a> took a standard deviation of half a pixel,
+  \(\sigma^2 = 1/4\). <a class="cite" href="#r-tokuyoshi21">Tokuyoshi and Kaplanyan (2021)</a> changed it to \(\sigma^2 = 1/2\pi\), the Gaussian whose peak is 1
+  like a one-pixel box's. They found it visually closer to a box filter and less prone to over-filtering. A pixel
+  shader gets \(\Delta\qr{\mathbf h}_u\) and \(\Delta\qr{\mathbf h}_v\) nearly for free, as differences between
+  neighbours in its 2 × 2 quad.</p>
+  <p>Kaplanyan et al.'s real-time filter was less exact than (16.7), on purpose. It replaced the footprint's
+  parallelogram by its bounding rectangle, aligned with the tangent frame: a biased, conservative choice, made for
+  temporal stability. It clamped the rectangle's extents at 1 in slope units. It integrated GGX over the rectangle and
+  fitted an effective GGX roughness back to the result by matching peak values. And in a G-buffer with one channel
+  for roughness, it kept the larger of the two axes' roughnesses.</p>
+  <p>The trouble, analysed by Tokuyoshi and Kaplanyan (2021), is the finite difference itself. A quad's difference is
+  a crude estimate, and the map into slopes magnifies its error. The slope of a half vector at angle \(\theta\) from
+  the normal is \(\tan\theta\), whose derivative is \(1/\cos^2\theta\), and in two dimensions the map's Jacobian has
+  determinant \(1/h_z^3\), unbounded at grazing angles (figure 16.6). Near silhouettes the estimated kernel grows huge
+  and oddly shaped, and the filtered highlight shows artifacts along every rim.</p>
+
+  <figure class="wide" id="fig-16-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 262" role="img" aria-label="Interactive. A unit circle around a surface point, its normal pointing up. A half vector at an adjustable angle from the normal spans a small step of angle on the circle. Projected from the centre onto the plane one unit above, slope space, the step grows toward grazing angles; dropped straight down onto the base, the projected plane, it shrinks.">
+        <defs>
+          <marker id="a166" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+          <marker id="a166r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-r"/></marker>
+          <marker id="a166o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-o"/></marker>
+        </defs>
+        <g transform="translate(0 -48)">
+          <path d="M0 270A150 150 0 0 1 300 270" class="surf" stroke-width="1.4" opacity=".7"/>
+          <path d="M10 270H330" class="surf" stroke-width="1.6"/>
+          <path d="M140 120H750" class="s-o" stroke-width="1.4" stroke-dasharray="6 5"/>
+          <text x="420" y="106" class="t-o" font-size="14">slope space: the plane one unit above</text>
+          <text x="20" y="296" font-size="14" class="t-m">the projected plane: the base</text>
+          <path d="M150 270V82" class="s-w" stroke-width="1.8" marker-end="url(#a166)"/>
+          <text x="157" y="88" font-size="16" font-weight="bold">n</text>
+          <g class="dyn"></g>
+          <g font-size="14">
+            <text x="400" y="200" class="t-o">a step d<tspan class="m">θ</tspan> becomes d<tspan class="m">θ</tspan> / cos²<tspan class="m">θ</tspan> in slope space,</text>
+            <text x="400" y="222">and cos<tspan class="m"> θ</tspan> d<tspan class="m">θ</tspan> in the projected plane</text>
+          </g>
+        </g>
+      </svg>
+      <div class="controls">
+        <label>Angle of <b style="color:var(--p-red);font-weight:600">h</b> from the normal <input type="range" min="0" max="72" step="1" value="60"><output>60°</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 16.6</span> A small step of the half vector's angle, carried into slope
+    space, the plane one unit above (orange), and into the projected plane, the base (white). Toward grazing angles the
+    slope-space step grows as \(1/\cos^2\theta\) and the projected one shrinks as \(\cos\theta\), while the GGX lobe
+    there, as the readout shows, has fallen to a sliver of its peak. Filtering in the projected plane keeps a
+    derivative's error from blowing up at the rims, at the price of filtering grazing half vectors less, where there is
+    no highlight to filter.</figcaption>
+  </figure>
+
+  <h3>In the projected plane</h3>
+  <p>The remedy is to measure the spread somewhere better behaved: the orthographic projection of the half vector
+  onto the tangent plane, \([h_x, h_y]\). A step \(\dd\theta\) there has length \(\cos\theta\,\dd\theta\), and the map's
+  Jacobian has determinant \(h_z \le 1\). GGX keeps its form in this plane. Written with a roughness matrix,
+  \(\qr D \propto \big([h_x, h_y]\,\qr A^{-1}[h_x, h_y]^\top + h_z^2\big)^{-2}\). Substituting
+  \(h_z^2 = 1 - h_x^2 - h_y^2\) gives \(\big([h_x, h_y](\qr A^{-1} - I)[h_x, h_y]^\top + 1\big)^{-2}\), the same
+  elliptical shape in \([h_x, h_y]\), with the matrix</p>
+  $$\qr B = \big(\qr A^{-1} - I\big)^{-1}. \tag{16.8}$$
+  <p>So the filter can be applied there, \(\bar B = \qr B + 2\,\qv{\Sigma_p}\), with \(\qv{\Sigma_p}\) from (16.7) but
+  with the derivatives of \([h_x, h_y]\) in place of the slopes, and mapped back, \(\bar A = (\bar B^{-1} + I)^{-1}\).
+  The round trip has singular cases. It needs \(\qr A^{-1} - I\) to be invertible, so roughness 1 is excluded, and it
+  breaks down when the roughness and the kernel are both zero (<a class="cite" href="#r-tokuyoshi21">Tokuyoshi and Kaplanyan 2021</a>).</p>
+  <p>When the kernel is small the round trip simplifies. Since \(\qr A = I - (I + \qr B)^{-1}\), a change
+  \(\delta\qr B\) changes \(\qr A\) by \((I - \qr A)\,\delta\qr B\,(I - \qr A)\) to first order, so</p>
+  $$\bar A \approx \qr A + 2\,(I - \qr A)\,\qv{\Sigma_p}\,(I - \qr A), \tag{16.9}$$
+  <p>and for the smooth lobes that need filtering, where \(\qr A \ll I\),</p>
+  $$\bar A \approx \qr A + 2\,\qv{\Sigma_p}. \tag{16.10}$$
+  <p>For an isotropic lobe the dropped factors scale the kernel by \((1 - \alpha^2)^2\), so (16.10) widens more than
+  (16.9) does, by at most \((1 - \alpha^2)^{-2}\). That is under 9% for \(\alpha \le 0.2\), the glossy lobes that
+  alias. For \(\alpha^2 = 0.25\) and a kernel \(\qv{\Sigma_p} = 0.01\), the exact round trip gives 0.2611, (16.9)
+  gives 0.2613 and (16.10) gives 0.27. Equation (16.10) is the slope-space filter with the derivatives taken of \([h_x, h_y]\) rather
+  than of \([h_x, h_y]/h_z\): the same computation with a division removed, and stable.</p>
+  <p>What the projected plane buys needs a precise statement. It does not filter grazing half vectors more
+  correctly; it deliberately filters them less. Seen from slope space, (16.10) acts as a narrower kernel the farther
+  the half vector is from the normal (Tokuyoshi and Kaplanyan 2021, their figure 8). That is a bias, accepted because a
+  grazing half vector sits in the lobe's tail, where there is no highlight to alias.</p>
+
+  <h3>Where the derivatives come from</h3>
+  <p>A quad's differences are one-sided and shared. A coarse derivative uses one difference for all four pixels of
+  the quad, a fine one a difference per row or column, and either way the filtered roughness can show the quad's
+  2 × 2 blocks. They are also wrong wherever the first-order picture is wrong: at a triangle's edge, where the
+  quad's helper pixels extrapolate attributes past it; across hard edges and texture seams in the shading normal;
+  at grazing angles; and, in a pass that shades from a buffer rather than from the triangle, across depth edges and
+  between objects (<a class="cite" href="#r-karis21">Karis et al. 2021</a>). So the kernel's contribution is clamped. Tokuyoshi and Kaplanyan keep the
+  clamp \(\kappa = 0.18\) on the added \(\alpha^2\) from Kaplanyan's implementation of the axis-aligned filter
+  (<a class="cite" href="#r-kaplanyan16gdc">Kaplanyan 2016</a>). The widening can add at most 0.18 to \(\alpha^2\), enough to take a mirror to
+  \(\alpha \approx 0.42\) but no further, however wrong the derivative. Where the estimate is sound, Kaplanyan et al.
+  (2016) found the footprint's extent in slope units far below their own, looser clamp.</p>
+  <p>Visibility-buffer renderers (<a class="cite" href="#r-burns13">Burns and Hunt 2013</a>) and their descendants shade in a separate pass. There a
+  2 × 2 quad spans several triangles, and also depth edges, texture seams and objects, where its differences are
+  nonsense. Nanite therefore computes analytic derivatives of each triangle's attributes for its texture lookups,
+  carries them through the material by the chain rule, and falls back to differences only where it cannot (Karis et al.
+  2021). A filter on the normal can take its derivative the same way: exact for the sample's own triangle, and still a
+  first-order estimate of what the footprint covers.</p>
+
+  <h3>One roughness for a deferred renderer</h3>
+  <p>A deferred renderer writes one roughness into its G-buffer before it knows the lights, so it cannot form the
+  half vector. Kaplanyan et al. (2016) replace it under two assumptions (their figure 10). The first is the far
+  field: light and eye are distant, so \(\qr{\mathbf h}\) is fixed in world space and all its change in the local frame
+  comes from the frame's rotation. The second is a highly glossy lobe, worth filtering only near the mirror direction,
+  where \(\qr{\mathbf h} \approx \mathbf n\); that is the worst case for the change. The half vector's derivatives
+  then become the normal's. Kaplanyan et al. use the normal averaged over the quad; Tokuyoshi and Kaplanyan use the
+  average of each pair of neighbours, \(\hat{\mathbf n}_u = (\mathbf n + \mathbf n_u)/|\mathbf n + \mathbf n_u|\).</p>
+  <p>That choice has a neat consequence (figure 16.7). Since \(|\mathbf n_u| = |\mathbf n|\),
+  \((\mathbf n_u - \mathbf n)\cdot(\mathbf n_u + \mathbf n) = |\mathbf n_u|^2 - |\mathbf n|^2 = 0\). The chord between
+  the two normals is perpendicular to their average, so it lies in the average's tangent plane, and its projection
+  there is the chord itself. The derivative in the projected plane is simply
+  \(|\qv{\Delta\mathbf n_u}| = |\mathbf n_u - \mathbf n| = 2\sin\theta_u\), where \(\theta_u\) is the angle from
+  either normal to their average, and no tangent frame is needed at all.</p>
+  <p>It is also a bound. Turn the frame by a small angle \(\delta\) about a tangent axis: a half vector at angle
+  \(\theta\) from the normal moves by \(\cos\theta\,\delta \le \delta\) in the projected plane, whatever its azimuth.
+  So \(|\qv{\Delta\mathbf n}|\) bounds the change of every half vector, and the normal-based kernel is conservative
+  in the projected plane. In slope space the same turn moves a half vector by at least \(\delta\), and by
+  \(\delta/\cos^2\theta\) when it turns in the half vector's plane, so there the normal's difference would
+  underestimate the change.</p>
+
+  <figure class="wide" id="fig-16-7">
+    <div class="plate">
+      <svg viewBox="0 0 760 272" role="img" aria-label="Left: two unit normals of neighbouring pixels, 28 degrees apart, and their average. The chord between their tips is perpendicular to the average, so it is parallel to the average's tangent plane, and its projection onto that plane has the same length, 2 sin theta u. Right: the filter kernel as an ellipse with a long and a short axis, and three circles for three isotropic filters: one through the ellipse's tips, the maximum eigenvalue; a larger one, the trace; and a smaller one, the mean of the eigenvalues, which over-blurs across the short axis and under-filters along the long one.">
+        <defs>
+          <marker id="a167" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-w"/></marker>
+        </defs>
+        <!-- left: the chord -->
+        <path d="M40 240H330" class="surf" stroke-width="1.6"/>
+        <text x="236" y="222" class="lab" font-size="13">tangent plane</text><text x="236" y="236" class="lab" font-size="13">of the average</text>
+        <path d="M170 240L131.3 84.8" class="s-w" stroke-width="1.8" marker-end="url(#a167)"/>
+        <path d="M170 240L208.7 84.8" class="s-w" stroke-width="1.8" marker-end="url(#a167)"/>
+        <path d="M170 240V72" class="s-w" stroke-width="1.2" stroke-dasharray="5 4"/>
+        <text x="113" y="80" font-size="16" font-weight="bold">n</text>
+        <text x="214" y="80" font-size="16" font-weight="bold">n<tspan font-size="12" dy="4" font-weight="normal" class="m">u</tspan></text>
+        <text x="176" y="58" font-size="14">their average</text>
+        <path d="M131.3 84.8H208.7" class="s-v" stroke-width="3"/>
+        <path d="M131.3 84.8V240M208.7 84.8V240" class="s-v" stroke-width="1" stroke-dasharray="3 4" opacity=".75"/>
+        <path d="M131.3 240H208.7" class="s-v" stroke-width="5" stroke-linecap="round"/>
+        <path d="M170 190A50 50 0 0 0 157.9 191.5M170 190A50 50 0 0 1 182.1 191.5" class="s-m nf" stroke-width="1.2"/>
+        <text x="146" y="182" font-size="12" class="m t-m">θ<tspan dy="3" font-size="9">u</tspan></text>
+        <text x="184" y="182" font-size="12" class="m t-m">θ<tspan dy="3" font-size="9">u</tspan></text>
+        <text x="236" y="114" font-size="13" class="t-v">the chord, Δ<tspan font-weight="bold">n</tspan>,</text>
+        <text x="236" y="130" font-size="13" class="t-v">perpendicular to</text>
+        <text x="236" y="146" font-size="13" class="t-v">the average</text>
+        <text x="170" y="262" font-size="13" class="t-v" text-anchor="middle">its projection: 2 sin <tspan class="m">θ</tspan><tspan font-size="10" dy="3" class="m">u</tspan></text>
+        <!-- right: the kernel ellipse and three isotropic circles -->
+        <g transform="translate(560 136)">
+          <circle r="63.2" class="f-w" fill-opacity=".1"/>
+          <ellipse rx="80" ry="40" transform="rotate(-25)" class="s-v f-v" fill-opacity=".22" stroke-width="2"/>
+          <circle r="80" class="s-m nf" stroke-width="1.3"/>
+          <circle r="89.4" class="s-m nf" stroke-width="1.3" stroke-dasharray="5 4"/>
+          <circle r="63.2" class="s-w nf" stroke-width="2"/>
+          <path d="M0 0L72.5 -33.8" class="s-v" stroke-width="1.2"/>
+          <path d="M0 0L16.9 36.3" class="s-v" stroke-width="1.2"/>
+        </g>
+        <text x="566" y="106" font-size="13">√<tspan class="m">λ</tspan><tspan font-size="10" dy="3">max</tspan></text>
+        <text x="584" y="190" font-size="13">√<tspan class="m">λ</tspan><tspan font-size="10" dy="3">min</tspan></text>
+        <g font-size="13">
+          <text x="666" y="40" class="t-m">trace, (16.12)</text>
+          <text x="666" y="66" class="t-m">largest, (16.11)</text>
+          <text x="666" y="92">mean, (16.13)</text>
+          <path d="M664 36L604.7 58.6M664 62L616.6 79.4M664 88L614.7 104.4" class="ax" stroke-width=".8"/>
+        </g>
+        <text x="560" y="250" font-size="13" text-anchor="middle" class="lab">the mean's circle over-blurs where white</text>
+        <text x="560" y="266" font-size="13" text-anchor="middle" class="lab">and under-filters where violet</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 16.7</span> Left: two neighbouring normals and their average. The chord between
+    them is perpendicular to the average, so its projection onto the average's tangent plane is the chord itself,
+    \(2\sin\theta_u\) long: the projected derivative is the world-space difference \(|\qv{\Delta\mathbf n}|\). Right:
+    the kernel \(\qv{\Sigma_p}\) is an ellipse, and an isotropic roughness can only widen by a circle. The circle
+    through the ellipse's tips uses the largest eigenvalue, (16.11); the trace's circle, (16.12), is larger still; the
+    mean's, (16.13), over-blurs across the short axis and under-filters along the long one.</figcaption>
+  </figure>
+
+  <p>Then the single roughness. A G-buffer with one roughness must widen in every direction by one number, though
+  the kernel is an ellipse with eigenvalues \(\qv{\lambda_{\min}} \le \qv{\lambda_{\max}}\). The tightest isotropic
+  kernel that still covers it uses \(\qv{\lambda_{\max}}\):</p>
+  $$\bar\alpha^2 = \qr{\alpha^2} + \min\big(2\,\qv{\lambda_{\max}},\ \kappa\big). \tag{16.11}$$
+  <p>The eigenvalue is more expensive to compute than the trace,
+  \(\qv{\lambda_{\min}} + \qv{\lambda_{\max}} = \operatorname{tr}\qv{\Sigma_p} = \sigma^2\big(|\qv{\Delta\mathbf n_u}|^2 +
+  |\qv{\Delta\mathbf n_v}|^2\big)\), which is always at least \(\qv{\lambda_{\max}}\) and at most twice it. The trace gives
+  the conservative filter</p>
+  $$\bar\alpha^2 = \qr{\alpha^2} + \min\!\Big(2\sigma^2\big(|\qv{\Delta\mathbf n_u}|^2 + |\qv{\Delta\mathbf n_v}|^2\big),\ \kappa\Big). \tag{16.12}$$
+  <p>Conservative filters remove the sparkle and over-blur instead, across the ellipse's short axis. Tokuyoshi and
+  Kaplanyan's less conservative filter uses the mean of the two eigenvalues, half the trace:</p>
+  $$\bar\alpha^2 = \qr{\alpha^2} + \min\!\Big(\sigma^2\big(|\qv{\Delta\mathbf n_u}|^2 + |\qv{\Delta\mathbf n_v}|^2\big),\ \kappa\Big). \tag{16.13}$$
+  <p>Read against section 16.1's criterion, (16.13) is a band limit. Short of the clamp it guarantees
+  \(\bar\alpha^2 \ge \sigma^2|\qv{\Delta\mathbf n_u}|^2\) along either screen axis, so the ratio
+  \(|\qv{\Delta\mathbf n}|/\bar\alpha\) that sets off sparkle can never exceed \(1/\sigma = \sqrt{2\pi} \approx 2.5\),
+  however narrow the material's lobe.</p>
+  <p>In their comparison of the deferred filters on three scenes, the mean had the lowest error of all, ahead of the
+  largest eigenvalue, the trace and Kaplanyan et al.'s rectangle, at the price of slightly more residual aliasing than
+  the conservative ones (Tokuyoshi and Kaplanyan 2021, their figure 15). The normal-based filter cost them about
+  0.1 ms at 8K on an RTX 2080. In forward rendering, where the half vector is known, they found the biased
+  axis-aligned form of the projected filter more practical in motion than the full anisotropic one, which still left
+  some pixels flickering.</p>
+  <p>Because the normal-based filter changes the material itself, not one light's response, its cost does not grow
+  with the number of lights, and every way of lighting the surface sees it: point and area lights, the environment and
+  indirect light (Tokuyoshi and Kaplanyan 2021, section 5.1). That holds only if the filtered roughness replaces the
+  material's everywhere the material is read: in \(\qr D\), in the masking term, in the multiple-scattering
+  compensation of <a href="04-fresnel-and-energy.html">chapter 4</a>, and in the choice of a prefiltered environment's
+  mip. A renderer that widened \(\qr D\) for its lamps alone would leave the environment's reflection sparkling and
+  give each light type a different energy.</p>
+
+  <figure class="wide" id="fig-16-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 520" role="img" aria-label="Interactive. Top: the true highlight along a bumpy, rippled strip, with narrow spikes, and dots where each pixel takes its one sample this frame. Below, five rows of pixels, each drawn as 32 frames, one line a frame, top to bottom: one sample a pixel, which flickers from frame to frame; one sample with the roughness widened the same in every direction, which flickers far less but is dimmer than the reference; one sample widened along the strip only, which comes close to the reference's brightness; one sample accumulated over frames with its history clipped, which loses most of the highlight; and the reference, the average over each pixel."></svg>
+      <div class="controls">
+        <button type="button" data-play aria-pressed="false">Play</button>
+        <label>Frame <input type="range" min="0" max="31" step="1" value="0"><output>1 of 32</output></label>
+        <label>Pixel size <input type="range" min="2" max="30" step="1" value="10"><output>10 units</output></label>
+        <label>Roughness <input type="range" min="0.02" max="0.3" step="0.01" value="0.04"><output>α = 0.04</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 16.8</span> A rippled strip of glossy surface, one sample a pixel, the sample
+    stepping through its pixel frame by frame as TAA's jitter would move it. Top: the true highlight along the strip,
+    and where each pixel samples it in the current frame. Below, each row's 32 frames, one line each, top to bottom.
+    With one sample a highlight is missed or caught at full strength, and jumps as the sample moves. Widened by (16.13),
+    the same in every direction, it shows in most of the pixels that hold a glint and flickers far less, but it is much
+    dimmer than the reference. The normals here turn along one axis only and an isotropic widening spreads the lobe
+    along both; besides, a normal that sweeps through the highlight inside one pixel is underestimated by its
+    difference to the neighbouring sample. Widened along the strip alone, by (16.10), the lobe comes close to the
+    reference's brightness, a little above it. Accumulated over frames with its history clipped to the neighbourhood's variance box, one sample loses
+    most of the highlight. The reference averages each pixel and so ignores the jitter. The readout gives each row's
+    brightness against the reference, its error once scaled to the reference's brightness, and its flicker, each
+    pixel's spread over the frames as a fraction of the row's own mean.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> GGX is filtered as if it were Gaussian (figure 16.3). The
+    footprint is a first-order Gaussian, estimated from one difference a direction, and \(\kappa\) caps the widening
+    where that estimate is least trustworthy. Detail finer than the spacing of pixels does not show in a difference
+    between neighbours at all; catching it is the mips' job (section 16.3). The filter is unimodal: a crease whose
+    normals form two clusters becomes one wide lobe, where vMF mixtures (<a class="cite" href="#r-han07">Han et al. 2007</a>) or LEAN's moments keep
+    more of its shape. Masking and shadowing are not prefiltered: the masking term at \(\bar\alpha\) is not the
+    footprint's average masking. LEADR mapping (<a class="cite" href="#r-dupuy13">Dupuy et al. 2013</a>) and the prefiltering of <a class="cite" href="#r-wu19">Wu et al. (2019)</a>
+    address that, and figure 16.1's filtered frames are dimmer than its reference partly for that reason. On rough
+    materials the filter has no visible effect and can be skipped (Tokuyoshi and Kaplanyan 2021). And it cannot recover
+    a highlight's shape inside one pixel. For a material whose sparkle is the point, glitter or the flakes of metallic
+    paint, the right model is a glint model, a different problem (section 16.6).</p>
+  </div>
+
+  <h2 id="alpha"><span class="sn">16.5</span>A neighbour: coverage in alpha-tested mips</h2>
+  <p>The same principle, that a mip must keep what a pixel would have seen, fixes a different shimmer. Foliage and
+  fences are often alpha-tested: a texel is drawn where its alpha passes a cutoff. Averaging alpha down the mip chain
+  and testing the averages against the same cutoff makes thin features vanish with distance. A texel only partly
+  covered by a thin leaf or stem averages to an alpha below the cutoff, so coverage usually falls mip by mip.
+  <a class="cite" href="#r-castano10">Castaño (2010)</a> restores it. For each mip he finds, by bisection, the alpha threshold that the full-resolution
+  fraction of texels passes, then scales the mip's alpha so that this threshold lands on the cutoff. Coverage, and with
+  it the leaves, survives at every distance (figure 16.9), and texture tools now offer such coverage-preserving mips as
+  an option.</p>
+  <p>Two other answers act when the texture is drawn. Hashed alpha testing (<a class="cite" href="#r-wyman17">Wyman and McGuire 2017</a>) compares alpha
+  against a threshold taken from a stable hash of the position instead of a fixed cutoff. A texel of alpha 0.3 then
+  covers about 30% of its pixels, and temporal anti-aliasing averages the noise into the right opacity. Alpha to
+  coverage turns alpha into a multisample coverage mask; with the alpha sharpened by its own screen-space derivative
+  it gives an alpha test whose edges are anti-aliased (<a class="cite" href="#r-golus17">Golus 2017</a>).</p>
+
+  <figure class="wide" id="fig-16-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 414" role="img" aria-label="A spray of grass blades, alpha-tested at one half, at four mip levels drawn at the same size. In the top row, with alpha averaged, the fraction of texels that pass falls at every level and the blades thin out to almost nothing. In the bottom row, with each level's alpha scaled to keep the original fraction, the blades stay as dense at every level."></svg>
+    </div>
+    <figcaption><span class="fn">Figure 16.9</span> A spray of grass blades, alpha-tested at 0.5, at its first four
+    mips, each drawn at the same size. Top: alpha averaged. The fraction of texels that pass falls at every mip, and the
+    blades thin out. Bottom: each mip's alpha scaled to keep the full-resolution fraction (Castaño 2010). The numbers
+    are the fractions that pass.</figcaption>
+  </figure>
+
+  <h2 id="choice"><span class="sn">16.6</span>The state of the art, and OHAO's choice</h2>
+  <p><em>What the field does.</em> Supersampling the shading removes specular aliasing at a cost that grows with its
+  quality, and temporal anti-aliasing alone clips the highlights it should average (section 16.1). Prefiltering is
+  the practical answer. <a class="cite" href="#r-amanatides92">Amanatides (1992)</a> band-limited a highlight by the pixel's sampling rate; <a class="cite" href="#r-fournier92">Fournier (1992)</a>
+  fitted several lobes to the normals under each mip texel, and mixtures of lobes followed (<a class="cite" href="#r-han07">Han et al. 2007</a>). <a class="cite" href="#r-bruneton12">Bruneton and
+  Neyret (2012)</a> survey that whole line. The texture's term came to real time with Toksvig's (2005) length and LEAN's
+  moments (Olano and Baker 2010; Dupuy et al. 2013), and games baked it into roughness mips (Hill 2011; McAuley 2012;
+  Hill and Baker 2012; Neubelt and Pettineo 2013; Vlachos 2015). The geometric term began as heuristics on the
+  normal's derivatives (Hill and Baker 2012; Vlachos 2015). Kaplanyan et al. (2016) derived it properly, carrying the
+  pixel's footprint into the slope domain and convolving the distribution there, where the heuristics had changed the
+  material's look, and engines took their filter up within two years: Amazon's Lumberyard (<a class="cite" href="#r-chen17">Chen 2017</a>) and Unity's
+  high-definition renderer from 2018 (Tokuyoshi and Kaplanyan 2021). Tokuyoshi and Kaplanyan (2019, 2021) then made it
+  stable at grazing angles and reduced it, for a deferred renderer, to the normal's differences. Unity's renderer
+  (<a class="cite" href="#r-unity18">Unity Technologies 2018</a>) and Google's Filament (<a class="cite" href="#r-filament">Google, Filament documentation</a>) expose the filter's two
+  constants to artists: the kernel's screen-space variance and the clamp.</p>
+  <p>The frontier has moved in three directions. At the hits of rays, where there is no screen, the footprint is
+  carried along the ray itself: by ray differentials (<a class="cite" href="#r-igehy99">Igehy 1999</a>); by ray cones (<a class="cite" href="#r-amanatides84">Amanatides 1984</a>;
+  <a class="cite" href="#r-akenine19">Akenine-Möller et al. 2019</a>, <a class="cite" href="#r-akenine21">2021</a>), which since 2021 estimate curvature after the first hit and widen the cone by
+  the material's roughness, though they leave normal-map filtering at hits open; and by covariance tracing, which
+  prefilters normal-mapped appearance in light of many bounces (<a class="cite" href="#r-belcour17">Belcour et al. 2017</a>). A path tracer can also roughen
+  near-specular vertices on purpose (<a class="cite" href="#r-kaplanyan13">Kaplanyan and Dachsbacher 2013</a>). Where one lobe is not enough, glint models
+  resolve the facets a footprint actually covers (<a class="cite" href="#r-jakob14">Jakob et al. 2014</a>; <a class="cite" href="#r-yan14">Yan et al. 2014</a>, <a class="cite" href="#r-yan16">2016</a>), now in real time
+  (<a class="cite" href="#r-zirr16">Zirr and Kaplanyan 2016</a>; <a class="cite" href="#r-deliot23">Deliot and Belcour 2023</a>); <a class="cite" href="#r-chermain21">Chermain et al. (2021)</a> join glints with geometric
+  filtering and LEAN. And learned materials carry their own level of detail (<a class="cite" href="#r-kuznetsov21">Kuznetsov et al. 2021</a>;
+  <a class="cite" href="#r-zeltner24">Zeltner et al. 2024</a>).</p>
+  <p><em>What the choice must satisfy.</em> Four requirements. A deferred frame stores one isotropic roughness,
+  written before any light is known (R1). Every light type, the environment and indirect light must see the same
+  widened lobe (R2). Nothing may depend on a tangent frame, which a mesh does not always have in good order (R3).
+  Detail below a pixel must cost nothing per frame (R4).</p>
+  <p><em>What OHAO takes.</em> Both halves of (16.4), added in \(\alpha^2\). On the texture side, OHAO bakes each
+  roughness mip by (16.6), from the variance of the normal map's slopes under it, and builds alpha-tested textures'
+  mips to preserve coverage (Castaño 2010). On the geometric side, the rasterised frame applies Tokuyoshi and
+  Kaplanyan's less conservative isotropic filter (16.13), introduced in their 2019 paper, with the pixel filter and
+  clamp of their 2021 paper, from the screen-space differences of the shading normal. The shading normal includes
+  the normal map, so its differences measure the variance of the texels' means across the pixel, the last term of
+  (16.4), while the mip carries the variance inside a texel, the middle one. The two terms are disjoint, and they
+  add.</p>
+
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 16.1. The methods of this chapter against its four requirements.</caption>
+      <thead><tr><th>Method</th><th>Filters</th><th>Needs</th><th>Fails where</th><th>Verdict</th></tr></thead>
+      <tbody>
+        <tr><td>Supersampled shading</td><td>everything</td><td>many samples a pixel</td><td>cost grows with quality</td><td>the path tracer's way: the reference</td></tr>
+        <tr><td>TAA alone</td><td>jitter, over time</td><td>a history</td><td>rectification clips the rare bright sample (figure 16.8)</td><td>not enough by itself</td></tr>
+        <tr><td>Toksvig at run time</td><td>texture</td><td>the filtered normal's length</td><td>two-channel compression loses the length</td><td>answered by baking</td></tr>
+        <tr><td>Toksvig or vMF baked into mips</td><td>texture</td><td>one roughness channel</td><td>the limits of (16.6)</td><td>equal to (16.6) to first order, by (16.5)</td></tr>
+        <tr><td>LEAN, CLEAN, LEADR</td><td>texture, anisotropic, exact under filtering</td><td>extra channels at 16 bits</td><td>storage and precision; exact for Beckmann only</td><td>not taken: R4 met without them</td></tr>
+        <tr><td>Roughness mips by (16.6)</td><td>texture</td><td>nothing at run time</td><td>blends between texels add no variance</td><td>taken</td></tr>
+        <tr><td>Derivative heuristics (Hill and Baker 2012; Vlachos 2015)</td><td>geometry</td><td>the normal's derivatives</td><td>change the material's look</td><td>superseded</td></tr>
+        <tr><td>Slope-space NDF filtering (Kaplanyan et al. 2016)</td><td>geometry, from \(\qr{\mathbf h}\)</td><td>\(\qr{\mathbf h}\), a tangent frame</td><td>rims, at grazing angles (figure 16.6)</td><td>superseded by (16.10)</td></tr>
+        <tr><td>Projected anisotropic filter, forward (16.10)</td><td>geometry, anisotropic</td><td>\(\qr{\mathbf h}\), hence the light</td><td>fails R1</td><td>not taken</td></tr>
+        <tr><td>Conservative isotropic (16.12)</td><td>geometry</td><td>the normal's differences</td><td>over-blurs; more error than (16.13)</td><td>not taken</td></tr>
+        <tr><td>Less conservative isotropic (16.13)</td><td>geometry</td><td>the normal's differences</td><td>slightly more residual aliasing</td><td>taken</td></tr>
+        <tr><td>Glint models</td><td>discrete facets</td><td>a glint material</td><td>another appearance, not a filter</td><td>outside the scope</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>What it leaves out.</em> The half-vector, anisotropic forward filter, which needs the light (R1). LEAN's
+  extra moment textures, since (16.6) meets R4 with no extra channels. And the path tracer, which integrates the whole
+  pixel with many samples and is the reference this filter approximates.</p>
+  <p><em>Why.</em> The filter meets R1 to R4 at the cost of a few instructions, and the choice holds against the
+  strongest objections.</p>
+  <ul>
+    <li><em>The isotropic filter over-blurs where the normal turns along one axis only, a cylinder or a groove.</em>
+    It does, and figure 16.8 shows how much: there the isotropic row is far dimmer than the reference, where the row
+    widened along the strip alone comes close to its brightness. Keeping the anisotropic result costs a second roughness channel
+    in the G-buffer and a tangent frame to orient it, which R1 and R3 rule out. Kaplanyan et al. (2016, their figure 9)
+    compare a two-channel G-buffer with one that keeps the larger roughness.</li>
+    <li><em>Adding the mip's term and the derivatives' term counts one variation twice.</em> It does not. By the law
+    of total variance (16.4) one is the variance inside a texel and the other the variance of the texels' means:
+    disjoint by construction. Vlachos (2015) combined his derivative roughness with the normal map's by a maximum, to
+    avoid double counting; measured this way, a maximum under-counts wherever both are present.</li>
+    <li><em>The clamp hides errors.</em> It bounds them where the first-order footprint means nothing: across edges,
+    at extrapolated quad pixels, at grazing angles. Kaplanyan et al. (2016, section 5.2) clamp for the same reason,
+    and found that where the estimate is sound the footprint stays far below their clamp.</li>
+    <li><em>Why the less conservative variant?</em> It had the lowest error of the deferred variants in the paper's
+    comparison, at the price of slightly more residual aliasing (Tokuyoshi and Kaplanyan 2021, their figure 15).</li>
+  </ul>
+  <p>The projected-plane formulation removes the rim artifacts that made the slope-space filter fragile, and baking
+  the texture's term into mips costs nothing at run time and catches the detail that the screen-space derivatives
+  cannot see. Figure 16.8's readout compares the rows' brightness, error and flicker, and figure 16.1 shows the two
+  terms at work on one image.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-akenine19">Tomas Akenine-Möller, Jim Nilsson, Magnus Andersson, Colin Barré-Brisebois, Robert Toth and Tero Karras. 2019. Texture level of detail strategies for real-time ray tracing. In <i>Ray Tracing Gems</i>, chapter 20, 321–345. Apress. <a href="https://doi.org/10.1007/978-1-4842-4427-2_20">doi:10.1007/978-1-4842-4427-2_20</a>.</li>
+      <li id="r-akenine21">Tomas Akenine-Möller, Cyril Crassin, Jakub Boksansky, Laurent Belcour, Alexey Panteleev and Oli Wright. 2021. Improved shader and texture level of detail using ray cones. <i>Journal of Computer Graphics Techniques</i> 10(1), 1–24. <a href="https://jcgt.org/published/0010/01/01/">jcgt.org</a>.</li>
+      <li id="r-amanatides84">John Amanatides. 1984. Ray tracing with cones. <i>Computer Graphics</i> 18(3) (SIGGRAPH 1984), 129–135.</li>
+      <li id="r-amanatides92">John Amanatides. 1992. Algorithms for the detection and elimination of specular aliasing. <i>Proceedings of Graphics Interface 1992</i>, 86–93.</li>
+      <li id="r-baker11">Dan Baker. 2011. Spectacular specular: LEAN and CLEAN specular highlights. <i>Game Developers Conference 2011</i>.</li>
+      <li id="r-belcour17">Laurent Belcour, Ling-Qi Yan, Ravi Ramamoorthi and Derek Nowrouzezahrai. 2017. Antialiasing complex global illumination effects in path-space. <i>ACM Transactions on Graphics</i> 36(1), article 9. <a href="https://doi.org/10.1145/2990495">doi:10.1145/2990495</a>.</li>
+      <li id="r-bruneton12">Eric Bruneton and Fabrice Neyret. 2012. A survey of nonlinear prefiltering methods for efficient and accurate surface shading. <i>IEEE Transactions on Visualization and Computer Graphics</i> 18(2), 242–260. <a href="https://doi.org/10.1109/TVCG.2011.81">doi:10.1109/TVCG.2011.81</a>.</li>
+      <li id="r-burns13">Christopher A. Burns and Warren A. Hunt. 2013. The visibility buffer: a cache-friendly approach to deferred shading. <i>Journal of Computer Graphics Techniques</i> 2(2), 55–69. <a href="https://jcgt.org/published/0002/02/04/">jcgt.org</a>.</li>
+      <li id="r-castano10">Ignacio Castaño. 2010. Computing alpha mipmaps. Blog post, September 2010. <a href="https://www.ludicon.com/castano/blog/articles/computing-alpha-mipmaps/">ludicon.com</a>.</li>
+      <li id="r-chen17">Hao Chen. 2017. Toward film-like pixel quality in real-time games. <i>Game Developers Conference 2017</i>. <a href="https://www.gdcvault.com/play/1024273/Toward-Film-Like-Pixel-Quality">GDC Vault</a>.</li>
+      <li id="r-chermain21">Xavier Chermain, Simon Lucas, Basile Sauvage, Jean-Michel Dischler and Carsten Dachsbacher. 2021. Real-time geometric glint anti-aliasing with normal map filtering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 4(1) (I3D 2021). <a href="https://doi.org/10.1145/3451257">doi:10.1145/3451257</a>.</li>
+      <li id="r-deliot23">Thomas Deliot and Laurent Belcour. 2023. Real-time rendering of glinty appearances using distributed binomial laws on anisotropic grids. <i>Computer Graphics Forum</i> 42(8) (High-Performance Graphics 2023). <a href="https://doi.org/10.1111/cgf.14866">doi:10.1111/cgf.14866</a>.</li>
+      <li id="r-dupuy13">Jonathan Dupuy, Eric Heitz, Jean-Claude Iehl, Pierre Poulin, Fabrice Neyret and Victor Ostromoukhov. 2013. Linear efficient antialiased displacement and reflectance mapping. <i>ACM Transactions on Graphics</i> 32(6) (SIGGRAPH Asia 2013).</li>
+      <li id="r-fournier92">Alain Fournier. 1992. Normal distribution functions and multiple surfaces. <i>Graphics Interface 1992 Workshop on Local Illumination</i>, 45–52.</li>
+      <li id="r-golus17">Ben Golus. 2017. Anti-aliased alpha test: the esoteric alpha to coverage. Blog post, August 2017. <a href="https://bgolus.medium.com/anti-aliased-alpha-test-the-esoteric-alpha-to-coverage-8b177335ae4f">medium.com</a>.</li>
+      <li id="r-filament">Google. Filament materials guide: anti-aliasing. Online documentation. <a href="https://google.github.io/filament/main/materials.html">google.github.io</a>.</li>
+      <li id="r-han07">Charles Han, Bo Sun, Ravi Ramamoorthi and Eitan Grinspun. 2007. Frequency domain normal map filtering. <i>ACM Transactions on Graphics</i> 26(3) (SIGGRAPH 2007), article 28.</li>
+      <li id="r-hill11">Stephen Hill. 2011. Specular showdown in the wild west. Blog post. <a href="https://blog.selfshadow.com/2011/07/22/specular-showdown/">blog.selfshadow.com</a>.</li>
+      <li id="r-hill12">Stephen Hill and Dan Baker. 2012. Rock-solid shading: image stability without sacrificing detail. <i>SIGGRAPH 2012 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2012/">Course page</a>.</li>
+      <li id="r-igehy99">Homan Igehy. 1999. Tracing ray differentials. <i>Proceedings of SIGGRAPH 1999</i>, 179–186.</li>
+      <li id="r-jakob14">Wenzel Jakob, Miloš Hašan, Ling-Qi Yan, Jason Lawrence, Ravi Ramamoorthi and Steve Marschner. 2014. Discrete stochastic microfacet models. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014), article 115.</li>
+      <li id="r-kaplanyan13">Anton S. Kaplanyan and Carsten Dachsbacher. 2013. Path space regularization for holistic and robust light transport. <i>Computer Graphics Forum</i> 32(2) (Eurographics 2013), 63–72.</li>
+      <li id="r-kaplanyan16gdc">Anton S. Kaplanyan. 2016. Stable specular highlights. <i>Game Developers Conference 2016</i>. <a href="https://www.gdcvault.com/play/1023521/From-the-Lab-Bench-Real">GDC Vault</a>.</li>
+      <li id="r-kaplanyan16">Anton S. Kaplanyan, Stephen Hill, Anjul Patney and Aaron Lefohn. 2016. Filtering distributions of normals for shading antialiasing. <i>High-Performance Graphics 2016</i>, 151–162. <a href="https://research.nvidia.com/publication/2016-06_filtering-distributions-normals-shading-antialiasing">NVIDIA Research</a>.</li>
+      <li id="r-karis14">Brian Karis. 2014. High-quality temporal supersampling. <i>SIGGRAPH 2014 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2014/">Course page</a>.</li>
+      <li id="r-karis21">Brian Karis, Rune Stubbe and Graham Wihlidal. 2021. A deep dive into Nanite virtualized geometry. <i>SIGGRAPH 2021 course: Advances in Real-Time Rendering in Games.</i> <a href="https://advances.realtimerendering.com/s2021/">Course page</a>.</li>
+      <li id="r-kuznetsov21">Alexandr Kuznetsov, Krishna Mullia, Zexiang Xu, Miloš Hašan and Ravi Ramamoorthi. 2021. NeuMIP: multi-resolution neural materials. <i>ACM Transactions on Graphics</i> 40(4) (SIGGRAPH 2021), article 175. <a href="https://doi.org/10.1145/3450626.3459795">doi:10.1145/3450626.3459795</a>.</li>
+      <li id="r-mcauley12">Stephen McAuley. 2012. Calibrating lighting and materials in Far Cry 3. <i>SIGGRAPH 2012 course: Practical Physically Based Shading in Film and Game Production.</i></li>
+      <li id="r-neubelt13">David Neubelt and Matt Pettineo. 2013. Crafting a next-gen material pipeline for The Order: 1886. <i>SIGGRAPH 2013 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2013-shading-course/">Course page</a>.</li>
+      <li id="r-olano10">Marc Olano and Dan Baker. 2010. LEAN mapping. <i>Proceedings of the 2010 ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games</i>, 181–188.</li>
+      <li id="r-salvi16">Marco Salvi. 2016. An excursion in temporal supersampling. <i>Game Developers Conference 2016</i>.</li>
+      <li id="r-schilling97">Andreas Schilling. 1997. Toward real-time photorealistic rendering: challenges and solutions. <i>Proceedings of the ACM SIGGRAPH/Eurographics Workshop on Graphics Hardware 1997</i>, 7–15.</li>
+      <li id="r-tokuyoshi19">Yusuke Tokuyoshi and Anton S. Kaplanyan. 2019. Improved geometric specular antialiasing. <i>Proceedings of the 2019 ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games</i>. <a href="https://doi.org/10.1145/3306131.3317026">doi:10.1145/3306131.3317026</a>.</li>
+      <li id="r-tokuyoshi21">Yusuke Tokuyoshi and Anton S. Kaplanyan. 2021. Stable geometric specular antialiasing with projected-space NDF filtering. <i>Journal of Computer Graphics Techniques</i> 10(2), 31–58. <a href="https://jcgt.org/published/0010/02/02/">jcgt.org</a>.</li>
+      <li id="r-toksvig05">Michael Toksvig. 2005. Mipmapping normal maps. <i>Journal of Graphics Tools</i> 10(3), 65–71.</li>
+      <li id="r-unity18">Unity Technologies. 2018. Geometric specular anti-aliasing. High Definition Render Pipeline documentation. <a href="https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@16.0/manual/Geometric-Specular-Anti-Aliasing.html">docs.unity3d.com</a>.</li>
+      <li id="r-vlachos15">Alex Vlachos. 2015. Advanced VR rendering. <i>Game Developers Conference 2015</i>.</li>
+      <li id="r-wu19">Lifan Wu, Shuang Zhao, Ling-Qi Yan and Ravi Ramamoorthi. 2019. Accurate appearance preserving prefiltering for rendering displacement-mapped surfaces. <i>ACM Transactions on Graphics</i> 38(4) (SIGGRAPH 2019), article 137. <a href="https://doi.org/10.1145/3306346.3322936">doi:10.1145/3306346.3322936</a>.</li>
+      <li id="r-wyman17">Chris Wyman and Morgan McGuire. 2017. Hashed alpha testing. <i>Proceedings of the 21st ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games</i>. <a href="https://doi.org/10.1145/3023368.3023370">doi:10.1145/3023368.3023370</a>.</li>
+      <li id="r-yan14">Ling-Qi Yan, Miloš Hašan, Wenzel Jakob, Jason Lawrence, Steve Marschner and Ravi Ramamoorthi. 2014. Rendering glints on high-resolution normal-mapped specular surfaces. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014), article 116.</li>
+      <li id="r-yan16">Ling-Qi Yan, Miloš Hašan, Steve Marschner and Ravi Ramamoorthi. 2016. Position-normal distributions for efficient rendering of specular microstructure. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016). <a href="https://doi.org/10.1145/2897824.2925915">doi:10.1145/2897824.2925915</a>.</li>
+      <li id="r-yang20">Lei Yang, Shiqiu Liu and Marco Salvi. 2020. A survey of temporal antialiasing techniques. <i>Computer Graphics Forum</i> 39(2) (Eurographics 2020), 607–621. <a href="https://doi.org/10.1111/cgf.14018">doi:10.1111/cgf.14018</a>.</li>
+      <li id="r-zeltner24">Tizian Zeltner, Fabrice Rousselle, Andrea Weidlich, Petrik Clarberg, Jan Novák, Benedikt Bitterli, Alex Evans, Tomáš Davidovič, Simon Kallweit and Aaron Lefohn. 2024. Real-time neural appearance models. <i>ACM Transactions on Graphics</i> 43(3), article 33. <a href="https://doi.org/10.1145/3659577">doi:10.1145/3659577</a>.</li>
+      <li id="r-zirr16">Tobias Zirr and Anton S. Kaplanyan. 2016. Real-time rendering of procedural multiscale materials. <i>Proceedings of the 20th ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games</i>, 139–148. <a href="https://doi.org/10.1145/2856400.2856409">doi:10.1145/2856400.2856409</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="15-bc6h.html"><span>Chapter 15</span>Compressing light</a>
+    <a class="next" href="index.html#contents"><span>The end</span>Back to the contents</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

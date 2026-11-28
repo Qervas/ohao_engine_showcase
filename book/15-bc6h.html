@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Compressing light: BC6H | Drawing Light</title>
+<meta name="description" content="How BC6H stores high-dynamic-range textures in a byte a texel: half floats as piecewise logarithms, the block's modes, shapes and anchors, bit-exact decoding, what each mode can hold, a real-time encoder's search, and where the field encodes its maps.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch15.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 15</p>
+    <h1>Compressing light</h1>
+    <p class="lede">A sky captured as an image holds the sun and the shadowed side of a cloud in one file, twenty
+    stops apart, and every reflection and every ray that leaves the scene reads it. Stored as 32-bit floats it costs
+    sixteen bytes a texel, as half floats eight. BC6H stores it in one, and the texture unit decodes it as it reads.
+    This chapter explains how a fixed-size block can hold light of any brightness, why it has the fourteen modes it
+    has, and how an encoder fits one in real time.</p>
+  </header>
+
+  <h2 id="cost"><span class="sn">15.1</span>What a high-dynamic-range texture costs</h2>
+  <p>Textures that hold light rather than colour, environment maps, light probes and emissive images, need values
+  far above 1 and a precision that is relative, not absolute: a step of 0.01 matters in a shadow and is invisible in
+  the sky. Floating point gives that. Its price is size, and size is also bandwidth, since every texture fetch reads
+  memory.</p>
+  <p>A format the GPU reads must also allow random access. The texture unit finds a texel from its coordinates
+  alone: in a block-compressed image of width \(w\), the block holding texel \((x, y)\) starts at byte
+  \(16\,(\lceil w/4\rceil\lfloor y/4\rfloor + \lfloor x/4\rfloor)\) (<a class="cite" href="#r-khronosdf">Khronos
+  2020</a>). That one requirement shapes everything that follows. Every block has the same size, so an encoder cannot
+  give a hard block more bits and a flat one fewer, and entropy coding, where most of an image codec's gain comes
+  from, is ruled out in memory. It survives only on disk, in a file's own codec or in a lossless coder run over the
+  blocks (section 15.7). ASTC, the newer family of formats, varies the block's footprint instead, from 4 × 4 to
+  12 × 12 texels, and keeps the block at 128 bits.</p>
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 15.1. Formats for high-dynamic-range colour, and the cost of a 4096 × 2048 environment map without
+      its mips. The float formats hold RGBA or RGB; BC6H holds RGB and no alpha.</caption>
+      <thead><tr><th>Format</th><th class="num">Bits a texel</th><th class="num">4096 × 2048</th><th>Precision</th><th>Filtered by the hardware</th></tr></thead>
+      <tbody>
+        <tr><td>RGBA, 32-bit floats</td><td class="num">128</td><td class="num">128&nbsp;MiB</td><td>24-bit significand</td><td>yes</td></tr>
+        <tr><td>RGBA, 16-bit floats (halves)</td><td class="num">64</td><td class="num">64&nbsp;MiB</td><td>steps of 0.05 to 0.1%</td><td>yes</td></tr>
+        <tr><td>RGB 11-11-10 floats</td><td class="num">32</td><td class="num">32&nbsp;MiB</td><td>steps of 0.8 to 1.6% (red, green), 1.6 to 3.1% (blue)</td><td>yes</td></tr>
+        <tr><td>RGB 9-9-9, one shared 5-bit exponent</td><td class="num">32</td><td class="num">32&nbsp;MiB</td><td>0.2 to 0.4% for the brightest channel, twice as coarse for each stop a channel lies below it</td><td>yes</td></tr>
+        <tr><td>RGBE (<a class="cite" href="#r-ward91">Ward 1991</a>), RGBM (<a class="cite" href="#r-karis09">Karis 2009</a>), in RGBA8</td><td class="num">32</td><td class="num">32&nbsp;MiB</td><td>8 bits under a shared exponent or multiplier</td><td>only approximately: the hardware filters the encoded bytes and the shader decodes afterwards</td></tr>
+        <tr><td>BC6H</td><td class="num">8</td><td class="num">8&nbsp;MiB</td><td>set by each block's mode (section 15.5)</td><td>yes</td></tr>
+        <tr><td>ASTC HDR, 4&nbsp;×&nbsp;4 to 12&nbsp;×&nbsp;12</td><td class="num">8&nbsp;to 0.89</td><td class="num">8&nbsp;to 0.9&nbsp;MiB</td><td>set by each block's encoding</td><td>yes</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Encodings that store a shared exponent, multiplier or logarithm in the bytes of an ordinary 8-bit RGBA texture,
+  Ward's RGBE of the Radiance format, RGBM, or the LogLuv encoding of <a class="cite" href="#r-larson98">Larson
+  (1998)</a>, save space but cannot be filtered exactly by the texture unit, because averaging two encoded texels is
+  not the encoding of their average. Between two greys the error is small, which is why RGBM behaves well enough in
+  practice (Karis 2009). Between a dim texel and a bright saturated one it is not: the dim texel's normalised colour
+  is averaged with the bright one's multiplier (figure 15.1).</p>
+
+  <figure class="wide" id="fig-15-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 262" role="img" aria-label="Three rows, red, green and blue, on an axis of log2 value. In each row two grey dots mark a dim grey texel and a bright orange one, a blue dot marks their true average, and a red dot marks the average of their RGBM encodings, decoded. In red the two agree; in green the RGBM result is two stops too bright, and in blue more than three.">
+      <g class="grid" stroke-width=".8"><path d="M180.7 40V228"/><path d="M242 40V228"/><path d="M303.3 40V228"/><path d="M364.7 40V228"/><path d="M426 40V228"/><path d="M487.3 40V228"/><path d="M548.7 40V228"/><path d="M610 40V228"/></g>
+      <path d="M150 228H610" class="ax" stroke-width="1.2"/>
+      <g font-size="13" class="t-m" text-anchor="middle"><text x="180.7" y="246">1/16</text><text x="242" y="246">1/8</text><text x="303.3" y="246">1/4</text><text x="364.7" y="246">1/2</text><text x="426" y="246">1</text><text x="487.3" y="246">2</text><text x="548.7" y="246">4</text><text x="610" y="246">8</text></g>
+      <text x="380" y="24" class="lab" font-size="14" text-anchor="middle">value, on a logarithmic axis</text>
+      <text x="128" y="75" font-size="15" text-anchor="end" class="lab">red</text>
+      <path d="M150 70H610" class="grid" stroke-width="1.2"/>
+      <circle cx="303.3" cy="70" r="4" class="f-m"/>
+      <circle cx="584.5" cy="70" r="4" class="f-m"/>
+      <circle cx="526.8" cy="70" r="6.5" class="f-b"/>
+      <circle cx="526.8" cy="70" r="6.5" class="nf s-r" stroke-width="2.4"/>
+      <text x="128" y="140" font-size="15" text-anchor="end" class="lab">green</text>
+      <path d="M150 135H610" class="grid" stroke-width="1.2"/>
+      <circle cx="303.3" cy="135" r="4" class="f-m"/>
+      <circle cx="380.8" cy="135" r="4" class="f-m"/>
+      <path d="M357.3 121H466.9" class="s-r" stroke-width="1.6" stroke-dasharray="3 3"/>
+      <text x="412.1" y="115" class="t-r" font-size="13" text-anchor="middle">+2.0 stops</text>
+      <circle cx="350.3" cy="135" r="6.5" class="f-b"/>
+      <circle cx="473.9" cy="135" r="6.5" class="nf s-r" stroke-width="2.4"/>
+      <text x="128" y="205" font-size="15" text-anchor="end" class="lab">blue</text>
+      <path d="M150 200H610" class="grid" stroke-width="1.2"/>
+      <circle cx="303.3" cy="200" r="4" class="f-m"/>
+      <circle cx="177.1" cy="200" r="4" class="f-m"/>
+      <path d="M268 186H459.4" class="s-r" stroke-width="1.6" stroke-dasharray="3 3"/>
+      <text x="363.7" y="180" class="t-r" font-size="13" text-anchor="middle">+3.3 stops</text>
+      <circle cx="261" cy="200" r="6.5" class="f-b"/>
+      <circle cx="466.4" cy="200" r="6.5" class="nf s-r" stroke-width="2.4"/>
+      <g font-size="13.5">
+      <circle cx="632" cy="66" r="4" class="f-m"/><text x="644" y="62">the two texels:</text><text x="644" y="79" class="t-m">grey 0.25; orange</text><text x="644" y="95" class="t-m">(6, 0.6, 0.06)</text>
+      <circle cx="632" cy="128" r="6.5" class="f-b"/><text x="644" y="125">their average,</text><text x="644" y="142" class="t-m">BC6H's result</text>
+      <circle cx="632" cy="178" r="6.5" class="nf s-r" stroke-width="2.4"/><text x="644" y="175">RGBM: bytes</text><text x="644" y="192" class="t-m">averaged, then</text><text x="644" y="208" class="t-m">decoded</text>
+      </g></svg>
+    </div>
+    <figcaption><span class="fn">Figure 15.1</span> Halfway between a dim grey and a bright orange texel, a filter that
+    averages RGBM's bytes (range 8) and decodes afterwards gets the red right and the green and blue wrong by two and
+    three stops. A format decoded before it is filtered averages the values themselves.</figcaption>
+  </figure>
+
+  <p>BC6H is decoded <em>before</em> filtering, by the texture unit itself, and its decoder is specified to the bit
+  (<a class="cite" href="#r-microsoft-bc6h">Microsoft</a>), so a BC6H texture behaves as a half-float texture that
+  happens to be small. It arrived with Direct3D 11 in 2009, beside BC7 for colour; OpenGL calls the pair BPTC, and
+  Vulkan exposes both. It is the block-compressed format for high-dynamic-range colour on desktop GPUs. It has an
+  unsigned and a signed variant, and this chapter uses the unsigned one, since light is not negative.</p>
+
+  <h2 id="half"><span class="sn">15.2</span>A half float is a logarithm in disguise</h2>
+  <p>BC6H works on 16-bit floats, the binary16 format of <a class="cite" href="#r-ieee754">IEEE 754</a>. A half has
+  a sign bit, five exponent bits \(e\) and ten mantissa bits \(m\). For \(1 \le e \le 30\) its value is</p>
+  $$v = 2^{\,e - 15}\Big(1 + \frac{m}{1024}\Big), \tag{15.1}$$
+  <p>with smaller, subnormal values at \(e = 0\), \(v = 2^{-24}\,m\), and \(e = 31\) reserved for infinities and
+  not-a-number. The largest finite half is 65,504, with the bit pattern 0x7BFF; the smallest positive one is
+  \(2^{-24} \approx 6\times10^{-8}\). The unsigned variant of BC6H uses the fifteen bits without the sign.</p>
+  <p>Read those fifteen bits as one integer, \(\qo{h} = 1024\,e + m\). Writing \(f = m/1024 \in [0, 1)\),</p>
+  $$\frac{\qo{h}}{1024} - 15 = (e - 15) + f, \qquad \log_2 v = (e - 15) + \log_2(1 + f). \tag{15.2}$$
+  <p>The two differ by \(\log_2(1 + f) - f\), which is zero at both ends of each binade and largest at
+  \(f = 1/\ln 2 - 1 \approx 0.443\), where it is 0.086. So <em>a half's bit pattern, read as an integer, is its
+  value's base-2 logarithm, scaled by 1024 and offset, to within 0.086 of a stop</em> (88 patterns, a factor of 1.06
+  in value): the binade's exponent supplies the whole part and the mantissa a straight-line stand-in for the
+  fraction. This is <a class="cite" href="#r-mitchell62">Mitchell's (1962)</a> approximation of the logarithm, every
+  floating-point format carries it, and graphics programmers have long exploited it (<a class="cite"
+  href="#r-blinn97">Blinn 1997</a>).</p>
+  <p>The approximation is close overall and uneven in detail. Differentiating (15.1) along the mantissa,</p>
+  $$\frac{\dd \log_2 v}{\dd \qo{h}} = \frac{1}{1024\,(1 + f)\ln 2}, \tag{15.3}$$
+  <p>which falls from 1/710 of a stop a pattern at the bottom of a binade to 1/1420 at its top, then jumps back at the
+  next power of two. Evenly spaced patterns are therefore evenly spaced in stops only on average: within each binade
+  their spacing in stops halves from bottom to top (the rug in figure 15.2), while their positions never stray more
+  than 0.086 of a stop from even spacing.</p>
+  <p>BC6H accepts the 0.086. ASTC's HDR profile, designed three years later, does not
+  (<a class="cite" href="#r-nystad12">Nystad et al. 2012</a>). It too interpolates a log-like 16-bit integer, but it
+  splits the result into a 5-bit exponent and an 11-bit fraction of a stop, \(x = M/2048\), and maps that fraction to
+  the mantissa's with three straight pieces (<a class="cite" href="#r-astchdr">Khronos 2017</a>, section C.2.19),</p>
+  $$f(x) = \begin{cases} \tfrac34\,x, &amp; x \lt \tfrac14,\\[2pt] x - \tfrac1{16}, &amp; \tfrac14 \le x \lt \tfrac34,\\[2pt] \tfrac54\,x - \tfrac14, &amp; x \ge \tfrac34, \end{cases} \tag{15.4}$$
+  <p>a three-chord stand-in for \(2^x - 1\), whose slope runs from \(\ln 2\) to \(2\ln 2\), where the half uses one
+  chord of slope 1. The largest gap from the logarithm falls from 0.086 of a stop to 0.024 (1.7% in value), bought
+  with two comparisons and a few integer operations in the decoder.</p>
+
+  <figure class="wide" id="fig-15-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="Left: the base-2 logarithm of a half's value against its 15-bit pattern read as an integer, over the whole range; apart from the subnormals at the far left it is a straight line. Right, above: two binades magnified, values 1 to 4. The true logarithm bows above the straight line between powers of two; ASTC's three-piece mantissa hugs the line. A rug of evenly spaced patterns, drawn at their logarithms, is spaced twice as widely at the bottom of each binade as at the top. Right, below: the gap between each curve and the straight line, at most 0.086 of a stop for the half and 0.024 for ASTC.">
+      <path d="M70 140H350M70 227.5H350M70 40H350" class="grid" stroke-width=".8"/>
+      <path d="M70 290H350M70 290V34" class="ax" stroke-width="1.3"/>
+      <path d="M70 233.8L350 40" class="s-o nf" stroke-width="1.6" stroke-dasharray="6 5"/>
+      <path d="M70 290L70 290L70 283.8L70 280.1L70 277.5L70.1 273.8L70.1 271.2L70.1 267.6L70.1 265L70.2 261.3L70.3 258.8L70.4 255.1L70.6 252.5L70.8 248.8L71.1 246.2L71.7 242.6L72.3 240L73.4 236.3L74.5 233.8L76.8 230.1L79 227.5L83.5 223.8L88.1 221.2L92.6 217.6L97.1 215L101.6 211.3L106.1 208.8L110.6 205.1L115.2 202.5L119.7 198.8L124.2 196.2L128.7 192.6L133.2 190L137.7 186.3L142.3 183.8L146.8 180.1L151.3 177.5L155.8 173.8L160.3 171.2L164.8 167.6L169.4 165L173.9 161.3L178.4 158.8L182.9 155.1L187.4 152.5L191.9 148.8L196.5 146.2L201 142.6L205.5 140L210 136.3L214.5 133.8L219 130.1L223.6 127.5L228.1 123.8L232.6 121.2L237.1 117.6L241.6 115L246.1 111.3L250.7 108.8L255.2 105.1L259.7 102.5L264.2 98.8L268.7 96.2L273.2 92.6L277.7 90L282.3 86.3L286.8 83.8L291.3 80.1L295.8 77.5L300.3 73.8L304.8 71.2L309.4 67.6L313.9 65L318.4 61.3L322.9 58.8L327.4 55.1L331.9 52.5L336.5 48.8L341 46.2L345.5 42.6L350 40" class="s-w nf" stroke-width="2.4"/>
+      <rect x="205.5" y="127.5" width="18.1" height="12.5" class="nf s-w" stroke-width="1.2"/>
+      <path d="M223.6 127.5L430 44M223.6 140L430 196" class="s-m" stroke-width=".9" stroke-dasharray="3 4" opacity=".7"/>
+      <g font-size="13" class="t-m" text-anchor="end"><text x="62" y="294">−24</text><text x="62" y="231.5">−14</text><text x="62" y="144">0</text><text x="62" y="44">16</text></g>
+      <g font-size="13" class="t-m" text-anchor="middle"><text x="70" y="308">0</text><text x="205.5" y="308">15360</text><text x="350" y="308">31743</text></g>
+      <text x="210" y="326" class="lab" font-size="14" text-anchor="middle">the 15-bit pattern, read as an integer</text>
+      <text x="22" y="165" class="lab" font-size="14" text-anchor="middle" transform="rotate(-90 22 165)">log₂ of the value</text>
+      <text x="96" y="58" font-size="14" class="t-o">pattern / 1024 − 15</text><text x="96" y="78" font-size="14">log₂ of the value</text>
+      <path d="M86 54h-10" class="s-o" stroke-width="2" stroke-dasharray="4 3"/><path d="M86 74h-10" class="s-w" stroke-width="2.4"/>
+      <path d="M440 120H730M585 196V44" class="grid" stroke-width=".8"/>
+      <path d="M440 196H730M440 196V38" class="ax" stroke-width="1.3"/>
+      <g class="s-b" stroke-width="1.3"><path d="M738 196h10"/><path d="M738 189.4h10"/><path d="M738 183.1h10"/><path d="M738 177.2h10"/><path d="M738 171.5h10"/><path d="M738 166.2h10"/><path d="M738 161.1h10"/><path d="M738 156.2h10"/><path d="M738 151.5h10"/><path d="M738 147.1h10"/><path d="M738 142.8h10"/><path d="M738 138.6h10"/><path d="M738 134.6h10"/><path d="M738 130.8h10"/><path d="M738 127.1h10"/><path d="M738 123.5h10"/><path d="M738 120h10"/><path d="M738 113.4h10"/><path d="M738 107.1h10"/><path d="M738 101.2h10"/><path d="M738 95.5h10"/><path d="M738 90.2h10"/><path d="M738 85.1h10"/><path d="M738 80.2h10"/><path d="M738 75.5h10"/><path d="M738 71.1h10"/><path d="M738 66.8h10"/><path d="M738 62.6h10"/><path d="M738 58.6h10"/><path d="M738 54.8h10"/><path d="M738 51.1h10"/><path d="M738 47.5h10"/><path d="M738 44h10"/></g>
+      <path d="M440 196L730 44" class="s-o nf" stroke-width="1.6" stroke-dasharray="6 5"/>
+      <path d="M440 196L441.8 195L443.6 194L445.4 193L447.2 192L449.1 191L450.9 190L452.7 189L454.5 188.1L456.3 187.1L458.1 186.2L459.9 185.2L461.8 184.3L463.6 183.4L465.4 182.5L467.2 181.6L469 180.7L470.8 179.8L472.6 178.9L474.4 178L476.2 177.2L478.1 176L479.9 174.9L481.7 173.7L483.5 172.6L485.3 171.5L487.1 170.4L488.9 169.4L490.8 168.3L492.6 167.2L494.4 166.2L496.2 165.1L498 164.1L499.8 163.1L501.6 162.1L503.4 161.1L505.2 160.1L507.1 159.1L508.9 158.1L510.7 157.2L512.5 156.2L514.3 155.3L516.1 154.3L517.9 153.4L519.8 152.5L521.6 151.5L523.4 150.6L525.2 149.7L527 148.8L528.8 147.9L530.6 147.1L532.4 146.2L534.2 145.3L536.1 144.5L537.9 143.6L539.7 142.8L541.5 141.9L543.3 141.1L545.1 140.3L546.9 139.4L548.8 138.6L550.6 137.6L552.4 136.6L554.2 135.6L556 134.6L557.8 133.7L559.6 132.7L561.4 131.7L563.2 130.8L565.1 129.9L566.9 128.9L568.7 128L570.5 127.1L572.3 126.2L574.1 125.3L575.9 124.4L577.8 123.5L579.6 122.6L581.4 121.7L583.2 120.9L585 120L586.8 119L588.6 118L590.4 117L592.2 116L594.1 115L595.9 114L597.7 113L599.5 112.1L601.3 111.1L603.1 110.2L604.9 109.2L606.8 108.3L608.6 107.4L610.4 106.5L612.2 105.6L614 104.7L615.8 103.8L617.6 102.9L619.4 102L621.2 101.2L623.1 100L624.9 98.9L626.7 97.7L628.5 96.6L630.3 95.5L632.1 94.4L633.9 93.4L635.8 92.3L637.6 91.2L639.4 90.2L641.2 89.1L643 88.1L644.8 87.1L646.6 86.1L648.4 85.1L650.2 84.1L652.1 83.1L653.9 82.1L655.7 81.2L657.5 80.2L659.3 79.3L661.1 78.3L662.9 77.4L664.8 76.5L666.6 75.5L668.4 74.6L670.2 73.7L672 72.8L673.8 71.9L675.6 71.1L677.4 70.2L679.2 69.3L681.1 68.5L682.9 67.6L684.7 66.8L686.5 65.9L688.3 65.1L690.1 64.3L691.9 63.4L693.8 62.6L695.6 61.6L697.4 60.6L699.2 59.6L701 58.6L702.8 57.7L704.6 56.7L706.4 55.7L708.2 54.8L710.1 53.9L711.9 52.9L713.7 52L715.5 51.1L717.3 50.2L719.1 49.3L720.9 48.4L722.8 47.5L724.6 46.6L726.4 45.7L728.2 44.9L730 44" class="s-g nf" stroke-width="1.8"/>
+      <path d="M440 196L441.8 194.6L443.6 193.3L445.4 192L447.2 190.7L449.1 189.4L450.9 188.1L452.7 186.8L454.5 185.5L456.3 184.3L458.1 183.1L459.9 181.9L461.8 180.7L463.6 179.5L465.4 178.3L467.2 177.2L469 176L470.8 174.9L472.6 173.7L474.4 172.6L476.2 171.5L478.1 170.4L479.9 169.4L481.7 168.3L483.5 167.2L485.3 166.2L487.1 165.1L488.9 164.1L490.8 163.1L492.6 162.1L494.4 161.1L496.2 160.1L498 159.1L499.8 158.1L501.6 157.2L503.4 156.2L505.2 155.3L507.1 154.3L508.9 153.4L510.7 152.5L512.5 151.5L514.3 150.6L516.1 149.7L517.9 148.8L519.8 147.9L521.6 147.1L523.4 146.2L525.2 145.3L527 144.5L528.8 143.6L530.6 142.8L532.4 141.9L534.2 141.1L536.1 140.3L537.9 139.4L539.7 138.6L541.5 137.8L543.3 137L545.1 136.2L546.9 135.4L548.8 134.6L550.6 133.9L552.4 133.1L554.2 132.3L556 131.6L557.8 130.8L559.6 130L561.4 129.3L563.2 128.5L565.1 127.8L566.9 127.1L568.7 126.3L570.5 125.6L572.3 124.9L574.1 124.2L575.9 123.5L577.8 122.8L579.6 122.1L581.4 121.4L583.2 120.7L585 120L586.8 118.6L588.6 117.3L590.4 116L592.2 114.7L594.1 113.4L595.9 112.1L597.7 110.8L599.5 109.5L601.3 108.3L603.1 107.1L604.9 105.9L606.8 104.7L608.6 103.5L610.4 102.3L612.2 101.2L614 100L615.8 98.9L617.6 97.7L619.4 96.6L621.2 95.5L623.1 94.4L624.9 93.4L626.7 92.3L628.5 91.2L630.3 90.2L632.1 89.1L633.9 88.1L635.8 87.1L637.6 86.1L639.4 85.1L641.2 84.1L643 83.1L644.8 82.1L646.6 81.2L648.4 80.2L650.2 79.3L652.1 78.3L653.9 77.4L655.7 76.5L657.5 75.5L659.3 74.6L661.1 73.7L662.9 72.8L664.8 71.9L666.6 71.1L668.4 70.2L670.2 69.3L672 68.5L673.8 67.6L675.6 66.8L677.4 65.9L679.2 65.1L681.1 64.3L682.9 63.4L684.7 62.6L686.5 61.8L688.3 61L690.1 60.2L691.9 59.4L693.8 58.6L695.6 57.9L697.4 57.1L699.2 56.3L701 55.6L702.8 54.8L704.6 54L706.4 53.3L708.2 52.5L710.1 51.8L711.9 51.1L713.7 50.3L715.5 49.6L717.3 48.9L719.1 48.2L720.9 47.5L722.8 46.8L724.6 46.1L726.4 45.4L728.2 44.7L730 44" class="s-w nf" stroke-width="2.4"/>
+      <circle cx="585" cy="120" r="5" class="f-o"/>
+      <g font-size="13" class="t-m" text-anchor="end"><text x="432" y="200">0</text><text x="432" y="124">1</text><text x="432" y="48">2</text></g>
+      <text x="585" y="18" class="lab" font-size="14" text-anchor="middle">two binades, values 1 to 4, magnified</text>
+      <text x="748" y="37" font-size="12.5" class="t-b" text-anchor="end">every 64th pattern</text>
+      <g font-size="13" class="t-m" text-anchor="middle"><text x="440" y="212">1</text><text x="585" y="212">2</text><text x="730" y="212">4</text></g>
+      <text x="657.5" y="106" font-size="13" class="t-g">ASTC HDR</text>
+      <text x="726" y="162" font-size="13" class="t-o" text-anchor="end">the patterns’ midpoint is 2,</text><text x="726" y="179" font-size="13" class="t-o" text-anchor="end">the geometric mean of 1 and 4</text>
+      <path d="M440 302H730M440 302V246" class="ax" stroke-width="1.1"/>
+      <path d="M440 276H730" class="grid" stroke-width=".8"/>
+      <path d="M440 302L441.8 299.2L443.6 296.5L445.4 293.9L447.2 291.4L449.1 289L450.9 286.7L452.7 284.6L454.5 282.5L456.3 280.5L458.1 278.6L459.9 276.8L461.8 275.2L463.6 273.5L465.4 272L467.2 270.6L469 269.2L470.8 267.9L472.6 266.8L474.4 265.6L476.2 264.6L478.1 263.6L479.9 262.7L481.7 261.9L483.5 261.2L485.3 260.5L487.1 259.9L488.9 259.3L490.8 258.9L492.6 258.4L494.4 258.1L496.2 257.8L498 257.6L499.8 257.4L501.6 257.3L503.4 257.2L505.2 257.3L507.1 257.3L508.9 257.4L510.7 257.6L512.5 257.8L514.3 258.1L516.1 258.4L517.9 258.8L519.8 259.2L521.6 259.7L523.4 260.2L525.2 260.8L527 261.4L528.8 262.1L530.6 262.8L532.4 263.5L534.2 264.3L536.1 265.2L537.9 266L539.7 267L541.5 267.9L543.3 268.9L545.1 270L546.9 271.1L548.8 272.2L550.6 273.3L552.4 274.5L554.2 275.8L556 277L557.8 278.3L559.6 279.7L561.4 281.1L563.2 282.5L565.1 283.9L566.9 285.4L568.7 286.9L570.5 288.5L572.3 290.1L574.1 291.7L575.9 293.3L577.8 295L579.6 296.7L581.4 298.4L583.2 300.2L585 302L586.8 299.2L588.6 296.5L590.4 293.9L592.2 291.4L594.1 289L595.9 286.7L597.7 284.6L599.5 282.5L601.3 280.5L603.1 278.6L604.9 276.8L606.8 275.2L608.6 273.5L610.4 272L612.2 270.6L614 269.2L615.8 267.9L617.6 266.8L619.4 265.6L621.2 264.6L623.1 263.6L624.9 262.7L626.7 261.9L628.5 261.2L630.3 260.5L632.1 259.9L633.9 259.3L635.8 258.9L637.6 258.4L639.4 258.1L641.2 257.8L643 257.6L644.8 257.4L646.6 257.3L648.4 257.2L650.2 257.3L652.1 257.3L653.9 257.4L655.7 257.6L657.5 257.8L659.3 258.1L661.1 258.4L662.9 258.8L664.8 259.2L666.6 259.7L668.4 260.2L670.2 260.8L672 261.4L673.8 262.1L675.6 262.8L677.4 263.5L679.2 264.3L681.1 265.2L682.9 266L684.7 267L686.5 267.9L688.3 268.9L690.1 270L691.9 271.1L693.8 272.2L695.6 273.3L697.4 274.5L699.2 275.8L701 277L702.8 278.3L704.6 279.7L706.4 281.1L708.2 282.5L710.1 283.9L711.9 285.4L713.7 286.9L715.5 288.5L717.3 290.1L719.1 291.7L720.9 293.3L722.8 295L724.6 296.7L726.4 298.4L728.2 300.2L730 302" class="s-o nf" stroke-width="2"/>
+      <path d="M440 302L441.8 301.5L443.6 301.1L445.4 300.7L447.2 300.4L449.1 300.1L450.9 299.9L452.7 299.8L454.5 299.7L456.3 299.7L458.1 299.8L459.9 299.9L461.8 300L463.6 300.2L465.4 300.5L467.2 300.8L469 301.2L470.8 301.6L472.6 302L474.4 302.5L476.2 303.1L478.1 301.7L479.9 300.4L481.7 299.3L483.5 298.1L485.3 297.1L487.1 296.1L488.9 295.2L490.8 294.4L492.6 293.7L494.4 293L496.2 292.4L498 291.8L499.8 291.4L501.6 290.9L503.4 290.6L505.2 290.3L507.1 290.1L508.9 289.9L510.7 289.8L512.5 289.7L514.3 289.8L516.1 289.8L517.9 289.9L519.8 290.1L521.6 290.3L523.4 290.6L525.2 290.9L527 291.3L528.8 291.7L530.6 292.2L532.4 292.7L534.2 293.3L536.1 293.9L537.9 294.6L539.7 295.3L541.5 296L543.3 296.8L545.1 297.7L546.9 298.5L548.8 299.5L550.6 299L552.4 298.7L554.2 298.4L556 298.2L557.8 298L559.6 297.9L561.4 297.8L563.2 297.8L565.1 297.9L566.9 298L568.7 298.2L570.5 298.4L572.3 298.7L574.1 299L575.9 299.4L577.8 299.8L579.6 300.3L581.4 300.8L583.2 301.4L585 302L586.8 301.5L588.6 301.1L590.4 300.7L592.2 300.4L594.1 300.1L595.9 299.9L597.7 299.8L599.5 299.7L601.3 299.7L603.1 299.8L604.9 299.9L606.8 300L608.6 300.2L610.4 300.5L612.2 300.8L614 301.2L615.8 301.6L617.6 302L619.4 302.5L621.2 303.1L623.1 301.7L624.9 300.4L626.7 299.3L628.5 298.1L630.3 297.1L632.1 296.1L633.9 295.2L635.8 294.4L637.6 293.7L639.4 293L641.2 292.4L643 291.8L644.8 291.4L646.6 290.9L648.4 290.6L650.2 290.3L652.1 290.1L653.9 289.9L655.7 289.8L657.5 289.7L659.3 289.8L661.1 289.8L662.9 289.9L664.8 290.1L666.6 290.3L668.4 290.6L670.2 290.9L672 291.3L673.8 291.7L675.6 292.2L677.4 292.7L679.2 293.3L681.1 293.9L682.9 294.6L684.7 295.3L686.5 296L688.3 296.8L690.1 297.7L691.9 298.5L693.8 299.5L695.6 299L697.4 298.7L699.2 298.4L701 298.2L702.8 298L704.6 297.9L706.4 297.8L708.2 297.8L710.1 297.9L711.9 298L713.7 298.2L715.5 298.4L717.3 298.7L719.1 299L720.9 299.4L722.8 299.8L724.6 300.3L726.4 300.8L728.2 301.4L730 302" class="s-g nf" stroke-width="2"/>
+      <g font-size="12.5" class="t-m" text-anchor="end"><text x="434" y="306">0</text><text x="434" y="280">0.05</text><text x="434" y="254">0.1</text></g>
+      <text x="510.2" y="255.3" font-size="13" class="t-o">0.086</text>
+      <text x="664.2" y="285.7" font-size="13" class="t-g">0.024</text>
+      <text x="446" y="242" class="lab" font-size="13.5">gap from the straight line, stops</text>
+      <text x="585" y="324" class="lab" font-size="14" text-anchor="middle">position along the patterns, in stops from 1</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 15.2</span> Read as an integer, a half's bit pattern is the logarithm of its
+    value to within 0.086 of a stop, so a straight line between two patterns is very nearly a straight line in stops.
+    ASTC's three-piece mantissa brings the gap to 0.024. The rug of evenly spaced patterns shows what (15.3) says: in
+    stops their spacing halves across each binade.</figcaption>
+  </figure>
+
+  <p>The consequence for compression is direct. Interpolating two halves' bit patterns interpolates, very nearly,
+  their logarithms: halfway between the patterns of 1 and 4 lies the pattern of 2, their geometric mean, not 2.5. A
+  palette built between two endpoints in pattern space has its entries spaced evenly in pattern, which is to say
+  nearly evenly in stops, which is how the eye, and a tone curve, see brightness.</p>
+
+  <h2 id="block"><span class="sn">15.3</span>The block</h2>
+  <p>BC6H divides a texture into blocks of 4 × 4 texels and stores each in 128 bits, a byte a texel. Every block
+  holds a <em id="def-mode">mode</em>, then two or four <em>endpoints</em>, then, in two-region modes, a <em id="def-shape">shape</em> number,
+  and last one <em>index</em> a texel. The endpoints are RGB triples; each region's two endpoints span a line in
+  colour space, and the palette is a set of points along it, 8 or 16 of them. A texel's index picks its palette
+  entry.</p>
+  <ul>
+    <li><em>One region</em> (four modes): two endpoints for the whole block and a 4-bit index for each texel, a
+    16-entry palette.</li>
+    <li><em>Two regions</em> (ten modes): the block is split by one of 32 fixed shapes, given by a 5-bit number; each
+    region has its own two endpoints and a 3-bit index for each texel, an 8-entry palette. A block that holds an edge,
+    say a window frame against the sky, fits two lines far better than one.</li>
+  </ul>
+  <p>Endpoints are stored at a precision of 6 to 16 bits a channel. Most modes store the first endpoint at full
+  precision and the others as signed differences from it with fewer bits, since a block's colours are usually
+  close: "10.5" means a 10-bit base and 5-bit differences for the other endpoints. A sum that overflows wraps within
+  the base's precision. Two modes store every endpoint explicitly.</p>
+  <div class="table-wrap wide">
+    <table>
+      <caption>Table 15.2. BC6H's fourteen modes, numbered as in the Direct3D documentation. Endpoint bits are per
+      channel, base.difference. The last two columns are derived in section 15.5, as averages over a binade: the step
+      between neighbouring endpoint codes, and how far the other endpoints can lie from the base (in parentheses, in the
+      channel whose difference has one more bit).</caption>
+      <thead><tr><th class="num">Mode</th><th class="num">Regions</th><th>Endpoint bits (R, G, B)</th><th class="num">Index bits</th><th class="num">Endpoint step, stops</th><th class="num">Reach, stops</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td class="num">2</td><td>10.5</td><td class="num">3</td><td class="num">1/33</td><td class="num">0.48</td></tr>
+        <tr><td class="num">2</td><td class="num">2</td><td>7.6</td><td class="num">3</td><td class="num">1/4</td><td class="num">7.7</td></tr>
+        <tr><td class="num">3, 4, 5</td><td class="num">2</td><td>11.5 in one channel, 11.4 in the other two</td><td class="num">3</td><td class="num">1/66</td><td class="num">0.12 (0.24)</td></tr>
+        <tr><td class="num">6</td><td class="num">2</td><td>9.5</td><td class="num">3</td><td class="num">1/16.5</td><td class="num">0.97</td></tr>
+        <tr><td class="num">7, 8, 9</td><td class="num">2</td><td>8.6 in one channel, 8.5 in the other two</td><td class="num">3</td><td class="num">1/8</td><td class="num">1.9 (3.9)</td></tr>
+        <tr><td class="num">10</td><td class="num">2</td><td>6 bits, four explicit endpoints</td><td class="num">3</td><td class="num">1/2</td><td class="num">any</td></tr>
+        <tr><td class="num">11</td><td class="num">1</td><td>10 bits, two explicit endpoints</td><td class="num">4</td><td class="num">1/33</td><td class="num">any</td></tr>
+        <tr><td class="num">12</td><td class="num">1</td><td>11.9</td><td class="num">4</td><td class="num">1/66</td><td class="num">3.9</td></tr>
+        <tr><td class="num">13</td><td class="num">1</td><td>12.8</td><td class="num">4</td><td class="num">1/132</td><td class="num">0.97</td></tr>
+        <tr><td class="num">14</td><td class="num">1</td><td>16.4</td><td class="num">4</td><td class="num">one pattern</td><td class="num">0.004</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The bits always add to 128. A one-region block spends 5 on the mode, 60 on endpoints and 63 on indices; a
+  two-region block 2 or 5 on the mode, 72 or 75 on endpoints, 5 on the shape and 46 on indices. Sixty-three and
+  forty-six are one and two short of \(16 \times 4\) and \(16 \times 3\): each region gives up one index bit at its
+  <em id="def-anchor">anchor</em> texel.</p>
+
+  <h3>Thirty-two shapes</h3>
+  <p>A free split of sixteen texels into two regions would cost fifteen bits, since texel 0 can always be put in
+  region 0. BC6H spends five, on a table of 32 shapes fixed in advance, the first half of BC7's 64
+  (<a class="cite" href="#r-khronosdf">Khronos 2020</a>), and puts the ten bits saved into endpoints. Most of the
+  shapes cut the block along a straight edge at one of many angles and offsets; the last few are bands and blobs
+  (figure 15.3). A second region is not free either: four endpoints share 72 or 75 bits where two had 60, and an
+  index has 3 bits instead of 4. Section 15.5 puts a number on the price, and it is why a block takes two regions only
+  when it holds two clusters that one line cannot pass through.</p>
+
+  <figure class="wide" id="fig-15-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 338" role="img" aria-label="Thirty-two small 4 by 4 grids, the shapes a two-region BC6H block can take. In each, the texels of region 1 are tinted and those of region 0 are dark; texel 0, at the top left, is always in region 0. Two texels in each grid are ringed: texel 0, region 0's anchor, and region 1's anchor, which is texel 15, 2 or 8.">
+      <path d="M22 10h15v15h-15zM37 10h15v15h-15zM22 25h15v15h-15zM37 25h15v15h-15zM22 40h15v15h-15zM37 40h15v15h-15zM22 55h15v15h-15zM37 55h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M52 10h15v15h-15zM67 10h15v15h-15zM52 25h15v15h-15zM67 25h15v15h-15zM52 40h15v15h-15zM67 40h15v15h-15zM52 55h15v15h-15zM67 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M22 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="29.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="74.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="52" y="85" font-size="12.5" class="t-m" text-anchor="middle">0</text>
+      <path d="M114 10h15v15h-15zM129 10h15v15h-15zM144 10h15v15h-15zM114 25h15v15h-15zM129 25h15v15h-15zM144 25h15v15h-15zM114 40h15v15h-15zM129 40h15v15h-15zM144 40h15v15h-15zM114 55h15v15h-15zM129 55h15v15h-15zM144 55h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M159 10h15v15h-15zM159 25h15v15h-15zM159 40h15v15h-15zM159 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M114 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="121.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="166.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="144" y="85" font-size="12.5" class="t-m" text-anchor="middle">1</text>
+      <path d="M206 10h15v15h-15zM206 25h15v15h-15zM206 40h15v15h-15zM206 55h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M221 10h15v15h-15zM236 10h15v15h-15zM251 10h15v15h-15zM221 25h15v15h-15zM236 25h15v15h-15zM251 25h15v15h-15zM221 40h15v15h-15zM236 40h15v15h-15zM251 40h15v15h-15zM221 55h15v15h-15zM236 55h15v15h-15zM251 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M206 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="213.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="258.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="236" y="85" font-size="12.5" class="t-m" text-anchor="middle">2</text>
+      <path d="M298 10h15v15h-15zM313 10h15v15h-15zM328 10h15v15h-15zM298 25h15v15h-15zM313 25h15v15h-15zM298 40h15v15h-15zM313 40h15v15h-15zM298 55h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M343 10h15v15h-15zM328 25h15v15h-15zM343 25h15v15h-15zM328 40h15v15h-15zM343 40h15v15h-15zM313 55h15v15h-15zM328 55h15v15h-15zM343 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M298 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="305.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="350.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="328" y="85" font-size="12.5" class="t-m" text-anchor="middle">3</text>
+      <path d="M390 10h15v15h-15zM405 10h15v15h-15zM420 10h15v15h-15zM435 10h15v15h-15zM390 25h15v15h-15zM405 25h15v15h-15zM420 25h15v15h-15zM390 40h15v15h-15zM405 40h15v15h-15zM420 40h15v15h-15zM390 55h15v15h-15zM405 55h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M435 25h15v15h-15zM435 40h15v15h-15zM420 55h15v15h-15zM435 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M390 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="397.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="442.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="420" y="85" font-size="12.5" class="t-m" text-anchor="middle">4</text>
+      <path d="M482 10h15v15h-15zM497 10h15v15h-15zM482 25h15v15h-15zM482 40h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M512 10h15v15h-15zM527 10h15v15h-15zM497 25h15v15h-15zM512 25h15v15h-15zM527 25h15v15h-15zM497 40h15v15h-15zM512 40h15v15h-15zM527 40h15v15h-15zM482 55h15v15h-15zM497 55h15v15h-15zM512 55h15v15h-15zM527 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M482 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="489.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="534.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="512" y="85" font-size="12.5" class="t-m" text-anchor="middle">5</text>
+      <path d="M574 10h15v15h-15zM589 10h15v15h-15zM604 10h15v15h-15zM574 25h15v15h-15zM589 25h15v15h-15zM574 40h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M619 10h15v15h-15zM604 25h15v15h-15zM619 25h15v15h-15zM589 40h15v15h-15zM604 40h15v15h-15zM619 40h15v15h-15zM574 55h15v15h-15zM589 55h15v15h-15zM604 55h15v15h-15zM619 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M574 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="581.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="626.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="604" y="85" font-size="12.5" class="t-m" text-anchor="middle">6</text>
+      <path d="M666 10h15v15h-15zM681 10h15v15h-15zM696 10h15v15h-15zM711 10h15v15h-15zM666 25h15v15h-15zM681 25h15v15h-15zM696 25h15v15h-15zM666 40h15v15h-15zM681 40h15v15h-15zM666 55h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M711 25h15v15h-15zM696 40h15v15h-15zM711 40h15v15h-15zM681 55h15v15h-15zM696 55h15v15h-15zM711 55h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M666 10h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="673.5" cy="17.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="718.5" cy="62.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="696" y="85" font-size="12.5" class="t-m" text-anchor="middle">7</text>
+      <path d="M22 91h15v15h-15zM37 91h15v15h-15zM52 91h15v15h-15zM67 91h15v15h-15zM22 106h15v15h-15zM37 106h15v15h-15zM52 106h15v15h-15zM67 106h15v15h-15zM22 121h15v15h-15zM37 121h15v15h-15zM52 121h15v15h-15zM22 136h15v15h-15zM37 136h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M67 121h15v15h-15zM52 136h15v15h-15zM67 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M22 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="29.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="74.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="52" y="166" font-size="12.5" class="t-m" text-anchor="middle">8</text>
+      <path d="M114 91h15v15h-15zM129 91h15v15h-15zM114 106h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M144 91h15v15h-15zM159 91h15v15h-15zM129 106h15v15h-15zM144 106h15v15h-15zM159 106h15v15h-15zM114 121h15v15h-15zM129 121h15v15h-15zM144 121h15v15h-15zM159 121h15v15h-15zM114 136h15v15h-15zM129 136h15v15h-15zM144 136h15v15h-15zM159 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M114 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="121.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="166.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="144" y="166" font-size="12.5" class="t-m" text-anchor="middle">9</text>
+      <path d="M206 91h15v15h-15zM221 91h15v15h-15zM236 91h15v15h-15zM251 91h15v15h-15zM206 106h15v15h-15zM221 106h15v15h-15zM236 106h15v15h-15zM206 121h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M251 106h15v15h-15zM221 121h15v15h-15zM236 121h15v15h-15zM251 121h15v15h-15zM206 136h15v15h-15zM221 136h15v15h-15zM236 136h15v15h-15zM251 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M206 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="213.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="258.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="236" y="166" font-size="12.5" class="t-m" text-anchor="middle">10</text>
+      <path d="M298 91h15v15h-15zM313 91h15v15h-15zM328 91h15v15h-15zM343 91h15v15h-15zM298 106h15v15h-15zM313 106h15v15h-15zM328 106h15v15h-15zM343 106h15v15h-15zM298 121h15v15h-15zM313 121h15v15h-15zM328 121h15v15h-15zM298 136h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M343 121h15v15h-15zM313 136h15v15h-15zM328 136h15v15h-15zM343 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M298 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="305.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="350.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="328" y="166" font-size="12.5" class="t-m" text-anchor="middle">11</text>
+      <path d="M390 91h15v15h-15zM405 91h15v15h-15zM420 91h15v15h-15zM390 106h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M435 91h15v15h-15zM405 106h15v15h-15zM420 106h15v15h-15zM435 106h15v15h-15zM390 121h15v15h-15zM405 121h15v15h-15zM420 121h15v15h-15zM435 121h15v15h-15zM390 136h15v15h-15zM405 136h15v15h-15zM420 136h15v15h-15zM435 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M390 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="397.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="442.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="420" y="166" font-size="12.5" class="t-m" text-anchor="middle">12</text>
+      <path d="M482 91h15v15h-15zM497 91h15v15h-15zM512 91h15v15h-15zM527 91h15v15h-15zM482 106h15v15h-15zM497 106h15v15h-15zM512 106h15v15h-15zM527 106h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M482 121h15v15h-15zM497 121h15v15h-15zM512 121h15v15h-15zM527 121h15v15h-15zM482 136h15v15h-15zM497 136h15v15h-15zM512 136h15v15h-15zM527 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M482 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="489.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="534.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="512" y="166" font-size="12.5" class="t-m" text-anchor="middle">13</text>
+      <path d="M574 91h15v15h-15zM589 91h15v15h-15zM604 91h15v15h-15zM619 91h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M574 106h15v15h-15zM589 106h15v15h-15zM604 106h15v15h-15zM619 106h15v15h-15zM574 121h15v15h-15zM589 121h15v15h-15zM604 121h15v15h-15zM619 121h15v15h-15zM574 136h15v15h-15zM589 136h15v15h-15zM604 136h15v15h-15zM619 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M574 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="581.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="626.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="604" y="166" font-size="12.5" class="t-m" text-anchor="middle">14</text>
+      <path d="M666 91h15v15h-15zM681 91h15v15h-15zM696 91h15v15h-15zM711 91h15v15h-15zM666 106h15v15h-15zM681 106h15v15h-15zM696 106h15v15h-15zM711 106h15v15h-15zM666 121h15v15h-15zM681 121h15v15h-15zM696 121h15v15h-15zM711 121h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M666 136h15v15h-15zM681 136h15v15h-15zM696 136h15v15h-15zM711 136h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M666 91h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="673.5" cy="98.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="718.5" cy="143.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="696" y="166" font-size="12.5" class="t-m" text-anchor="middle">15</text>
+      <path d="M22 172h15v15h-15zM37 172h15v15h-15zM52 172h15v15h-15zM67 172h15v15h-15zM37 187h15v15h-15zM52 187h15v15h-15zM67 187h15v15h-15zM67 202h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M22 187h15v15h-15zM22 202h15v15h-15zM37 202h15v15h-15zM52 202h15v15h-15zM22 217h15v15h-15zM37 217h15v15h-15zM52 217h15v15h-15zM67 217h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M22 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="29.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="74.5" cy="224.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="52" y="247" font-size="12.5" class="t-m" text-anchor="middle">16</text>
+      <path d="M114 172h15v15h-15zM114 187h15v15h-15zM129 187h15v15h-15zM144 187h15v15h-15zM114 202h15v15h-15zM129 202h15v15h-15zM144 202h15v15h-15zM159 202h15v15h-15zM114 217h15v15h-15zM129 217h15v15h-15zM144 217h15v15h-15zM159 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M129 172h15v15h-15zM144 172h15v15h-15zM159 172h15v15h-15zM159 187h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M114 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="121.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="151.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="144" y="247" font-size="12.5" class="t-m" text-anchor="middle">17</text>
+      <path d="M206 172h15v15h-15zM221 172h15v15h-15zM236 172h15v15h-15zM251 172h15v15h-15zM206 187h15v15h-15zM221 187h15v15h-15zM236 187h15v15h-15zM251 187h15v15h-15zM221 202h15v15h-15zM236 202h15v15h-15zM251 202h15v15h-15zM251 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M206 202h15v15h-15zM206 217h15v15h-15zM221 217h15v15h-15zM236 217h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M206 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="213.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="213.5" cy="209.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="236" y="247" font-size="12.5" class="t-m" text-anchor="middle">18</text>
+      <path d="M298 172h15v15h-15zM298 187h15v15h-15zM313 187h15v15h-15zM298 202h15v15h-15zM313 202h15v15h-15zM328 202h15v15h-15zM298 217h15v15h-15zM313 217h15v15h-15zM328 217h15v15h-15zM343 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M313 172h15v15h-15zM328 172h15v15h-15zM343 172h15v15h-15zM328 187h15v15h-15zM343 187h15v15h-15zM343 202h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M298 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="305.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="335.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="328" y="247" font-size="12.5" class="t-m" text-anchor="middle">19</text>
+      <path d="M390 172h15v15h-15zM405 172h15v15h-15zM390 187h15v15h-15zM405 187h15v15h-15zM420 187h15v15h-15zM390 202h15v15h-15zM405 202h15v15h-15zM420 202h15v15h-15zM435 202h15v15h-15zM390 217h15v15h-15zM405 217h15v15h-15zM420 217h15v15h-15zM435 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M420 172h15v15h-15zM435 172h15v15h-15zM435 187h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M390 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="397.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="427.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="420" y="247" font-size="12.5" class="t-m" text-anchor="middle">20</text>
+      <path d="M482 172h15v15h-15zM497 172h15v15h-15zM512 172h15v15h-15zM527 172h15v15h-15zM497 187h15v15h-15zM512 187h15v15h-15zM527 187h15v15h-15zM512 202h15v15h-15zM527 202h15v15h-15zM527 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M482 187h15v15h-15zM482 202h15v15h-15zM497 202h15v15h-15zM482 217h15v15h-15zM497 217h15v15h-15zM512 217h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M482 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="489.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="489.5" cy="209.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="512" y="247" font-size="12.5" class="t-m" text-anchor="middle">21</text>
+      <path d="M574 172h15v15h-15zM589 172h15v15h-15zM604 172h15v15h-15zM619 172h15v15h-15zM574 187h15v15h-15zM589 187h15v15h-15zM604 187h15v15h-15zM619 187h15v15h-15zM589 202h15v15h-15zM604 202h15v15h-15zM619 202h15v15h-15zM604 217h15v15h-15zM619 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M574 202h15v15h-15zM574 217h15v15h-15zM589 217h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M574 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="581.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="581.5" cy="209.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="604" y="247" font-size="12.5" class="t-m" text-anchor="middle">22</text>
+      <path d="M666 172h15v15h-15zM666 187h15v15h-15zM681 187h15v15h-15zM666 202h15v15h-15zM681 202h15v15h-15zM666 217h15v15h-15zM681 217h15v15h-15zM696 217h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M681 172h15v15h-15zM696 172h15v15h-15zM711 172h15v15h-15zM696 187h15v15h-15zM711 187h15v15h-15zM696 202h15v15h-15zM711 202h15v15h-15zM711 217h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M666 172h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="673.5" cy="179.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="718.5" cy="224.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="696" y="247" font-size="12.5" class="t-m" text-anchor="middle">23</text>
+      <path d="M22 253h15v15h-15zM37 253h15v15h-15zM22 268h15v15h-15zM37 268h15v15h-15zM52 268h15v15h-15zM22 283h15v15h-15zM37 283h15v15h-15zM52 283h15v15h-15zM22 298h15v15h-15zM37 298h15v15h-15zM52 298h15v15h-15zM67 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M52 253h15v15h-15zM67 253h15v15h-15zM67 268h15v15h-15zM67 283h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M22 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="29.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="59.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="52" y="328" font-size="12.5" class="t-m" text-anchor="middle">24</text>
+      <path d="M114 253h15v15h-15zM129 253h15v15h-15zM144 253h15v15h-15zM159 253h15v15h-15zM129 268h15v15h-15zM144 268h15v15h-15zM159 268h15v15h-15zM129 283h15v15h-15zM144 283h15v15h-15zM159 283h15v15h-15zM144 298h15v15h-15zM159 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M114 268h15v15h-15zM114 283h15v15h-15zM114 298h15v15h-15zM129 298h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M114 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="121.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="121.5" cy="290.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="144" y="328" font-size="12.5" class="t-m" text-anchor="middle">25</text>
+      <path d="M206 253h15v15h-15zM251 253h15v15h-15zM206 268h15v15h-15zM251 268h15v15h-15zM206 283h15v15h-15zM251 283h15v15h-15zM206 298h15v15h-15zM251 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M221 253h15v15h-15zM236 253h15v15h-15zM221 268h15v15h-15zM236 268h15v15h-15zM221 283h15v15h-15zM236 283h15v15h-15zM221 298h15v15h-15zM236 298h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M206 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="213.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="243.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="236" y="328" font-size="12.5" class="t-m" text-anchor="middle">26</text>
+      <path d="M298 253h15v15h-15zM313 253h15v15h-15zM298 268h15v15h-15zM343 268h15v15h-15zM298 283h15v15h-15zM343 283h15v15h-15zM328 298h15v15h-15zM343 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M328 253h15v15h-15zM343 253h15v15h-15zM313 268h15v15h-15zM328 268h15v15h-15zM313 283h15v15h-15zM328 283h15v15h-15zM298 298h15v15h-15zM313 298h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M298 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="305.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="335.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="328" y="328" font-size="12.5" class="t-m" text-anchor="middle">27</text>
+      <path d="M390 253h15v15h-15zM405 253h15v15h-15zM420 253h15v15h-15zM390 268h15v15h-15zM435 283h15v15h-15zM405 298h15v15h-15zM420 298h15v15h-15zM435 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M435 253h15v15h-15zM405 268h15v15h-15zM420 268h15v15h-15zM435 268h15v15h-15zM390 283h15v15h-15zM405 283h15v15h-15zM420 283h15v15h-15zM390 298h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M390 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="397.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="397.5" cy="290.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="420" y="328" font-size="12.5" class="t-m" text-anchor="middle">28</text>
+      <path d="M482 253h15v15h-15zM497 253h15v15h-15zM512 253h15v15h-15zM527 253h15v15h-15zM482 298h15v15h-15zM497 298h15v15h-15zM512 298h15v15h-15zM527 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M482 268h15v15h-15zM497 268h15v15h-15zM512 268h15v15h-15zM527 268h15v15h-15zM482 283h15v15h-15zM497 283h15v15h-15zM512 283h15v15h-15zM527 283h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M482 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="489.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="489.5" cy="290.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="512" y="328" font-size="12.5" class="t-m" text-anchor="middle">29</text>
+      <path d="M574 253h15v15h-15zM574 268h15v15h-15zM589 268h15v15h-15zM604 268h15v15h-15zM589 283h15v15h-15zM604 283h15v15h-15zM619 283h15v15h-15zM619 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M589 253h15v15h-15zM604 253h15v15h-15zM619 253h15v15h-15zM619 268h15v15h-15zM574 283h15v15h-15zM574 298h15v15h-15zM589 298h15v15h-15zM604 298h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M574 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="581.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="611.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="604" y="328" font-size="12.5" class="t-m" text-anchor="middle">30</text>
+      <path d="M666 253h15v15h-15zM681 253h15v15h-15zM681 268h15v15h-15zM696 268h15v15h-15zM681 283h15v15h-15zM696 283h15v15h-15zM696 298h15v15h-15zM711 298h15v15h-15z" class="f-w" fill-opacity=".1"/>
+      <path d="M696 253h15v15h-15zM711 253h15v15h-15zM666 268h15v15h-15zM711 268h15v15h-15zM666 283h15v15h-15zM711 283h15v15h-15zM666 298h15v15h-15zM681 298h15v15h-15z" class="f-p" fill-opacity=".62"/>
+      <path d="M666 253h60v60h-60z" class="nf s-m" stroke-width=".8"/>
+      <circle cx="673.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <circle cx="703.5" cy="260.5" r="5.6" class="nf s-y" stroke-width="1.8"/>
+      <text x="696" y="328" font-size="12.5" class="t-m" text-anchor="middle">31</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 15.3</span> A two-region block chooses one of 32 fixed shapes, region 1 tinted.
+    Texel 0, at the top left, always lies in region 0, and each shape fixes region 1's anchor at texel 15, 2 or 8; the
+    two anchors, ringed, give up their indices' top bits.</figcaption>
+  </figure>
+
+  <h3>The anchor's free bit</h3>
+  <p>Interpolation is symmetric. The weights \(\qv{w_i}\) of section 15.4 satisfy
+  \(\qv{w_{n-1-i}} = 64 - \qv{w_i}\), so a region stored with endpoints \((\qb{\mathbf a}, \qb{\mathbf b})\) and index
+  \(i\) decodes, rounding included, exactly as one stored with \((\qb{\mathbf b}, \qb{\mathbf a})\) and index
+  \(n - 1 - i\). Every region therefore has two encodings of each result, one bit's worth of redundancy, and BC6H
+  takes the bit back: in each region one texel, the anchor, has the top bit of its index fixed at zero and not
+  stored. Texel 0 is always region 0's anchor, and each shape fixes region 1's (figure 15.3). An encoder that finds an
+  anchor's index in the upper half of the palette swaps that region's endpoints, which moves the index into the lower
+  half.</p>
+  <p>The swap is free in modes 10 and 11, whose endpoints are stored explicitly, and free for region 1 in every
+  mode: its two endpoints are both differences from region 0's base, of the same width, and swapping them only
+  exchanges the two. Swapping region 0's endpoints, or a one-region block's in modes 12 to 14, moves the base. The
+  first difference then changes sign, which two's complement, holding one more negative value than positive, cannot
+  always represent, and region 1's differences, now measured from the new base, may leave their range, so the order
+  of those endpoints cannot always be chosen freely (<a class="cite" href="#r-khronosdf">Khronos 2020</a>). An
+  encoder therefore settles every region's order before it quantises the endpoints and forms the differences, and
+  checks the differences afterwards.</p>
+
+  <h3>Fields and bits</h3>
+  <p>Figure 15.4 draws a block's fields as if each were contiguous. That is a logical picture. In the stored block
+  each mode scatters its endpoint bits through the first 65 bits, or the first 82 in a two-region mode, in an order
+  of its own, listed bit by bit in the
+  specifications (<a class="cite" href="#r-microsoft-bc6h">Microsoft</a>; Khronos 2020), and only the indices, in the
+  last 46 or 63 bits, sit in order. A reader who opens the specification and finds the top bit of mode 3's 11-bit
+  base stored after one of the differences has not found a mistake.</p>
+
+  <figure class="wide" id="fig-15-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="Three bars of 128 bits. The first is a one-region block in mode 11: 5 mode bits, two 30-bit endpoints and 63 index bits. The second is a two-region block in mode 6, drawn as its fields: 5 mode bits, a 27-bit base endpoint, three 15-bit differences, 5 shape bits and 46 index bits. The third is the same mode 6 block as it is actually stored: the bits of the four endpoints are interleaved through the first 82 bits, and only the indices sit in order at the end.">
+      <text x="30" y="22" class="lab" font-size="14">one region, mode 11: two 10-bit endpoints, 4-bit indices</text>
+      <rect x="30" y="32" width="27.3" height="28" class="f-m" fill-opacity=".55"/><rect x="57.3" y="32" width="164.1" height="28" class="f-b" fill-opacity=".66"/><text x="139.4" y="51" font-size="12.5" text-anchor="middle">endpoint a: 3 × 10</text><rect x="221.4" y="32" width="164.1" height="28" class="f-b" fill-opacity=".32"/><text x="303.4" y="51" font-size="12.5" text-anchor="middle">endpoint b: 3 × 10</text><rect x="385.5" y="32" width="344.5" height="28" class="f-v" fill-opacity=".5"/><text x="557.7" y="51" font-size="12.5" text-anchor="middle">indices: 15 × 4 + 3 = 63</text><path d="M30 32H730V60H30Z" class="nf s-m" stroke-width="1"/>
+      <text x="30" y="96" class="lab" font-size="14">two regions, mode 6, as fields: a 9-bit base, 5-bit differences, 3-bit indices</text>
+      <rect x="30" y="106" width="27.3" height="28" class="f-m" fill-opacity=".55"/><rect x="57.3" y="106" width="147.7" height="28" class="f-b" fill-opacity=".66"/><text x="131.2" y="125" font-size="12.5" text-anchor="middle">base: 3 × 9</text><rect x="205" y="106" width="82" height="28" class="f-b" fill-opacity=".32"/><text x="246" y="125" font-size="12.5" text-anchor="middle">Δ 15</text><rect x="287" y="106" width="82" height="28" class="f-p" fill-opacity=".66"/><text x="328" y="125" font-size="12.5" text-anchor="middle">Δ 15</text><rect x="369.1" y="106" width="82" height="28" class="f-p" fill-opacity=".32"/><text x="410.1" y="125" font-size="12.5" text-anchor="middle">Δ 15</text><rect x="451.1" y="106" width="27.3" height="28" class="f-w" fill-opacity=".8"/><rect x="478.4" y="106" width="251.6" height="28" class="f-v" fill-opacity=".5"/><text x="604.2" y="125" font-size="12.5" text-anchor="middle">indices: 14 × 3 + 2 × 2 = 46</text><path d="M30 106H730V134H30Z" class="nf s-m" stroke-width="1"/>
+      <text x="30" y="170" class="lab" font-size="14">mode 6 as stored, one cell a bit, least significant first</text>
+      <rect x="30.4" y="180" width="4.8" height="28" class="f-m" fill-opacity=".55"/><rect x="35.8" y="180" width="4.8" height="28" class="f-m" fill-opacity=".55"/><rect x="41.3" y="180" width="4.8" height="28" class="f-m" fill-opacity=".55"/><rect x="46.8" y="180" width="4.8" height="28" class="f-m" fill-opacity=".55"/><rect x="52.2" y="180" width="4.8" height="28" class="f-m" fill-opacity=".55"/><rect x="57.7" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="63.2" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="68.6" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="74.1" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="79.6" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="85" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="90.5" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="96" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="101.4" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="106.9" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="112.4" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="117.8" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="123.3" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="128.8" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="134.3" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="139.7" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="145.2" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="150.7" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="156.1" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="161.6" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="167.1" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="172.5" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="178" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="183.5" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="188.9" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="194.4" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="199.9" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="205.3" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="210.8" y="180" width="4.8" height="28" class="f-b" fill-opacity=".66"/><rect x="216.3" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="221.8" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="227.2" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="232.7" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="238.2" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="243.6" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="249.1" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="254.6" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="260" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="265.5" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="271" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="276.4" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="281.9" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="287.4" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="292.9" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="298.3" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="303.8" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="309.3" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="314.7" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="320.2" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="325.7" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="331.1" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="336.6" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="342.1" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="347.5" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="353" y="180" width="4.8" height="28" class="f-b" fill-opacity=".32"/><rect x="358.5" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="363.9" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="369.4" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="374.9" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="380.4" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="385.8" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="391.3" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="396.8" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="402.2" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="407.7" y="180" width="4.8" height="28" class="f-p" fill-opacity=".66"/><rect x="413.2" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="418.6" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="424.1" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="429.6" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="435" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="440.5" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="446" y="180" width="4.8" height="28" class="f-p" fill-opacity=".32"/><rect x="451.4" y="180" width="4.8" height="28" class="f-w" fill-opacity=".8"/><rect x="456.9" y="180" width="4.8" height="28" class="f-w" fill-opacity=".8"/><rect x="462.4" y="180" width="4.8" height="28" class="f-w" fill-opacity=".8"/><rect x="467.9" y="180" width="4.8" height="28" class="f-w" fill-opacity=".8"/><rect x="473.3" y="180" width="4.8" height="28" class="f-w" fill-opacity=".8"/><rect x="478.8" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="484.3" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="489.7" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="495.2" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="500.7" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="506.1" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="511.6" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="517.1" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="522.5" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="528" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="533.5" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="538.9" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="544.4" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="549.9" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="555.4" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="560.8" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="566.3" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="571.8" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="577.2" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="582.7" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="588.2" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="593.6" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="599.1" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="604.6" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="610" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="615.5" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="621" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="626.4" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="631.9" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="637.4" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="642.9" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="648.3" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="653.8" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="659.3" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="664.7" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="670.2" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="675.7" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="681.1" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="686.6" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="692.1" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="697.5" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="703" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="708.5" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="713.9" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="719.4" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/><rect x="724.9" y="180" width="4.8" height="28" class="f-v" fill-opacity=".5"/>
+      <path d="M30 180H730V208H30Z" class="nf s-m" stroke-width="1"/>
+      <path d="M478.4 214v6M730 214v6" class="s-m" stroke-width="1"/>
+      <text x="478.4" y="234" font-size="12.5" class="t-m" text-anchor="middle">bit 82</text>
+      <g font-size="13">
+      <rect x="30" y="256" width="12" height="12" class="f-m" fill-opacity=".55"/><text x="48" y="267">mode</text>
+      <rect x="110" y="256" width="12" height="12" class="f-b" fill-opacity=".66"/><text x="128" y="267">base, region 0</text>
+      <rect x="240" y="256" width="12" height="12" class="f-b" fill-opacity=".32"/><text x="258" y="267">difference, region 0</text>
+      <rect x="410" y="256" width="12" height="12" class="f-p" fill-opacity=".66"/><rect x="424" y="256" width="12" height="12" class="f-p" fill-opacity=".32"/><text x="442" y="267">differences, region 1</text>
+      <rect x="590" y="256" width="12" height="12" class="f-w" fill-opacity=".8"/><text x="608" y="267">shape</text>
+      <rect x="660" y="256" width="12" height="12" class="f-v" fill-opacity=".5"/><text x="678" y="267">indices</text>
+      </g>
+      <text x="30" y="291" font-size="12.5" class="t-m">the base’s three channels are bits 5–13, 15–23 and 25–33, and region 1’s bits sit between and after them</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 15.4</span> A block spends its 128 bits on a mode, endpoints, perhaps a shape,
+    and an index a texel. Drawn as fields, a two-region block is a base, three differences and the indices; as stored,
+    its endpoints' bits are interleaved.</figcaption>
+  </figure>
+
+  <h2 id="decode"><span class="sn">15.4</span>Decoding, exactly</h2>
+  <p>The decoder is specified to the bit: every GPU must return, for each texel, exactly the half the specification's
+  decoder returns, and only then filter, as it would any half-float texture (<a class="cite"
+  href="#r-microsoft-bc6h">Microsoft</a>). After the differences are added back to the base, each endpoint channel's
+  \(p\)-bit code \(\qb{q}\) is first <em>unquantised</em> to sixteen bits. For the unsigned format,</p>
+  $$u(\qb{q}) = \begin{cases} \qb{q}, &amp; p \ge 15,\\ 0, &amp; \qb{q} = 0,\\ \texttt{0xFFFF}, &amp; \qb{q} = 2^p - 1,\\ \big\lfloor (2^{16} \qb{q} + 2^{15}) / 2^{p} \big\rfloor, &amp; \text{otherwise,}\end{cases} \tag{15.5}$$
+  <p>which maps the \(p\)-bit range onto the 16-bit one, each code to the centre of its interval and the end codes to
+  the ends; the only mode with \(p \ge 15\) is mode 14, whose 16-bit base is used as it is. A palette entry is the
+  endpoints' weighted mean in integers,</p>
+  $$\qb{c_i} = \Big\lfloor \frac{(64 - \qv{w_i})\,u(\qb{q_a}) + \qv{w_i}\,u(\qb{q_b}) + 32}{64} \Big\rfloor, \tag{15.6}$$
+  <p>with fixed weights, \(\qv{w} = (0, 9, 18, 27, 37, 46, 55, 64)\) for 3-bit indices and
+  \(\qv{w} = (0, 4, 9, 13,\allowbreak\ 17, 21, 26, 30,\allowbreak\ 34, 38, 43, 47,\allowbreak\ 51, 55, 60, 64)\) for 4-bit ones, \(64\,i/(n-1)\) rounded.
+  Last, the entry is scaled into the half's range,</p>
+  $$\qo{h_i} = \big\lfloor 31\,\qb{c_i} / 64 \big\rfloor, \tag{15.7}$$
+  <p>and \(\qo{h_i}\) <em>is</em> the result's bit pattern: it is reinterpreted as a half, not converted to one. The
+  factor \(31/64\) takes 0xFFFF to 0x7BFF, the largest finite half, so no endpoint decodes to infinity. The signed
+  variant keeps a sign, unquantises the magnitude to fifteen bits (0x7FFF at the top code) instead of sixteen, and
+  scales it by \(31/32\), which again ends at 0x7BFF.</p>
+  <p>The unsigned variant holds no infinities, no not-a-number and no negative values. The signed one can produce
+  negative infinity, an accident of two's complement that the specifications ask encoders to avoid. Encoders map
+  not-a-number to 0 and infinities to the largest finite value before they encode (<a class="cite"
+  href="#r-microsoft-bc6h">Microsoft</a>; <a class="cite" href="#r-khronosdf">Khronos 2020</a>), and an unsigned
+  encoder must clamp negatives to zero. What remains runs from \(2^{-24}\) to 65,504, about forty stops counting the
+  subnormals; how much of that one block can span is set by its mode (section 15.5).</p>
+  <p>Put (15.6), (15.7) and section 15.2 together: BC6H interpolates the endpoints' bit patterns, which are their
+  logarithms to within 0.086 of a stop. Its palettes are spaced evenly in pattern, and so nearly evenly in stops,
+  uneven only by the weights' steps of 4 or 5 sixty-fourths and by the spacing of (15.3): 0.54 to 0.83 stops at
+  figure 15.5's default, where the values themselves, interpolated with the same weights, would run from 6 stops to
+  0.09. In mode 11, whose endpoints are stored in 10 bits, an endpoint \(\qb{q}\) with \(0 \lt \qb{q} \lt 1023\)
+  decodes to the pattern \(31\qb{q} + 15\), a step of 31 patterns, about 1/33 of a stop, and the palette between the
+  endpoints is interpolated at sixteen-bit precision.</p>
+
+  <figure class="wide" id="fig-15-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 420" role="img" aria-label="Interactive. Two endpoints, set by the sliders, and the palette between them on an axis of log2 value, in three rows: BC6H in the chosen mode, ASTC HDR at the same endpoints and weights, and the weights applied to the values themselves, which crowd the entries at the bright end. Below, the error in stops of a value between the endpoints that takes its nearest entry, for BC6H and ASTC HDR."></svg>
+      <div class="controls">
+        <label>Endpoint a, log₂ <input type="range" min="-8" max="15.9" step="0.1" value="-1"><output>−1.0</output></label>
+        <label>Endpoint b, log₂ <input type="range" min="-8" max="15.9" step="0.1" value="9"><output>9.0</output></label>
+        <span class="group">Mode
+          <button type="button" data-mode="11" aria-pressed="true">11</button>
+          <button type="button" data-mode="12" aria-pressed="false">12</button>
+          <button type="button" data-mode="13" aria-pressed="false">13</button>
+          <button type="button" data-mode="14" aria-pressed="false">14</button>
+          <button type="button" data-mode="10" aria-pressed="false">10</button>
+          <button type="button" data-mode="6" aria-pressed="false">6</button>
+          <button type="button" data-mode="2" aria-pressed="false">2</button>
+        </span>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 15.5</span> BC6H interpolates in the half's bit pattern, so its palette is spaced
+    nearly evenly in stops, where interpolating the values themselves crowds the entries at the bright end. Choose a
+    mode: its endpoints snap to its grid, and the second endpoint is clamped, ringed in red, when the difference leaves
+    what the mode's bits can hold. Two-region modes show one region's eight entries.</figcaption>
+  </figure>
+
+  <h2 id="modes"><span class="sn">15.5</span>What each mode can hold</h2>
+  <p>Section 15.4 says that the decoder is a straight line in the half's bit pattern, and section 15.2 that the bit
+  pattern is a logarithm. Together they turn every mode's bit counts into two numbers in stops. A \(p\)-bit code that
+  moves by one moves \(u\) by \(2^{16-p}\) in (15.5), and the decoded pattern by \(31/64\) of that in (15.7), so the
+  <em>step</em> between neighbouring endpoint codes is</p>
+  $$\Delta_p = \tfrac{31}{64}\,2^{16-p} = 31\cdot 2^{10-p}\ \text{patterns} \;\approx\; \tfrac{31}{32}\,2^{\,5-p}\ \text{stops}, \tag{15.8}$$
+  <p>a stop being on average 1024 patterns, by (15.3) from 710 to 1420 of them across a binade. A difference of \(d\)
+  bits holds \(-2^{d-1}\) to \(2^{d-1} - 1\) steps, so the other endpoints can lie up to about</p>
+  $$R_{p,d} = 2^{d-1}\,\Delta_p \;\approx\; \tfrac{31}{32}\,2^{\,4+d-p}\ \text{stops} \tag{15.9}$$
+  <p>from the base in each channel: the mode's <em>reach</em>. In a two-region mode all three are differences from
+  the same base, so it is the whole block, both regions, that must lie within the reach.</p>
+  <p>The last two columns of table 15.2 follow, and they form two staircases (figure 15.6). Mode 11 holds any two
+  endpoints on a grid of 1/33 of a stop. Mode 12 halves the step for blocks whose channels each span under about 3.9
+  stops, mode 13 halves it again under one stop, and mode 14, for blocks flat to 0.004 of a stop, stores its
+  endpoints at the half's own precision. The two-region modes form a second staircase, three to four bits coarser at
+  equal reach: mode 10 takes any four endpoints at half a stop's step, mode 2 reaches 7.7 stops at a quarter, mode 6
+  reaches one stop at a sixteenth, and modes 3 to 5 an eighth of a stop at a sixty-sixth. That is the price of a second
+  line. The palette has its own precision besides: sixteen entries across a region's span in a one-region mode, eight
+  in a two-region one, so a block spanning ten stops in mode 11 has entries two thirds of a stop apart however fine its
+  endpoints are.</p>
+
+  <figure class="wide" id="fig-15-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 360" role="img" aria-label="A log-log plot of each BC6H mode's endpoint step against the reach of its differences. The one-region modes, 14, 13, 12 and 11, form a staircase from a reach of 0.004 stops at the half's own precision to any reach at a thirty-third of a stop. The two-region modes form a second staircase above it, three to four bits coarser, from modes 3 to 5 at an eighth of a stop of reach to mode 10 at any reach and half a stop of step. Modes 11, 6 and 2 are ringed. Along the bottom, a histogram of the spread of the blocks of a procedural sky.">
+      <g class="grid" stroke-width=".8"><path d="M96 36V300"/><path d="M218.3 36V300"/><path d="M340.5 36V300"/><path d="M462.8 36V300"/><path d="M585 36V300"/>
+      <path d="M96 276H716"/><path d="M96 228H716"/><path d="M96 180H716"/><path d="M96 132H716"/><path d="M96 84H716"/><path d="M96 36H716"/></g>
+      <path d="M96 300H716M96 300V30" class="ax" stroke-width="1.3"/>
+      <path d="M656 36V300" class="ax" stroke-width="1" stroke-dasharray="3 4"/>
+      <g font-size="13" class="t-m" text-anchor="middle"><text x="96" y="318">0.001</text><text x="218.3" y="318">0.01</text><text x="340.5" y="318">0.1</text><text x="462.8" y="318">1</text><text x="585" y="318">10</text><text x="690" y="318">any</text></g>
+      <g font-size="13" class="t-m" text-anchor="end"><text x="88" y="280">1/1024</text><text x="88" y="232">1/256</text><text x="88" y="184">1/64</text><text x="88" y="136">1/16</text><text x="88" y="88">1/4</text><text x="88" y="40">1</text></g>
+      <text x="353" y="340" class="lab" font-size="14" text-anchor="middle">reach of the differences, stops</text>
+      <text x="24" y="168" class="lab" font-size="14" text-anchor="middle" transform="rotate(-90 24 168)">endpoint step, stops</text>
+      <g class="hist" data-x0="96" data-x1="610" data-lmin="-3" data-lmax="1.20412" data-any="690" data-y0="299" data-h="46"></g>
+      <path d="M96 276L166.7 276L166.7 205.1L461.1 205.1L461.1 181.1L534.7 181.1L534.7 157.1L690 157.1" class="s-b nf" stroke-width="1.6" opacity=".55"/>
+      <path d="M96 181.1L350.7 181.1L350.7 157.1L424.3 157.1L424.3 133.1L461.1 133.1L461.1 109.1L497.9 109.1L497.9 85.1L571.5 85.1L571.5 61.1L690 61.1" class="s-v nf" stroke-width="1.6" opacity=".55"/>
+      <circle cx="166.7" cy="276" r="5.5" class="f-b"/>
+      <text x="176.7" y="294" font-size="13" class="t-b" text-anchor="start">14 <tspan class="t-m">16.4</tspan></text>
+      <circle cx="461.1" cy="205.1" r="5.5" class="f-b"/>
+      <text x="471.1" y="223.1" font-size="13" class="t-b" text-anchor="start">13 <tspan class="t-m">12.8</tspan></text>
+      <circle cx="534.7" cy="181.1" r="5.5" class="f-b"/>
+      <text x="544.7" y="199.1" font-size="13" class="t-b" text-anchor="start">12 <tspan class="t-m">11.9</tspan></text>
+      <circle cx="690" cy="157.1" r="11" class="nf s-w" stroke-width="1.6"/>
+      <circle cx="690" cy="157.1" r="5.5" class="f-b"/>
+      <text x="706" y="162.1" font-size="13" class="t-b" text-anchor="start">11 <tspan class="t-m">10.10</tspan></text>
+      <circle cx="350.7" cy="181.1" r="5.5" class="f-v"/>
+      <text x="340.7" y="172.1" font-size="13" class="t-v" text-anchor="end">3–5 <tspan class="t-m">11.4</tspan></text>
+      <circle cx="424.3" cy="157.1" r="5.5" class="f-v"/>
+      <text x="414.3" y="148.1" font-size="13" class="t-v" text-anchor="end">1 <tspan class="t-m">10.5</tspan></text>
+      <circle cx="461.1" cy="133.1" r="11" class="nf s-w" stroke-width="1.6"/>
+      <circle cx="461.1" cy="133.1" r="5.5" class="f-v"/>
+      <text x="446.1" y="124.1" font-size="13" class="t-v" text-anchor="end">6 <tspan class="t-m">9.5</tspan></text>
+      <circle cx="497.9" cy="109.1" r="5.5" class="f-v"/>
+      <text x="487.9" y="100.1" font-size="13" class="t-v" text-anchor="end">7–9 <tspan class="t-m">8.5</tspan></text>
+      <circle cx="571.5" cy="85.1" r="11" class="nf s-w" stroke-width="1.6"/>
+      <circle cx="571.5" cy="85.1" r="5.5" class="f-v"/>
+      <text x="556.5" y="76.1" font-size="13" class="t-v" text-anchor="end">2 <tspan class="t-m">7.6</tspan></text>
+      <circle cx="690" cy="61.1" r="5.5" class="f-v"/>
+      <text x="706" y="66.1" font-size="13" class="t-v" text-anchor="start">10 <tspan class="t-m">6.6</tspan></text>
+      <g font-size="13.5"><circle cx="118" cy="52" r="5.5" class="f-b"/><text x="130" y="57">one region, 16 palette entries</text>
+      <circle cx="118" cy="74" r="5.5" class="f-v"/><text x="130" y="79">two regions, 8 entries each</text>
+      <circle cx="118" cy="96" r="9" class="nf s-w" stroke-width="1.6"/><text x="134" y="101">tried by Narkowicz’s presets</text></g>
+      <text x="227.9" y="242" font-size="12.5" class="t-m">spread of the 2,048 blocks of figure 15.8’s sky</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 15.6</span> Each mode trades the reach of its differences against the step of
+    its endpoints, and the one-region modes (blue) do it three to four bits more finely than the two-region modes
+    (violet). Narkowicz's presets try the ringed three (section 15.6). The grey histogram is the spread of the blocks
+    of figure 15.8's sky, the largest range of any channel within a block, computed in the page.</figcaption>
+  </figure>
+
+  <p>The staircase explains the choice of modes a real-time encoder makes. Mode 11 serves any block. For two regions
+  the useful modes are the two ends of the second staircase: mode 6, fine, for an edge within a stop, and mode 2,
+  wide, for an edge between a dark facade and the sky. Narkowicz chose modes 2 and 6 as the best trade-off he found
+  between quality and time, since every mode tried costs an encode; figure 15.8 measures what the finer one-region
+  modes would add on one sky.</p>
+
+  <h2 id="encode"><span class="sn">15.6</span>Encoding is a search</h2>
+  <p>The decoder is fixed, so all the intelligence is in the encoder. It must choose, for each block, a mode, a shape
+  when there are two regions, the endpoints, and every texel's index, to make the decoded block as close to the source
+  as it can. The space is large: fourteen modes, 32 shapes, endpoints that interact with each mode's quantisation and
+  reach, and indices that depend on the endpoints. Offline encoders, Microsoft's DirectXTex, AMD's Compressonator
+  and Intel's ISPC texture compressor among them, search far more of it at far greater cost. That suits a texture
+  cooked before it ships, and not one produced or loaded while a game runs.</p>
+  <p>A real-time encoder makes the search small. <a class="cite" href="#r-narkowicz">Narkowicz's</a> (2015;
+  <a class="cite" href="#r-narkowicz16">2016</a>), which by its author's account is used in a few released games,
+  has two presets: <em>Fast</em>, mode 11 alone, and <em>Quality</em>, which also encodes the best two-region shape in
+  modes 2 and 6 and keeps it if it scores better. By his measurements, on a GPU between a GTX 1060 and a 1070 in
+  speed, Fast compresses a 256 × 256 cube map in 0.02 ms and Quality in about half a millisecond. His fitting and his
+  score work in a logarithmic space, the inset in \(\log_2(1 + x)\) and the least-squares fit in the half's bit
+  pattern, because the image will be tone mapped and an error matters in proportion to the brightness it sits on; the
+  partition test alone measures its distances on the linear values.</p>
+
+  <h3>Endpoints from the bounding box</h3>
+  <p>The block's colours are bounded by a box, the same box in linear and logarithmic space since both are monotonic,
+  and the endpoints start at its minimum and maximum corners, the ends of its main diagonal (<a class="cite"
+  href="#r-vanwaveren06">van Waveren 2006</a>). The main diagonal is right when the channels rise together, and in a
+  high-dynamic-range block they nearly always do, since brightness varies far more than hue. It is wrong when they
+  move against each other, a red edge against cyan: the colours then lie along one of the box's other diagonals, and
+  the main one passes between them (figure 15.7, last preset). <a class="cite" href="#r-vanwaveren07">Van Waveren and
+  Castaño (2007)</a> choose between a box's two diagonals by the sign of the colours' covariance; Narkowicz's encoder
+  does not. The box is then inset, so that the extreme palette entries are not wasted on single outliers. Van Waveren
+  moves each side in by a sixteenth of the box's extent; Narkowicz moves each side, in \(\log_2(1 + x)\), toward the next texel in, by
+  at most a thirty-second of the extent, and only in mode 11: in the two-region modes, he reports, the inset gained
+  too little to keep.</p>
+
+  <h3>Indices by projection, endpoints by least squares</h3>
+  <p>Each texel is projected on the line, its dot product with the box's diagonal taken in linear RGB and converted to
+  a half's bit pattern, and placed between the endpoints' projections; rounding gives its index. With the indices
+  fixed, the decoder's output is a straight line in pattern space, so each texel's three patterns \(\mathbf x_k\) are
+  modelled as \((1 - \qv{t_k})\,\qb{\mathbf a} + \qv{t_k}\,\qb{\mathbf b}\), with \(\qv{t_k} = i_k/(n-1)\), within
+  1/128 of the decoder's weight \(\qv{w_{i_k}}/64\). The endpoints minimise</p>
+  $$E(\qb{\mathbf a}, \qb{\mathbf b}) = \sum_{k} \big\|(1 - \qv{t_k})\,\qb{\mathbf a} + \qv{t_k}\,\qb{\mathbf b} - \mathbf x_k\big\|^2. \tag{15.10}$$
+  <p>Setting \(\partial E/\partial \qb{\mathbf a}\) and \(\partial E/\partial \qb{\mathbf b}\) to zero gives two
+  equations for each channel, one matrix for all three:</p>
+  $$\begin{pmatrix}\sum_k (1-\qv{t_k})^2 &amp; \sum_k (1-\qv{t_k})\,\qv{t_k}\\[3pt] \sum_k (1-\qv{t_k})\,\qv{t_k} &amp; \sum_k \qv{t_k}^2\end{pmatrix}\begin{pmatrix}\qb{\mathbf a}^{\mathsf T}\\[3pt] \qb{\mathbf b}^{\mathsf T}\end{pmatrix} = \begin{pmatrix}\sum_k (1-\qv{t_k})\,\mathbf x_k^{\mathsf T}\\[3pt] \sum_k \qv{t_k}\,\mathbf x_k^{\mathsf T}\end{pmatrix}. \tag{15.11}$$
+  <p>The matrix depends on the indices alone, so one inverse serves the three channels (<a class="cite"
+  href="#r-castano07">Castaño 2007</a>). By the Cauchy–Schwarz inequality its determinant is zero exactly when every
+  texel has the same index, and then the box's endpoints are kept. Because the decoder is linear in the pattern, the
+  model is exact but for the decoder's rounding and that 1/128: the fit is made where the decoder works. This solve is
+  the core of
+  Simon Brown's cluster fit (<a class="cite" href="#r-brown06">Brown 2006</a>), which repeats it for every assignment
+  of indices that keeps the texels' order along the line, 975 of them for DXT1's four-entry palette; Castaño (2007)
+  moved that search to the GPU, and Narkowicz solves it once, for the indices the projection gives. In mode 11 he
+  keeps the result inside the original box.</p>
+  <p>Neither the inset nor the refit lowers every block's error, since each optimises something other than the score.
+  Over the 2,048 blocks of figure 15.8's sky the inset alone lowers the error of 957 blocks and raises the image's
+  error by 3%; the refit after it lowers that of 1,276, and the two together leave the image's error 5% below that of
+  the box's corners.</p>
+
+  <h3>Shapes by a cheap test</h3>
+  <p>For two regions, each of the 32 shapes is scored before any is encoded: each region's texels are boxed, and the
+  shape's score is the sum of their squared distances from the line through their box's corners, measured on the
+  linear values. Only the best shape is encoded, in modes 2 and 6, and the better of the two is kept if it beats mode
+  11. Measured on linear values, the test is ruled by the brightest texels, which suits a block with the sun in it
+  and can misjudge a dim one.</p>
+
+  <h3>The score</h3>
+  <p>Each candidate block is then decoded as (15.5) to (15.7) prescribe, its error measured, and the best candidate
+  kept. (Narkowicz's reference uses a close floating-point form that omits the end-code cases of (15.5) and the
+  rounding between (15.6) and (15.7); the figures of this chapter decode exactly.) The error is a squared logarithmic
+  error summed over the sixteen texels,</p>
+  $$\varepsilon = \sum_{k=1}^{16}\ \sum_{c\,\in\,\{r,g,b\}} \lambda_c \left(\log_2\frac{1 + \hat x_{k,c}}{1 + x_{k,c}}\right)^{2}, \tag{15.12}$$
+  <p>with \(\hat x\) the decoded value and Rec. 601's luma weights, \(\lambda = (0.299, 0.587, 0.114)\). Rec. 709's,
+  \((0.2126, 0.7152, 0.0722)\), are the ones that belong to scene-linear sRGB primaries; both put green first and blue
+  last. Well above 1 the logarithm weighs relative error, so a miss of 1% costs the same in the sky as on a lit wall;
+  near zero, where the added 1 dominates, it weighs absolute error, and differences too small to see cost almost
+  nothing.</p>
+  <p>The knee sits at \(x = 1\), so the score quietly assumes that the map's units put 1 near a visible middle tone.
+  A map in absolute units, where a daylit sky is thousands of candelas a square metre, moves every value onto the
+  relative branch; a map stored very dark moves them onto the absolute one. The cheap correction is to scale by the
+  exposure of <a href="14-display.html#exposure">chapter 14</a> before scoring. The thorough one is to measure the
+  error after the display transform, at the exposures the map will be seen at: the multi-exposure PSNR of
+  <a class="cite" href="#r-munkberg06">Munkberg et al. (2006)</a>, which HDR texture-compression papers report, or a
+  perceptual metric made for HDR, such as PU21 encoding (<a class="cite" href="#r-mantiuk21">Mantiuk and Azimi
+  2021</a>) or ColorVideoVDP (<a class="cite" href="#r-mantiuk24">Mantiuk et al. 2024</a>).</p>
+
+  <figure class="wide" id="fig-15-7">
+    <div class="plate">
+      <svg viewBox="0 0 760 340" role="img" aria-label="Interactive. The sixteen texels of a block plotted by the logarithms of their red and green values, one plane of a three-dimensional problem. The bounding box is dashed and the inset box dotted. A line between two endpoints carries sixteen palette entries, and a thin link joins each texel to the entry it takes. Buttons choose a block and the encoder's stage."></svg>
+      <div class="controls">
+        <span class="group">Block
+          <button type="button" data-preset="sky" aria-pressed="true">sky gradient</button>
+          <button type="button" data-preset="sun" aria-pressed="false">the sun's rim</button>
+          <button type="button" data-preset="frame" aria-pressed="false">window frame</button>
+          <button type="button" data-preset="edge" aria-pressed="false">red against cyan</button>
+        </span>
+        <span class="group">Stage
+          <button type="button" data-stage="0" aria-pressed="true">1 box</button>
+          <button type="button" data-stage="1" aria-pressed="false">2 inset</button>
+          <button type="button" data-stage="2" aria-pressed="false">3 least squares</button>
+          <button type="button" data-stage="3" aria-pressed="false">4 quantise, decode</button>
+        </span>
+        <label style="flex:0 1 auto"><input type="checkbox"> choose the diagonal by the covariance's sign</label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 15.7</span> Narkowicz's single-region encoder, one stage at a time, in the
+    log red–green plane of a three-dimensional fit: endpoints at the box's corners, inset, refitted by least squares,
+    then quantised and decoded exactly. On the sun's rim the inset does the work and on the window frame the refit; on
+    the smooth gradient every stage leaves about a hundredth of a stop. On a red edge against cyan the main diagonal
+    passes between the clusters, the refit, free in each channel, recovers most of the loss, and a covariance test in
+    the manner of van Waveren and Castaño, which his encoder does not use, lowers the error further.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Each step is greedy. The shape is chosen before its endpoints
+    are fitted, by a linear-space test the score never uses; the endpoints are fitted before they are quantised and
+    without regard to the reach of the differences, which are simply clamped; the fit minimises squared error in
+    pattern while the score is (15.12); and only three of the fourteen modes are tried. An encoder that searches more
+    finds better blocks, and Narkowicz's published comparison says where. On five HDR images, scored by RMSLE, his
+    Quality preset beats DirectXTex and Intel's "Very fast" preset on all five; Intel's "Fast" to "Very slow" presets
+    beat it on three (Backyard, Desk and Yucca; on Desk 0.0293 to 0.0307 against 0.0328) and lose to it on the other
+    two. He describes Fast as comparable in quality to offline encoders' fast presets, and Quality to their normal
+    ones.</p>
+  </div>
+
+  <figure class="wide" id="fig-15-8">
+    <div class="plate">
+      <div class="split">
+        <img alt="A procedural daylight sky, encoded to BC6H and decoded: a blue zenith paling to the horizon, a bright sun on the right with a halo, clouds lit on their sunward edges, dark hills, and a dark building on the left with lit windows and a red beacon on its antenna." width="256" height="128" style="image-rendering:pixelated">
+        <div class="over"><img alt="" width="256" height="128" style="image-rendering:pixelated"></div>
+        <span class="rule"></span>
+        <span class="knob" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6L3 12L9 18M15 6L21 12L15 18" fill="none" stroke="#e6eaf2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="tag l">Source, half floats</span>
+        <span class="tag r">BC6H, decoded</span>
+        <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Divider between the source, on the left, and the decoded BC6H texture, on the right">
+      </div>
+      <div class="pair" style="margin-top:.75rem">
+        <div>
+          <p class="readout" style="margin:0 0 .35rem">Error of each block, RMS, from 0.001 <span aria-hidden="true" style="display:inline-block;width:5.5rem;height:.6rem;vertical-align:middle;border-radius:2px;background:linear-gradient(90deg,#1c2230,#6e50be,#ec8c50,#faecaa)"></span> to 0.3 stops</p>
+          <canvas class="err pixels" width="256" height="128" style="cursor:crosshair" aria-label="Map of each block's error; click a block to inspect it"></canvas>
+        </div>
+        <div>
+          <p class="readout" style="margin:0 0 .35rem">Mode of each block:
+            <span style="color:var(--p-blue)">■</span> 11
+            <span style="color:var(--p-violet)">■</span> 6
+            <span style="color:var(--p-pink)">■</span> 2
+            <span style="color:var(--p-green)">■</span> 12
+            <span style="color:var(--p-yellow)">■</span> 13
+            <span style="color:var(--p-orange)">■</span> 14</p>
+          <canvas class="modes pixels" width="256" height="128" style="cursor:crosshair" aria-label="Map of each block's mode; click a block to inspect it"></canvas>
+        </div>
+      </div>
+      <svg class="inspect" viewBox="0 0 760 272" role="img" aria-label="The selected block: its sixteen texels as source and as decoded, region 1 dotted and the anchors framed, and its texels, endpoints and palette in the log red–green plane." style="margin-top:.6rem"></svg>
+      <div class="controls">
+        <label>Exposure <input class="ev" type="range" min="-4" max="6" step="0.1" value="0"><output class="ev">0.0 EV</output></label>
+        <span class="group">Preset
+          <button type="button" data-preset="fast" aria-pressed="false">Fast: mode 11</button>
+          <button type="button" data-preset="quality" aria-pressed="true">Quality: and the best shape</button>
+        </span>
+        <label style="flex:0 1 auto"><input class="fine" type="checkbox"> also try modes 12 to 14</label>
+      </div>
+      <p class="readout sum" aria-live="polite"></p>
+      <p class="readout detail"></p>
+    </div>
+    <figcaption><span class="fn">Figure 15.8</span> A procedural sky, its sun some fifteen stops above the clouds,
+    encoded in the page by the method of this section, decoded exactly and shown through <a href="14-display.html">chapter 14</a>'s display
+    transform. Drag the divider to compare; raise or lower the exposure to find errors one exposure hides; click a block
+    in either map to see its texels, regions, endpoints and palette. Modes 12 to 14 are this figure's addition, not
+    part of Narkowicz's presets.</figcaption>
+  </figure>
+
+  <p>On this sky the Quality preset cuts the Fast preset's error by a third, and the mode map shows where it spends
+  its two-region blocks. Allowing modes 12 to 14 moves well over a thousand blocks to modes 12 and 13 (none to 14,
+  since no block of this sky is flat to 0.004 of a stop) but lowers the image's error by only about one per cent,
+  because on most blocks the error comes from the palette's spacing, not from the endpoints' grid.</p>
+
+  <h2 id="choice"><span class="sn">15.7</span>The state of the art, and OHAO's choice</h2>
+  <p><em>The decision.</em> A renderer that reads high-dynamic-range maps must decide where they become BC6H, and
+  the field gives three answers.</p>
+  <ol>
+    <li><em>Offline, then rate-distortion optimised and compressed losslessly on disk.</em> The encoder trades a
+    little block error for blocks whose bytes compress better under the lossless coder the game ships with, and the
+    stream is unpacked at load, by the CPU or by decompression hardware (<a class="cite"
+    href="#r-oodle">Oodle Texture</a>, which does this for every BC format but the rarely used BC2, BC6H included). The best quality and the
+    smallest download; the cost is a cook step and a second copy of every asset.</li>
+    <li><em>A supercompressed intermediate, transcoded at load.</em> <a class="cite" href="#r-basis">Basis
+    Universal</a>'s UASTC HDR 4 × 4 (2024) is standard ASTC HDR data constrained so that it transcodes quickly to
+    BC6H, typically for a fraction of a decibel; its ASTC HDR 6 × 6 formats (2025) store 3.56 bits a texel, or fewer
+    with rate-distortion optimisation and a lossless coder. One file serves ASTC HDR hardware and BC6H hardware alike,
+    with shared-exponent or half floats as the fallback. The cost is another format and a transcoder, and on BC6H
+    hardware the texture in memory is BC6H all the same.</li>
+    <li><em>In real time, when the map is loaded or each time it is re-rendered:</em> Narkowicz's encoder, its GLSL
+    port in <a class="cite" href="#r-betsy">Betsy</a>, the compute-shader encoder of DirectXTex, and Ludicon's
+    <a class="cite" href="#r-spark">Spark</a>, which encodes BC6H and ASTC HDR on the GPU and names re-rendered light
+    probes, reflection maps and lightmaps as its use. One source of truth at a bounded cost at load, at a quality near
+    offline encoders' ordinary presets.</li>
+  </ol>
+  <p><em>What the field does.</em> BC6H is the high-dynamic-range texture format of desktop GPUs. ASTC's HDR
+  profile, with its closer logarithm and its rates down to 0.89 bits a texel, is its counterpart on mobile ones,
+  where it is an optional feature even beside ASTC's other profiles; many mobile GPUs decode no BC format at all,
+  which is why portable pipelines carry ASTC HDR and shared-exponent floats as well. The ideas are older than the
+  format: fixed-rate HDR texture compression at 8 bits a pixel, over a range of more than \(10^9\) to 1, was shown at
+  SIGGRAPH 2006 by <a class="cite" href="#r-munkberg06">Munkberg et al.</a>, who also extended S3TC to HDR data, and by <a class="cite"
+  href="#r-roimela06">Roimela et al. (2006)</a>. Neural compression has since reached textures: NVIDIA's
+  random-access neural compression (<a class="cite" href="#r-vaidyanathan23">Vaidyanathan et al. 2023</a>) stores a
+  material's whole stack of textures and their mips as latents and a small network, decoded in the shader each time
+  a texel is read, and <a class="cite" href="#r-weinreich24">Weinreich et al. (2024)</a> train neural material features
+  through an emulation of BC6 decoding and export them as ordinary BC6 textures, so that the texture hardware
+  decodes a network's inputs. BC6H has become a container for things that are not images.</p>
+  <p><em>What OHAO takes.</em> Narkowicz's method: the single-region mode from the
+  bounding box, inset and refit by least squares in the half's bit space; the best two-region shape, as his quality
+  preset does; each candidate scored on the texels as the GPU will decode them, by the luminance-weighted logarithmic
+  error; the block of least error kept. Environment maps are encoded on the GPU when they are loaded, a byte a texel
+  where 32-bit floats would take sixteen and half floats eight.</p>
+  <p><em>What it leaves out.</em> A search over all fourteen modes; the signed variant; RGBE and RGBM.</p>
+  <p><em>Why.</em> Encoding at load keeps an environment map's source file its only asset: there is no offline step
+  to forget and no second copy to keep in sync. The map is read by every reflection, every ray that leaves the scene
+  and every bounce that misses geometry, and in BC6H it is sixteen times smaller than in 32-bit floats and eight times
+  smaller than in half floats, as is each of those reads. The causal line of this chapter runs straight through the
+  method: the decoder is linear in the half's bit pattern (15.6, 15.7), the bit pattern is the logarithm to within
+  0.086 of a stop (15.2), so the encoder fits and scores in a logarithmic space, the space in which the display
+  transform of <a href="14-display.html">chapter 14</a> will show the error. A real-time encoder's quality is close to
+  an offline encoder's ordinary presets.</p>
+  <p><em>Against it.</em> Three objections, each answered from this chapter.</p>
+  <ul>
+    <li><em>An offline encoder finds better blocks.</em> It does, on some content: Narkowicz's Quality preset beats
+    DirectXTex on all five of his test images, and Intel's slower presets beat it on three (the aside in section 15.6).
+    That margin, up to a fifth more error on his images, is the price of having no cook step.</li>
+    <li><em>The finer modes are left out.</em> His presets never try modes 12 to 14, whose endpoints sit on grids of
+    1/66, 1/132 of a stop and the half's own precision, against mode 11's 1/33, for blocks whose channels span under
+    about 3.9, 0.97 and 0.004 stops. A slow sky gradient is such a block. On figure 15.8's sky the gain from allowing
+    them is about one per cent of the error, because the palette's spacing, not the endpoints' grid, sets most blocks'
+    error.</li>
+    <li><em>A half stops at 65,504.</em> Any half-float format does, and a sun in absolute units, about
+    \(1.6\times10^{9}\) cd/m², lies some fifteen stops above that, so a map that holds it clips it and loses the
+    energy above the clamp. The remedy is to carry the sun as an analytic light and
+    keep it out of the map, as production sky renderers keep its disc out of their sky textures (<a class="cite"
+    href="#r-hillaire20">Hillaire 2020</a>).</li>
+  </ul>
+  <p><em>Why not ASTC HDR, or a transcoded intermediate.</em> BC6H is what desktop GPUs decode. A transcoded
+  intermediate saves download size, but not memory or bandwidth, since on such a GPU it becomes BC6H anyway; ASTC
+  HDR's closer logarithm and lower rates are real, and most PC GPUs do not decode ASTC at all.</p>
+  <p>BC6H can hold light of any brightness because its decoder is a straight line in the half's bit pattern, which
+  is a logarithm. An encoder that searches in that same space needs no more than a bounding box, a least-squares fit
+  and an honest error to come close to an offline one.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-basis">Binomial LLC. 2024–2026. Basis Universal: supercompressed GPU texture interchange. Version 1.50 (September 2024) added UASTC HDR 4 × 4, version 1.60 (January 2025) ASTC HDR 6 × 6 and its intermediate format. <a href="https://github.com/BinomialLLC/basis_universal">github.com/BinomialLLC/basis_universal</a>.</li>
+      <li id="r-blinn97">James F. Blinn. 1997. Floating-point tricks. <i>IEEE Computer Graphics and Applications</i> 17(4), 80–84.</li>
+      <li id="r-brown06">Simon Brown. 2006. DXT compression techniques, and squish, a DXT compression library (the cluster fit).</li>
+      <li id="r-castano07">Ignacio Castaño. 2007. High quality DXT compression using CUDA. NVIDIA white paper, February 2007.</li>
+      <li id="r-betsy">Matías N. Goldberg. 2020–. Betsy: a GPU texture compressor, with a GLSL port of Narkowicz's BC6H encoder. <a href="https://github.com/darksylinc/betsy">github.com/darksylinc/betsy</a>.</li>
+      <li id="r-hillaire20">Sébastien Hillaire. 2020. A scalable and production ready sky and atmosphere rendering technique. <i>Computer Graphics Forum</i> 39(4), 13–22 (EGSR 2020).</li>
+      <li id="r-ieee754">IEEE. 2008. IEEE 754-2008: Standard for floating-point arithmetic (binary16).</li>
+      <li id="r-karis09">Brian Karis. 2009. RGBM color encoding. Blog post, Graphic Rants, 28 April 2009.</li>
+      <li id="r-astchdr">The Khronos Group. 2017. KHR_texture_compression_astc_hdr, version 8. Section C.2.19, Weight application. <a href="https://registry.khronos.org/OpenGL/extensions/KHR/KHR_texture_compression_astc_hdr.txt">registry.khronos.org</a>.</li>
+      <li id="r-khronosdf">The Khronos Group. 2020. Khronos Data Format Specification, version 1.3.1, section 20.2, BC6H, and section 20.1's partition and anchor tables. <a href="https://registry.khronos.org/DataFormat/">registry.khronos.org/DataFormat</a>.</li>
+      <li id="r-larson98">Gregory Ward Larson. 1998. LogLuv encoding for full-gamut, high-dynamic range images. <i>Journal of Graphics Tools</i> 3(1), 15–31.</li>
+      <li id="r-spark">Ludicon (Ignacio Castaño). 2026. Spark: real-time GPU texture codecs. Version 1.4 (September 2026) added its BC6H and ASTC HDR codecs. <a href="https://ludicon.com/spark/">ludicon.com/spark</a>.</li>
+      <li id="r-mantiuk21">Rafał K. Mantiuk and Maryam Azimi. 2021. PU21: a novel perceptually uniform encoding for adapting existing quality metrics for HDR. <i>Picture Coding Symposium 2021.</i></li>
+      <li id="r-mantiuk24">Rafał K. Mantiuk, Param Hanji, Maliha Ashraf, Yuta Asano and Alexandre Chapiro. 2024. ColorVideoVDP: a visual difference predictor for image, video and display distortions. <i>ACM Transactions on Graphics</i> 43(4) (SIGGRAPH 2024).</li>
+      <li id="r-microsoft-bc6h">Microsoft. BC6H format. Direct3D 11 documentation. <a href="https://learn.microsoft.com/en-us/windows/win32/direct3d11/bc6h-format">learn.microsoft.com</a>.</li>
+      <li id="r-mitchell62">John N. Mitchell. 1962. Computer multiplication and division using binary logarithms. <i>IRE Transactions on Electronic Computers</i> EC-11(4), 512–517.</li>
+      <li id="r-munkberg06">Jacob Munkberg, Petrik Clarberg, Jon Hasselgren and Tomas Akenine-Möller. 2006. High dynamic range texture compression for graphics hardware. <i>ACM Transactions on Graphics</i> 25(3), 698–706 (SIGGRAPH 2006).</li>
+      <li id="r-narkowicz">Krzysztof Narkowicz. 2015–2023. GPURealTimeBC6H: real-time BC6H compression on the GPU. Public domain or MIT licence. <a href="https://github.com/knarkowicz/GPURealTimeBC6H">github.com/knarkowicz/GPURealTimeBC6H</a>.</li>
+      <li id="r-narkowicz16">Krzysztof Narkowicz. 2016. Real-time BC6H compression on GPU. In <i>GPU Pro 7</i>, ed. Wolfgang Engel, CRC Press. doi:10.1201/b21261-21.</li>
+      <li id="r-nystad12">Jørn Nystad, Anders Lassen, Andy Pomianowski, Sean Ellis and Tom Olson. 2012. Adaptive scalable texture compression. <i>High-Performance Graphics 2012</i>, 105–114.</li>
+      <li id="r-oodle">RAD Game Tools. Oodle Texture: rate-distortion optimised BC1 to BC7 encoding. <a href="https://www.radgametools.com/oodletexture.htm">radgametools.com</a>.</li>
+      <li id="r-roimela06">Kimmo Roimela, Tomi Aarnio and Joonas Itäranta. 2006. High dynamic range texture compression. <i>ACM Transactions on Graphics</i> 25(3), 707–712 (SIGGRAPH 2006).</li>
+      <li id="r-vaidyanathan23">Karthik Vaidyanathan, Marco Salvi, Bartlomiej Wronski, Tomas Akenine-Möller, Pontus Ebelin and Aaron Lefohn. 2023. Random-access neural compression of material textures. <i>ACM Transactions on Graphics</i> 42(4) (SIGGRAPH 2023).</li>
+      <li id="r-vanwaveren06">J. M. P. van Waveren. 2006. Real-time DXT compression. id Software, 20 May 2006.</li>
+      <li id="r-vanwaveren07">J. M. P. van Waveren and Ignacio Castaño. 2007. Real-time YCoCg-DXT compression. id Software and NVIDIA, 14 September 2007.</li>
+      <li id="r-ward91">Greg Ward. 1991. Real pixels. In <i>Graphics Gems II</i>, Academic Press.</li>
+      <li id="r-weinreich24">Clément Weinreich, Louis De Oliveira, Antoine Houdard and Georges Nader. 2024. Real-time neural materials using block-compressed features. <i>Computer Graphics Forum</i> 43(2) (Eurographics 2024).</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="14-display.html"><span>Chapter 14</span>Exposure and the display</a>
+    <a class="next" href="16-specular-aa.html"><span>Chapter 16</span>Specular anti-aliasing</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

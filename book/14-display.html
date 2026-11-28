@@ -1,0 +1,1078 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Exposure and the display | Drawing Light</title>
+<meta name="description" content="From scene radiance to a pixel: a physical camera's exposure derived from radiometry, metering and adaptation, local exposure with a bilateral grid, bloom that moves light, tone curves from a clip to ACES 2.0 and Gran Turismo 7's operator, gamut, the SDR and HDR encodes, and dither.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch14.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 14</p>
+    <h1>Exposure and the display</h1>
+    <p class="lede">A renderer computes radiance over a range of a billion to one. A screen shows far less: a few
+    hundred to one in a lit room, where the light it reflects sets its black, more for an HDR panel or an OLED in the
+    dark, in 256 or 1,024 steps a channel. Between the two stand a camera's exposure and a tone curve. This chapter
+    derives the exposure from a physical camera, meters it from the frame, compresses it locally, spreads a little of
+    it as glare, and follows one image through the field's tone curves, through Gran Turismo 7's operator and on to
+    the codes of an SDR or an HDR screen.</p>
+  </header>
+
+  <h2 id="referred"><span class="sn">14.1</span>Scene-referred and display-referred</h2>
+  <p>Everything in the first thirteen chapters is <em id="def-scene-referred">scene-referred</em>: proportional to the radiance in the
+  scene, unbounded, linear. Lighting adds such values and the path tracer averages them; the comparison of the
+  real-time frame with its reference (<a href="02-rendering-equation.html#referee">chapter 2</a>) is made in them.
+  A display needs <em id="def-display-referred">display-referred</em> values instead: the light the screen should emit, bounded by its white
+  or its peak. The step from one to the other is where a renderer decides how an image should look, and it is worth
+  keeping it in one place, through which every image passes.</p>
+  <p>Every pixel goes through the same chain (figure 14.1):</p>
+  $$D = Q\Big(\mathrm{enc}\Big(\mathcal G\Big(T\big(\kappa(\x)\;\mathcal B[\qb{L}]\big)\Big)\Big) + \xi\Big). \tag{14.1}$$
+  <p>Read it from the inside out. \(\mathcal B\) is bloom, which spreads a little of the scene's light into a glow
+  (section 14.5). \(\kappa(\x)\) is the exposure: one scale for the frame (sections 14.2 and 14.3), times, where local
+  exposure is used, a factor that varies over it (14.4). \(T\) is the tone curve, which takes exposed scene values
+  to display light (14.6 and 14.7). \(\mathcal G\) maps into the display's gamut, \(\mathrm{enc}\) is the display's
+  transfer function, and \(\xi\) is a dither added before \(Q\) rounds to an integer code (14.8 and 14.9).</p>
+  <p>Some of these stages are fixed and some are chosen. The encode, the rounding and the conversion between
+  primaries are fixed by standards, and the exposure follows from a camera's physics once its settings are chosen.
+  The tone curve is a choice, and so are bloom, local exposure, the meter's compensation and any grade an artist
+  adds. The standards name the parts (<a class="cite" href="#r-bt2100">ITU-R BT.2100</a>): the <em id="def-oetf">OETF</em> takes
+  scene light to a signal, the <em>EOTF</em> takes a signal to display light, and the <em>OOTF</em> is the
+  end-to-end map from scene light to display light. In a renderer, the exposure followed by \(T\) is the OOTF, and
+  \(\mathrm{enc}\) is the inverse of the display's EOTF.</p>
+
+  <figure class="wide" id="fig-14-1">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="The chain from scene radiance to a pixel code. Radiance L in candelas per square metre passes through bloom and exposure, still scene-referred; the tone curve turns exposed values into display light; a gamut map follows; then the chain forks: for SDR the sRGB encode and an 8-bit dither give a code, for HDR the PQ encode and 10 bits give a code.">
+        <defs>
+          <marker id="a141" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-m"/></marker>
+        </defs>
+        <!-- brackets: the tone curve is the crossing -->
+        <path d="M12 54V46H256V54" class="ax" stroke-width="1.2"/>
+        <text x="134" y="38" class="lab" font-size="14" text-anchor="middle">scene-referred</text>
+        <path d="M346 54V46H748V54" class="ax" stroke-width="1.2"/>
+        <text x="547" y="38" class="lab" font-size="14" text-anchor="middle">display-referred</text>
+        <!-- radiance -->
+        <text x="22" y="160" class="m t-b" font-size="30" text-anchor="middle">L</text>
+        <path d="M34 150H42" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <!-- 1 bloom -->
+        <rect x="46" y="110" width="78" height="80" rx="5" class="nf s-m" stroke-width="1.2"/>
+        <path d="M52 180H118" class="grid" stroke-width="1"/>
+        <path d="M54 178C70 177 77 174 80 168C82 160 83 132 85 120C87 132 88 160 90 168C93 174 100 177 116 178" class="s-b nf" stroke-width="1.3" opacity=".45"/>
+        <path d="M54 177C68 175 75 170 80 160C82 152 83 136 85 128C87 136 88 152 90 160C95 170 102 175 116 177" class="s-b nf" stroke-width="2.2"/>
+        <text x="85" y="210" font-size="14" text-anchor="middle">bloom</text>
+        <text x="85" y="227" font-size="13" text-anchor="middle" class="t-m">moves light</text>
+        <path d="M126 150H148" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <!-- 2 exposure -->
+        <rect x="152" y="110" width="78" height="80" rx="5" class="nf s-m" stroke-width="1.2"/>
+        <path d="M160 182H224M160 182V118" class="grid" stroke-width="1"/>
+        <path d="M160 182L222 130" class="s-b" stroke-width="2.2"/>
+        <path d="M160 182L184 162L198 158L222 144" class="s-b nf" stroke-width="1.2" stroke-dasharray="3 3" opacity=".6"/>
+        <text x="191" y="210" font-size="14" text-anchor="middle">exposure</text>
+        <text x="191" y="227" font-size="13" text-anchor="middle" class="t-m">× <tspan class="m">κ</tspan>(<tspan font-weight="bold">x</tspan>)</text>
+        <path d="M232 150H258" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <text x="245" y="140" class="m" font-size="14" text-anchor="middle">v</text>
+        <!-- 3 tone curve -->
+        <rect x="262" y="110" width="78" height="80" rx="5" class="nf s-b" stroke-width="1.8"/>
+        <path d="M270 182H334M270 182V118" class="grid" stroke-width="1"/>
+        <path d="M270 181C286 180 295 170 302 150C309 130 316 123 332 121" class="s-b nf" stroke-width="2.4"/>
+        <text x="301" y="210" font-size="14" text-anchor="middle">tone curve</text>
+        <text x="301" y="227" font-size="13" text-anchor="middle" class="t-m"><tspan class="m">T</tspan>, on a log axis</text>
+        <path d="M342 150H368" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <!-- 4 gamut -->
+        <rect x="372" y="110" width="78" height="80" rx="5" class="nf s-m" stroke-width="1.2"/>
+        <path d="M380 182L410 118L442 182Z" class="s-m nf" stroke-width="1" opacity=".6"/>
+        <path d="M387 176L410 130L433 176Z" class="s-w nf" stroke-width="1.4"/>
+        <circle cx="437" cy="140" r="2.6" class="f-v"/><path d="M435 142L427 156" class="s-v" stroke-width="1.2"/>
+        <circle cx="426" cy="158" r="2.6" class="f-w"/>
+        <text x="411" y="210" font-size="14" text-anchor="middle">gamut</text>
+        <text x="411" y="227" font-size="13" text-anchor="middle" class="t-m">into the primaries</text>
+        <!-- fork -->
+        <path d="M452 150H468V96H480M468 150V204H480" class="ax nf" stroke-width="1.3"/>
+        <path d="M478 96H490M478 204H490" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <!-- SDR row -->
+        <text x="494" y="66" class="lab" font-size="13">SDR</text>
+        <rect x="494" y="72" width="72" height="48" rx="4" class="nf s-m" stroke-width="1.2"/>
+        <path d="M500 114C502 96 512 86 526 82C542 79 554 78 562 78" class="s-w nf" stroke-width="2"/>
+        <text x="530" y="135" font-size="12" text-anchor="middle" class="t-m">sRGB encode</text>
+        <path d="M568 96H586" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <rect x="590" y="72" width="72" height="48" rx="4" class="nf s-m" stroke-width="1.2"/>
+        <path d="M596 114H606V104H616V94H626V84H636V78H656" class="s-w nf" stroke-width="1.6"/>
+        <circle cx="601" cy="110" r="1.8" class="f-v"/><circle cx="612" cy="100" r="1.8" class="f-v"/><circle cx="622" cy="92" r="1.8" class="f-v"/><circle cx="632" cy="86" r="1.8" class="f-v"/>
+        <text x="626" y="135" font-size="12" text-anchor="middle" class="t-m">dither, 8 bits</text>
+        <path d="M664 96H684" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <rect x="690" y="80" width="32" height="32" rx="3" fill="#768bb0"/>
+        <text x="706" y="135" class="t-m" font-size="12" text-anchor="middle">code</text>
+        <!-- HDR row -->
+        <text x="494" y="174" class="lab" font-size="13">HDR</text>
+        <rect x="494" y="180" width="72" height="48" rx="4" class="nf s-m" stroke-width="1.2"/>
+        <path d="M500 222C501 204 506 194 516 190C532 186 548 186 562 186" class="s-w nf" stroke-width="2"/>
+        <text x="530" y="243" font-size="12" text-anchor="middle" class="t-m">PQ encode</text>
+        <path d="M568 204H586" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <rect x="590" y="180" width="72" height="48" rx="4" class="nf s-m" stroke-width="1.2"/>
+        <path d="M596 222H601V217H606V212H611V207H616V202H621V197H626V192H631V188H656" class="s-w nf" stroke-width="1.4"/>
+        <text x="626" y="243" font-size="12" text-anchor="middle" class="t-m">10 bits</text>
+        <path d="M664 204H684" class="ax" stroke-width="1.3" marker-end="url(#a141)"/>
+        <rect x="690" y="188" width="32" height="32" rx="3" fill="#a3b8dd"/>
+        <text x="706" y="243" class="t-m" font-size="12" text-anchor="middle">code</text>
+        <text x="380" y="282" class="lab" font-size="13" text-anchor="middle">Bloom and exposure act on scene light in cd/m²; the tone curve takes exposed values v to display light.</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 14.1</span> Every image leaves the renderer through one chain. Bloom and
+    exposure act on scene light; the tone curve turns exposed scene values into display light; after it, the gamut,
+    the encode and the rounding are fixed by the display's standard, SDR or HDR.</figcaption>
+  </figure>
+
+  <h2 id="exposure"><span class="sn">14.2</span>Exposure from a physical camera</h2>
+  <p>A camera's exposure is set by three things: the aperture's f-number \(N\), the shutter time \(t\) and the
+  sensor's sensitivity \(S\), its ISO speed. Photographers fold the first two into an <em id="def-exposure-value">exposure value</em>,
+  \(\mathrm{EV} = \log_2(N^2/t)\), and the convention that makes it useful to a renderer refers it to ISO 100:</p>
+  $$\mathrm{EV}_{100} = \log_2\!\Big(\frac{N^2}{t}\cdot\frac{100}{S}\Big). \tag{14.2}$$
+  <p>Each step of one EV halves the light the sensor collects. How much it collects follows from radiance alone
+  (figure 14.2). Radiance is constant along a ray (<a href="01-light.html#invariance">chapter 1</a>), and a lens
+  only redirects rays, so a point on the sensor sees the lens's exit pupil as a disc whose radiance is the
+  scene's, times the lens's transmission \(T\). A disc of radiance \(\qb{L}\) that fills a cone of half-angle
+  \(\theta_a\) about the normal delivers the irradiance \(\pi \qb{L}\sin^2\theta_a\), by the same projection that
+  gave the sphere light's <a href="01-light.html#hemisphere">(1.8)</a>. For a lens focused far away, \(\sin\theta_a \approx 1/(2N)\): the f-number fixes
+  the cone, whose solid angle is close to \(\pi/(4N^2)\). Off the axis, at an angle \(\theta\), the pupil is seen
+  foreshortened by \(\cos\theta\) and from a distance longer by \(1/\cos\theta\), which the inverse square turns
+  into \(\cos^2\theta\), and its light lands at a slant, \(\cos\theta\) again: \(\cos^4\theta\) in all. With a vignetting factor \(v\) for the light the lens barrel
+  blocks, the illuminance on the sensor is</p>
+  $$E = \frac{\pi}{4}\,\frac{T\,v\,\qo{\cos^4\theta}}{N^2}\;\qb{L} = q\,\frac{\qb{L}}{N^2}, \tag{14.3}$$
+  <p>the <em id="def-camera-equation">camera equation</em> (<a href="01-light.html#camera">section 1.7</a> derives it the same way), and in a time \(t\) the sensor collects the exposure \(E\,t\), in lux seconds.
+  Typical values, \(T = 0.9\), \(v = 0.98\) and \(\theta = 10°\), give \(q = 0.65\), the value
+  <a class="cite" href="#r-lagarde14">Lagarde and de Rousiers (2014)</a> adopt. Halving the aperture's diameter doubles \(N\) and quarters the cone's
+  solid angle: two stops.</p>
+
+  <figure class="wide" id="fig-14-2">
+    <div class="plate">
+      <svg viewBox="0 0 760 300" role="img" aria-label="A lens of diameter D and focal length f forms an image on a sensor. From a point on the sensor's axis, the exit pupil fills a cone of half-angle theta a, with sine theta a about one over 2N. A narrower aperture, drawn dashed, fills a narrower cone. Rays of radiance L enter from the left. A second point off the axis sees the pupil at an angle theta, and the light it receives falls as cosine to the fourth.">
+        <defs>
+          <marker id="a142" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-b"/></marker>
+        </defs>
+        <!-- axis -->
+        <path d="M40 150H700" class="grid" stroke-width="1" stroke-dasharray="4 5"/>
+        <!-- incoming radiance -->
+        <g class="s-b" stroke-width="1.6" opacity=".85">
+          <path d="M60 92H176" marker-end="url(#a142)"/><path d="M60 120H176" marker-end="url(#a142)"/><path d="M60 150H176" marker-end="url(#a142)"/>
+          <path d="M60 180H176" marker-end="url(#a142)"/><path d="M60 208H176" marker-end="url(#a142)"/>
+        </g>
+        <text x="60" y="76" class="m t-b" font-size="22">L</text>
+        <text x="60" y="256" class="lab" font-size="13">radiance from the scene</text>
+        <!-- lens -->
+        <path d="M230 62C246 100 246 200 230 238C214 200 214 100 230 62Z" class="nf s-w" stroke-width="1.6"/>
+        <path d="M222 62H238M222 238H238" class="s-w" stroke-width="2"/>
+        <!-- aperture stop (narrower, dashed) -->
+        <path d="M218 106H242M218 194H242" class="s-m" stroke-width="2.4"/>
+        <!-- sensor -->
+        <path d="M600 52V248" class="s-w" stroke-width="3"/>
+        <text x="610" y="62" class="lab" font-size="13">sensor</text>
+        <!-- the full cone to the on-axis point -->
+        <path d="M230 62L600 150L230 238Z" class="f-o" fill-opacity=".14"/>
+        <path d="M230 62L600 150M230 238L600 150" class="s-o" stroke-width="1.6"/>
+        <!-- narrower cone (N doubled) -->
+        <path d="M230 106L600 150M230 194L600 150" class="s-o" stroke-width="1.2" stroke-dasharray="5 4" opacity=".8"/>
+        <!-- half-angle arc -->
+        <path d="M540 150A60 60 0 0 1 541.6 136.1" class="s-o nf" stroke-width="1.4"/>
+        <text x="510" y="136" class="m t-o" font-size="16">θ<tspan font-size="11" dy="4">a</tspan></text>
+        <!-- off-axis point -->
+        <path d="M230 150L600 224" class="s-y" stroke-width="1.3" stroke-dasharray="2 3"/>
+        <circle cx="600" cy="224" r="3.4" class="f-y"/>
+        <path d="M330 150A100 100 0 0 1 328.1 169.6" class="s-y nf" stroke-width="1.4"/>
+        <text x="338" y="170" class="m t-y" font-size="16">θ</text>
+        <circle cx="600" cy="150" r="3.4" class="f-w"/>
+        <!-- dimension labels -->
+        <path d="M202 64V236" class="s-m" stroke-width="1"/>
+        <path d="M197 64H207M197 236H207" class="s-m" stroke-width="1"/>
+        <text x="196" y="138" class="m" font-size="16" text-anchor="end">D</text>
+        <path d="M230 262H600" class="s-m" stroke-width="1"/>
+        <path d="M230 257V267M600 257V267" class="s-m" stroke-width="1"/>
+        <text x="415" y="282" class="m" font-size="16" text-anchor="middle">f</text>
+        <text x="415" y="250" class="lab" font-size="13" text-anchor="middle">N = f / D</text>
+        <!-- annotations -->
+        <g font-size="14">
+          <text x="618" y="146" class="t-o">on the axis:</text>
+          <text x="618" y="164"><tspan class="m">E</tspan> = π<tspan class="m">TL</tspan> sin²<tspan class="m">θ</tspan><tspan font-size="10" dy="3" class="m">a</tspan></text>
+          <text x="618" y="182" class="t-m">≈ π<tspan class="m">TL</tspan> / 4<tspan class="m">N</tspan>²</text>
+          <text x="618" y="222" class="t-y">off the axis:</text>
+          <text x="618" y="240">× cos⁴<tspan class="m">θ</tspan></text>
+        </g>
+        <text x="420" y="40" class="lab" font-size="13" text-anchor="middle">dashed: the stop closed to half the diameter, a quarter of the solid angle</text>
+      </svg>
+    </div>
+    <figcaption><span class="fn">Figure 14.2</span> The camera equation from radiometry. Each point of the
+    sensor sees the exit pupil as a disc of the scene's radiance, times the lens's transmission; the f-number sets
+    the solid angle of that disc, and an off-axis point loses \(\cos^4\theta\) to foreshortening, distance and slant.</figcaption>
+  </figure>
+
+  <p>What the sensor collects saturates. ISO 12232, the standard for digital still cameras, defines one of its
+  speeds, the saturation-based speed, by that saturation: \(S = 78\ \mathrm{lx\,s}/(E\,t)_{\mathrm{sat}}\)
+  (<a class="cite" href="#r-iso12232">ISO 12232</a>). The constant is chosen so that a grey card exposed by a
+  standard meter lands at \(18\%/\sqrt2 \approx 12.7\%\) of saturation, which leaves a perfect white half a stop
+  below it, headroom for specular highlights. Setting \(E\,t\) to that saturation in (14.3) and using (14.2) gives
+  the luminance that just saturates the sensor:</p>
+  $$L_{\max} = \frac{78}{q\,S}\,\frac{N^2}{t} = \frac{78}{100 \times 0.65}\,2^{\mathrm{EV}_{100}} = 1.2 \times 2^{\mathrm{EV}_{100}}. \tag{14.4}$$
+  <p><a class="cite" href="#r-lagarde14">Lagarde and de Rousiers (2014)</a> took this into Frostbite as the
+  renderer's exposure: divide radiance by the luminance that would just saturate the sensor. The exposed value of a
+  pixel is then</p>
+  $$v = \kappa\,\qb{L}, \qquad \kappa = \frac{1}{1.2 \times 2^{\mathrm{EV}_{100}}}. \tag{14.5}$$
+  <p>A surface at \(v = 1\) is at the sensor's saturation. Lights in physical units and a camera in physical units
+  now agree. Table 14.1 gives the exposure a meter (section 14.3) chooses for the scenes of <a href="01-light.html">chapter 1</a>'s
+  <a href="01-light.html#photometry">table 1.2</a>, and the same lamp looks right in a room at night and in an
+  office because the camera, not the lamp, is changed. The first row can be checked against photographers'
+  practice. The sunny-sixteen rule, f/16 at 1/100 s on ISO 100 in full sun, is
+  \(\mathrm{EV}_{100} = \log_2(256 \times 100) \approx 14.6\); the meter of (14.7) gives 14.7 for a grey card
+  under 100,000 lux, whose luminance is \(\rho E/\pi \approx 5{,}700\) cd/m².</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 14.1. The EV<sub>100</sub> that the meter of (14.7) chooses, with no compensation, for a scene of
+      average reflectance 18% under the illuminances of <a href="01-light.html#photometry">table 1.2</a>: \(\mathrm{EV}_{100} = \log_2 E - 1.91\).</caption>
+      <thead><tr><th>Scene</th><th class="num">Illuminance (lux)</th><th class="num">EV<sub>100</sub></th></tr></thead>
+      <tbody>
+        <tr><td>Direct sunlight at midday</td><td class="num">about 10<sup>5</sup></td><td class="num">14.7</td></tr>
+        <tr><td>An overcast day</td><td class="num">10<sup>3</sup> to 10<sup>4</sup></td><td class="num">8.1 to 11.4</td></tr>
+        <tr><td>An office</td><td class="num">300 to 500</td><td class="num">6.3 to 7.1</td></tr>
+        <tr><td>A room lit by a few lamps at night</td><td class="num">10 to 100</td><td class="num">1.4 to 4.7</td></tr>
+        <tr><td>A clear night under a full moon</td><td class="num">0.05 to 0.3</td><td class="num">−6.2 to −3.7</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>White balance</h3>
+  <p>A camera has a second setting a renderer needs: the white it assumes. Light sources run from about
+  2,700 K for a warm lamp to 6,500 K for daylight, and the eye adapts to the illuminant, so that a sheet of paper looks white under either
+  (<a class="cite" href="#r-fairchild13">Fairchild 2013</a>). A camera imitates the adaptation by scaling the
+  responses of the eye's three cone types so that the scene's white maps to the display's, the von Kries
+  transform:</p>
+  $$\mathbf c' = \mathbf M^{-1}\,\mathrm{diag}\Big(\frac{\rho'_w}{\rho_w},\ \frac{\gamma'_w}{\gamma_w},\ \frac{\beta'_w}{\beta_w}\Big)\,\mathbf M\,\mathbf c, \tag{14.6}$$
+  <p>where \(\mathbf M\) takes linear RGB to cone-like responses, \((\rho_w, \gamma_w, \beta_w)\) are the responses
+  to the scene's white and the primed ones those to the display's. The choice of \(\mathbf M\) is the model:
+  Bradford's is widely used, and CAT16, part of CAM16, is its modern successor
+  (<a class="cite" href="#r-li17">Li et al. 2017</a>). <a class="cite" href="#r-patry21">Patry (2021)</a> folds
+  white balance into the tone mapping this way, with von Kries in Bradford's space, and lets the artist choose the
+  colour white should become rather than a temperature and a tint.</p>
+
+  <h3>Storing exposed light</h3>
+  <p>Physical units bring a practical problem. The sun's disc has a luminance of some \(1.6 \times 10^9\) cd/m²,
+  twenty-five thousand times the largest half-precision float, 65,504, and lighting is stored in half floats to
+  save bandwidth. Engines therefore multiply light by the exposure before storing it: Filament <em id="def-pre-exposes">pre-exposes</em>
+  the lights themselves, so that the whole of shading can run in half precision
+  (<a class="cite" href="#r-guy18">Guy and Agopian 2018</a>). A metered exposure is known only after the frame it
+  meters, so an engine that pre-exposes with it uses the previous frame's. Relative units, as in <a href="01-light.html">chapter 1</a>, are
+  the other answer.</p>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Exposure is exactly (14.5), for the rasterised frame and the path
+    tracer alike. Scene values are relative rather than absolute (<a href="01-light.html#choice">chapter 1</a>).</p>
+  </div>
+
+  <h2 id="metering"><span class="sn">14.3</span>Metering and adaptation</h2>
+  <p>A game cannot ask a photographer for the exposure; it meters the frame it has just rendered. A
+  reflected-light meter measures the average luminance \(\bar L\) of what it sees and sets
+  \(N^2/t = \bar L S/K\), with a calibration constant \(K\), which
+  <a class="cite" href="#r-iso2720">ISO 2720</a> places between 10.6 and 13.4 and many meters set to 12.5. That is \(\mathrm{EV} = \log_2(\bar L S/K)\) at the speed
+  \(S\), and, by (14.2), \(\mathrm{EV}_{100} = \log_2(100\,\bar L/K)\). By (14.5) it puts the average at
+  \(1/(1.2 \times 8) \approx 0.104\) of the sensor's saturation. A renderer can state its intent directly instead:
+  expose the average as middle grey, the 18% reflectance of photographers' grey cards. Setting \(\kappa\bar L = 0.18\)
+  in (14.5) gives</p>
+  $$\mathrm{EV}_{100} = \log_2 \bar L + \log_2\frac{1}{0.18 \times 1.2} - c
+    \;\approx\; \log_2 \bar L + 2.21 - c, \tag{14.7}$$
+  <p>with \(c\), the exposure compensation in stops, left to the scene's author; a positive \(c\) brightens the
+  frame.</p>
+  <p>This intent quietly redefines \(v = 1\). A camera's \(v = 1\) is the sensor's saturation, and a metered grey
+  sits at 10 to 13% of it, so a perfect white lit like the scene's average sits at 0.58 to 0.71 of saturation, half
+  a stop or more below it. Exposed by (14.7), the same white sits at \(v = 1\) exactly. The value 1 now means
+  diffuse white, and the headroom the camera kept above it is handed to the tone curve's shoulder (section
+  14.6).</p>
+  <p>What "average" means decides how the meter behaves. Perceived brightness is close to logarithmic in luminance
+  over a wide range, so the mean is taken of log luminance: a geometric mean of the luminance.
+  <a class="cite" href="#r-reinhard02">Reinhard et al. (2002)</a> meter this way, scaling the image so that its
+  log-average luminance maps to a key of 0.18, the same intent. The difference is large. A window eight stops
+  brighter than the room, filling a tenth of the frame, moves the arithmetic mean 4.7 stops above the room's and the
+  log mean 0.8. Exposed by the first, the room would come out nearly four stops darker than by the second.</p>
+  <p>A histogram of \(\log_2\) luminance makes the mean cheap and lets the meter set things aside. Its percentiles
+  are read off by a running sum, and the mean is taken over a band of them, which discards the darkest part of the
+  frame (shadows, black borders) and its brightest few per cent (the sun, a lamp's filament):</p>
+  $$\log_2\bar L = \frac{\sum_{b \in [p_{\mathrm{lo}},\,p_{\mathrm{hi}}]} w_b\,\ell_b}{\sum_{b \in [p_{\mathrm{lo}},\,p_{\mathrm{hi}}]} w_b}, \tag{14.8}$$
+  <p>where \(\ell_b\) is a bin's \(\log_2\) luminance and \(w_b\) the weight of the pixels in it. Where the band
+  lies is a choice. Unreal Engine's documentation suggests starting with the low percentile between 70 and 80 and
+  the high one between 80 and 95, which gives bright regions more say than the median would
+  (<a class="cite" href="#r-epic">Epic Games</a>). Pixels can also be weighted by their place on the screen, as a
+  camera's centre-weighted metering does, so that what the player looks at governs the exposure more than what is
+  at the edges.</p>
+
+  <figure class="wide" id="fig-14-3">
+    <div class="plate">
+      <svg viewBox="0 0 760 330" role="img" aria-label="Interactive. A histogram of log2 luminance for a room with a bright window. A band between two percentiles is highlighted. Three markers show the arithmetic mean of luminance, the mean of log luminance, and the mean over the band, which the meter exposes as middle grey."></svg>
+      <div class="controls">
+        <label>Window brightness <input type="range" min="0" max="10" step="0.5" value="8" aria-label="Window brightness in stops above the room"><output>8 stops</output></label>
+        <label>Window's share <input type="range" min="0" max="40" step="1" value="10" aria-label="Share of the frame the window covers"><output>10%</output></label>
+        <label>Band, low <input type="range" min="0" max="90" step="1" value="25" aria-label="Low percentile of the band"><output>25th</output></label>
+        <label>Band, high <input type="range" min="10" max="100" step="1" value="90" aria-label="High percentile of the band"><output>90th</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.3</span> The meter on a room with a window. The mean of luminance
+    follows the window; the mean of its logarithm barely moves; the mean over a band of percentiles moves as far as
+    the band lets the window in. Drag the window's brightness and size, and the band's edges.</figcaption>
+  </figure>
+
+  <p>The exposure a frame wants changes when the camera turns from a wall to a window, and an image that jumped
+  with it would be hard to watch. The eye does not jump either. It adapts to more light within seconds and to less
+  light over minutes, as first its cones and then its rods adapt
+  (<a class="cite" href="#r-ferwerda96">Ferwerda et al. 1996</a>), and
+  <a class="cite" href="#r-pattanaik00">Pattanaik et al. (2000)</a> model the time course for display. A renderer
+  therefore approaches the meter's target \(\mathrm{EV}^\star\) gradually. The natural law is that the exposure
+  moves toward its target at a rate proportional to the distance left,
+  \(\dd\mathrm{EV}/\dd t = \lambda\,(\mathrm{EV}^\star - \mathrm{EV})\). Over one frame of length \(\Delta t\),
+  with the target held, its exact solution is</p>
+  $$\mathrm{EV}_{k} = \mathrm{EV}^{\star} + \big(\mathrm{EV}_{k-1} - \mathrm{EV}^{\star}\big)\,e^{-\lambda\,\Delta t}. \tag{14.9}$$
+  <p>Because \(e^{-\lambda\Delta t/2}\,e^{-\lambda\Delta t/2} = e^{-\lambda\Delta t}\), two frames of half the
+  length land exactly where one frame does: the ease is the same at 30 and at 144 frames a second (figure 14.4).
+  The common shortcut, moving a fixed fraction \(\alpha\) of the way each frame, is not. After one second it has
+  covered \(1 - (1 - \alpha)^f\) of the way at \(f\) frames a second. The time constant \(1/\lambda\) is the time
+  to cover \(1 - 1/e \approx 63\%\) of the way, and the half-life is \(\ln 2/\lambda\).</p>
+  <p>The ease is taken in EV, not in luminance, so that it is symmetric in perceived brightness: each half-life
+  halves the distance left in stops, the square root of the remaining ratio of luminances, whichever way the frame
+  changed. A renderer imitates the eye's own asymmetry by easing with a larger \(\lambda\) when the frame brightens
+  than when it darkens. Unreal Engine offers a different law: a constant speed in stops a second while the target
+  is far, which covers a large change in a time proportional to its size, turning exponential as it nears the
+  target (<a class="cite" href="#r-epic">Epic Games</a>).</p>
+
+  <figure class="wide" id="fig-14-4">
+    <div class="plate">
+      <svg viewBox="0 0 760 340" role="img" aria-label="Interactive. Exposure value against time for a cut from a dim room to a bright window and back. The exact ease, drawn at 30 and at 144 frames a second, gives one curve. A fixed fraction per frame, tuned at 60 frames a second, gives a slower curve at 30 and a faster one at 144."></svg>
+      <div class="controls">
+        <label>Rate \(\lambda\) <input type="range" min="0.5" max="4" step="0.1" value="1.5" aria-label="Adaptation rate lambda, per second"><output>1.5 /s</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.4</span> A cut from a dim room to a bright window and back. The exact
+    ease (14.9) draws the same curve at 30 and at 144 frames a second. A fixed fraction a frame, tuned to look right
+    at 60, is slower at 30 and faster at 144.</figcaption>
+  </figure>
+
+  <p>A meter exposes every frame as middle grey, which is right for an afternoon and wrong for a room at night: a
+  dark scene metered to grey looks like a dim afternoon. The answer is a compensation \(c\) that depends on the
+  metered EV<sub>100</sub> itself, negative where the scene is dark; Unreal Engine exposes it as a curve from the
+  scene's average EV<sub>100</sub> to the compensation (<a class="cite" href="#r-epic">Epic Games</a>). Low light
+  can go further, into the eye's own change of receptors: <a class="cite" href="#r-kirk11">Kirk and O'Brien
+  (2011)</a> model the shift toward rod vision, and <a class="cite" href="#r-patry21">Patry (2021)</a> ships a
+  Purkinje shift.</p>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The meter is (14.7) and (14.8), centre-weighted, with the ease of (14.9),
+    faster when the frame brightens than when it darkens. A curve of compensation against the metered
+    EV<sub>100</sub> lets a room at night be exposed as a room at night rather than lifted to an afternoon's
+    grey.</p>
+  </div>
+
+  <h2 id="local"><span class="sn">14.4</span>Local exposure</h2>
+  <p>One exposure for the whole frame cannot show a dim interior and the sunlit street beyond its door at once:
+  expose for one and the other is black or white. Photographers solve it with graduated filters and, since digital
+  cameras, with local tone mapping: compress the contrast between regions while keeping the contrast within each.
+  <a class="cite" href="#r-durand02">Durand and Dorsey (2002)</a> gave it its modern form. Working in log luminance
+  \(\ell\), split the image into a <em>base</em> \(\ell_{\mathrm{loc}}\), the brightness of the region each pixel
+  is in, and a <em>detail</em> \(\ell - \ell_{\mathrm{loc}}\); compress the base and keep the detail:</p>
+  $$\ell' = \underbrace{\ell_{\mathrm{key}} + \gamma\,(\ell_{\mathrm{loc}} - \ell_{\mathrm{key}})}_{\text{compressed base}} \;+\; \underbrace{(\ell - \ell_{\mathrm{loc}})}_{\text{detail, kept}}, \tag{14.10}$$
+  <p>in stops, where \(\ell_{\mathrm{key}}\) is the metered key and \(\gamma \in [0,1]\) the local contrast kept:
+  \(\gamma = 1\) changes nothing, and \(\gamma = 0\) brings every region's mean to the key while the detail within
+  it is untouched. <a class="cite" href="#r-patry21">Patry (2021)</a> writes the same form with a detail strength
+  multiplying the second term, which sharpens local contrast when it exceeds 1.</p>
+  <p>Everything depends on the base. Take a plain blur for it and the base leaks across edges: beside a bright
+  window, the dark wall's base is lifted, so (14.10) darkens the wall near the window, a <em>halo</em>. The base
+  must be an edge-aware average, which is what the bilateral filter computes. Each neighbour \(\mathbf y\) is
+  weighted by its distance in the image, through \(g_s\), and by its difference in brightness, through \(g_r\), so
+  that pixels across a strong edge barely count:</p>
+  $$\ell_{\mathrm{loc}}(\x) = \frac{\sum_{\mathbf y} g_s(\x - \mathbf y)\; g_r\big(\ell(\x) - \ell(\mathbf y)\big)\;\ell(\mathbf y)}{\sum_{\mathbf y} g_s(\x - \mathbf y)\; g_r\big(\ell(\x) - \ell(\mathbf y)\big)}. \tag{14.11}$$
+  <p><a class="cite" href="#r-paris06">Paris and Durand (2006)</a> showed that this is a linear blur in disguise.
+  Lift each pixel to the point \((\mathbf y, \ell(\mathbf y))\) of a space with one more axis, brightness, carrying
+  the pair \((\ell(\mathbf y), 1)\); blur that space with the separable kernel \(g_s\,g_r\); read the blurred pair
+  back at each pixel's own \((\x, \ell(\x))\), and divide its first entry by its second. The numerator and the
+  denominator of (14.11) are exactly that pair. The blurred space is smooth, so it can be sampled coarsely, and the
+  <em id="def-bilateral-grid">bilateral grid</em> of <a class="cite" href="#r-chen07">Chen, Paris and Durand (2007)</a> does so: a
+  three-dimensional array over the screen's two axes and \(\log_2\) luminance, into which each pixel adds its value
+  and a count, which is blurred, and from which each pixel reads by trilinear interpolation, in constant time a
+  pixel. Because a bright pixel and a dark neighbour sit in slices far apart, and the blur along the brightness
+  axis is narrow, the blur barely mixes them, and the value read back is close to the mean brightness of the
+  pixel's own region, \(\ell_{\mathrm{loc}}\).</p>
+  <p>The spacing of the slices sets the line between an edge and a detail. A step in brightness much larger than
+  the spacing keeps its two sides apart; one smaller than it is blurred across and leaves a low-contrast halo
+  (figure 14.5). Coarser slices trade ringing for halos. Patry found that bilaterally blurring a smooth gradient,
+  such as a cloud or a soft shadow, rings, that wider slices reduce the ringing and widen the halos, and settled on
+  a base of 40% bilateral blur and 60% of a very wide plain blur. Unreal Engine's local exposure blends the same
+  way, its documentation noting that the plain blur reduces ringing, and splits \(\gamma\) in two, one contrast for regions
+  above the key and one for regions below, with a separate detail strength
+  (<a class="cite" href="#r-epic">Epic Games</a>). A grid rebuilt every frame follows the image without lag; it
+  stays steady because its cells are large, so that one pixel's noise moves a cell by little, and because the key it
+  is measured against can be the adapted exposure of (14.9) rather than the frame's raw meter.</p>
+
+  <figure class="wide" id="fig-14-5">
+    <div class="plate">
+      <svg viewBox="0 0 760 470" role="img" aria-label="Interactive. Top: log luminance along a line through a room, a lamp-lit patch, a doorway and a sunlit street, over the cells of a bilateral grid shaded by their weight. The base read back from the grid steps with the doorway; a plain blur smears across it. Bottom: the result of local exposure with each base; with the plain blur the wall darkens beside the doorway."></svg>
+      <div class="controls">
+        <label>Local contrast \(\gamma\) <input type="range" min="0" max="1" step="0.05" value="0.35" aria-label="Local contrast gamma"><output>0.35</output></label>
+        <label>Slice spacing <input type="range" min="0.5" max="6" step="0.25" value="0.5" aria-label="Spacing of the grid's brightness slices, in stops"><output>0.50 stops</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.5</span> Local exposure across a doorway, in one dimension. The grid
+    (violet) holds the signal at each position and brightness; blurred and read back at each pixel's own brightness,
+    it gives a base (white) that steps with the doorway, where a plain blur (dashed) smears across it. Below, (14.10)
+    with the grid's base pulls the street toward the room and keeps the texture of both; with the plain blur the wall
+    darkens beside the doorway. Widen the slices and the lamp-lit patch, a smaller step, starts to halo too.</figcaption>
+  </figure>
+
+  <p>Two other families compete. <em>Exposure fusion</em> (<a class="cite" href="#r-mertens07">Mertens, Kautz and
+  Van Reeth 2007</a>) takes a bracket of exposures, weights each pixel of each by its local contrast, its saturation
+  and how well exposed it is, and blends them in a Laplacian pyramid, so that each scale of the image chooses its
+  exposure at its own scale. A renderer, like a phone that has merged a burst into one HDR image, makes the bracket
+  synthetically from that image: a variant of this is the tone mapping of Google's HDR+ (<a class="cite" href="#r-hasinoff16">Hasinoff
+  et al. 2016</a>), and <a class="cite" href="#r-wronski22">Wronski (2022)</a> adapts it to real-time rendering,
+  finding that it keeps edges and detail with few halos, where a blurred base halos and a bilateral one rings.
+  <em>Local Laplacian filters</em>
+  (<a class="cite" href="#r-paris11">Paris, Hasinoff and Kautz 2011</a>;
+  <a class="cite" href="#r-aubry14">Aubry et al. 2014</a>) edit the pyramid's coefficients directly and avoid
+  halos by construction, at a higher cost. In a moving image every local operator has one more test, the stability
+  of its base from frame to frame, which <a class="cite" href="#r-eilertsen17">Eilertsen, Mantiuk and Unger
+  (2017)</a> examine across the operators published for video.</p>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> Local exposure is the bilateral grid of this section, rebuilt every
+    frame, and it belongs to the display transform both renderers share, so the path tracer's frames take the same
+    local exposure as the real-time frame's.</p>
+  </div>
+
+  <h2 id="bloom"><span class="sn">14.5</span>Bloom</h2>
+  <p>Real optics do not form a perfect image. The surfaces of a lens, and the cornea, lens and fluids of the eye,
+  scatter a small fraction of every point's light into a wide glow, visible only around the brightest things.
+  <a class="cite" href="#r-spencer95">Spencer et al. (1995)</a> brought it into rendering from measurements of the
+  eye, and the CIE's standard glare observer (<a class="cite" href="#r-cie99">Vos 1999</a>) describes it: a sharp
+  core and a tail that, in the observer's simplest form, the age-adapted Stiles–Holladay equation, falls as the inverse
+  square of the angle from the source, far longer than any single blur. <a class="cite" href="#r-ritschel09">Ritschel et
+  al. (2009)</a> went further and simulated the eye's own optics as they change from moment to moment.</p>
+  <p>A renderer imitates the glow by blurring the frame at many scales, from a pyramid of downsampled images with a
+  carefully weighted downsample (<a class="cite" href="#r-jimenez14">Jimenez 2014</a>), and adding the blurs
+  back. A sum of Gaussians whose widths double is a good stand-in for a heavy tail:</p>
+  $$\qv{g}(r) = \sum_{k} w_k\,\frac{e^{-r^2/2\sigma_k^2}}{2\pi\sigma_k^2}, \qquad \sigma_k = 2^k\sigma_0, \qquad \sum_k w_k = 1. \tag{14.12}$$
+  <p>A spread that falls as \(r^{-2}\) in two dimensions carries the same light in every octave of radius, since
+  \(\int_r^{2r} 2\pi\rho\,\rho^{-2}\,\dd\rho = 2\pi\ln 2\) whatever \(r\) is. A Gaussian of width \(\sigma_k\)
+  carries three quarters of its light between \(\sigma_k/2\) and \(2\sigma_k\), an octave either side. So equal weights \(w_k\) give a tail close to
+  \(r^{-2}\) over the range of widths the levels span (figure 14.6), and weights that fall with \(k\) give a
+  steeper one.</p>
+  <p>Added naively, with a threshold so that only bright pixels glow, bloom creates light from nothing and makes a
+  frame's brightness depend on how much of it is bright. The physical form moves light rather than adding it:</p>
+  $$\qb{L}_{\text{shown}} = (1 - s)\,\qb{L} + s\,\big(\qv{g} * \qb{L}\big), \tag{14.13}$$
+  <p>where \(\qv{g}\) is the glow's spread, normalised to integrate to 1, and \(s\) the fraction of light it
+  carries. Convolution with a kernel of unit integral keeps the frame's total light, so the glow takes from every
+  pixel what it gives to its neighbours, and a uniform frame is unchanged, since \(\qv{g} * \qb{L} = \qb{L}\)
+  there.</p>
+  <p>A first downsample that weights each pixel by \(1/(1 + \text{luma})\), the Karis average
+  (<a class="cite" href="#r-karis13">Karis 2013</a>), which <a class="cite" href="#r-jimenez14">Jimenez (2014)</a>
+  uses for bloom, keeps a single very bright pixel from flooding the glow with a flickering square. It has a price
+  the energy argument should not hide: the weighted average is no longer linear in \(\qb{L}\), so the glow is no
+  longer a convolution, and the brightest pixels give it less than their share. With it, (14.13) moves light only
+  approximately. The alternative to a pyramid is a true convolution with an image of the kernel, by FFT, which
+  Unreal Engine offers (<a class="cite" href="#r-epic">Epic Games</a>).</p>
+
+  <figure class="wide" id="fig-14-6">
+    <div class="plate">
+      <svg viewBox="0 0 760 320" role="img" aria-label="Interactive. Left: the light bloom takes from a lamp's core and gives to the room, in each octave of radius from the lamp. Moving light gives a negative lobe at the core and a long positive plateau of equal area; threshold bloom gives the plateau alone. Right: the light a spread puts into each octave of radius; Gaussians whose widths double each fill about one octave, and their equal-weighted sum is flat, like an inverse-square tail."></svg>
+      <div class="controls">
+        <label>Fraction spread, \(s\) <input type="range" min="0" max="0.3" step="0.01" value="0.1" aria-label="Fraction of light the glow carries"><output>0.10</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.6</span> Bloom as an account of light, for one lamp. Left: the light
+    gained and lost in each octave of radius from the lamp, so that areas are amounts of light. Moving light by
+    (14.13) takes the fraction \(s\) from the lamp's core and gives the same amount to the room: the two shaded
+    areas are equal. A threshold bloom gives without taking, and the frame grows brighter. Right: the light a spread
+    puts into each octave of radius. Gaussians whose widths double each fill about one octave; with equal weights
+    their sum is flat, like the inverse-square tail of the eye's glare.</figcaption>
+  </figure>
+
+  <figure class="wide" id="fig-14-7">
+    <div class="plate">
+      <img src="images/boombox.jpg" alt="The Boom Box model in a small room lit by two spherical lamps near the ceiling; its blue PLAY panel emits light, and the lamps and the panel carry a soft glow." width="1280" height="720" loading="lazy">
+    </div>
+    <figcaption><span class="fn">Figure 14.7</span> Bloom with no threshold: a small fraction of each pixel's
+    light is spread into a wide glow, so the emissive panel and the lamps glow, while the dim walls give up and
+    receive only a little of their own light.
+    <span class="credit">Boom Box: CC0, Microsoft, via the Khronos glTF sample assets. Rendered by OHAO's real-time
+    frame.</span></figcaption>
+  </figure>
+
+  <h2 id="curves"><span class="sn">14.6</span>Tone curves</h2>
+  <p>After exposure, most of a well-exposed frame lies between 0 and 1, and some of it lies above: a lamp by a few
+  stops, and the sun's disc, some \(1.6 \times 10^9\) cd/m², with any mirror-like reflection of it, about fifteen
+  stops above the white of an EV<sub>100</sub> 15 exposure. A tone curve decides what happens there. What a good
+  one should do can be listed:</p>
+  <ol>
+    <li>be monotonic, so that brighter stays brighter;</li>
+    <li>leave the middle tones alone, so that the exposure the meter chose is the exposure shown, and the renderer's
+    radiometry survives to the screen;</li>
+    <li>roll highlights off smoothly into white rather than cutting them flat;</li>
+    <li>keep a colour's hue as it brightens, and let very bright colours desaturate toward white, as film and the
+    eye both do;</li>
+    <li>know the display's peak, so that one operator serves a screen of 250 cd/m² and one of 1,000, as
+    <a class="cite" href="#r-mantiuk08">Mantiuk, Daly and Kerofsky (2008)</a> make the curve a function of the
+    display.</li>
+  </ol>
+  <p>The second is a position, not a law, and the counter-position deserves its strongest form. A display shows a
+  sunlit scene at a hundredth of its luminance or less, usually in a dimmer room. The eye sees less contrast in a
+  dim surround (<a class="cite" href="#r-bartleson67">Bartleson and Breneman 1967</a>), and less contrast and less
+  colourfulness at lower luminance, the Stevens and Hunt effects (<a class="cite" href="#r-hunt04">Hunt 2004</a>;
+  <a class="cite" href="#r-fairchild13">Fairchild 2013</a>). Television compensates on purpose: a camera's BT.709
+  encoding and a display's BT.1886 decoding compose to an end-to-end power of about 1.2, which BT.2100 makes
+  explicit as its reference OOTF (<a class="cite" href="#r-bt709">ITU-R BT.709</a>;
+  <a class="cite" href="#r-bt1886">BT.1886</a>; <a class="cite" href="#r-bt2100">BT.2100</a>). Most tone curves add contrast in the middle tones for the same
+  reason. Section 14.10 answers this for a renderer that is judged in scene-referred values.</p>
+  <p>A <em>clip</em>, \(T(v) = \min(v, 1)\), meets the second requirement and fails the third and fourth. It fails
+  the fourth in a way that every curve applied channel by channel shares. Order a colour's channels
+  \(c_1 \ge c_2 \ge c_3\). Where its hue lies between the primary of its largest channel and the secondary of its two
+  largest, an orange between red and yellow, is the fraction</p>
+  $$h(\mathbf c) = \frac{c_2 - c_3}{c_1 - c_3}, \tag{14.14}$$
+  <p>the hue of the RGB hexcone (HSV's) within its sector. Scaling a colour leaves \(h\) alone, and so does adding
+  grey to it. A curve applied to each channel does neither. Applied to \(k\mathbf c\) as \(k\) grows,
+  \(T(kc_1)\) reaches the shoulder first while \(T(kc_2)\) still climbs, so \(h\) rises toward 1: an orange turns
+  yellow before it turns white, and a blue turns cyan. In fact \(h(T(\mathbf c)) = h(\mathbf c)\) for every colour
+  forces \(T(c_2)\) to be the linear interpolation of \(T(c_1)\) and \(T(c_3)\), so the only per-channel curves
+  that keep this hue are the affine ones, \(T(v) = av + b\), which compress nothing. Every per-channel tone curve
+  skews hue; a clip does it most abruptly. That is a <em id="def-hue-skew">hue skew</em>.</p>
+  <p>"Hue-preserving" has three meanings in the field, and they differ:</p>
+  <ul>
+    <li><em>The angle around the grey axis in linear RGB</em>, which (14.14) measures. It is kept by moving a colour
+    along the straight line toward white, as Khronos PBR Neutral does, or by tone mapping the largest channel and
+    keeping the ratios, as <a class="cite" href="#r-lottes16">Lottes (2016)</a> does. It keeps the dominant
+    wavelength but not the perceived hue: mixing white into a saturated blue makes it look purple, the Abney effect
+    (<a class="cite" href="#r-fairchild13">Fairchild 2013</a>).</li>
+    <li><em>A constant ratio \(C_P/C_T\) in ICtCp</em>, a space built to separate intensity from chroma (section
+    14.7), as GT7 does; Frostbite desaturated in the same space before it (<a class="cite" href="#r-fry17">Fry
+    2017</a>).</li>
+    <li><em>A constant hue \(h\) of a colour appearance model</em>, as ACES 2.0 does in the JMh of a simplified
+    Hellwig 2022 model (<a class="cite" href="#r-hellwig22">Hellwig and Fairchild 2022</a>;
+    <a class="cite" href="#r-aces20">Academy Software Foundation 2024</a>).</li>
+  </ul>
+  <p>The field's curves trade the five requirements differently.</p>
+  <ul>
+    <li><em>Reinhard et al. (2002)</em>, \(T(v) = v/(1+v)\), never clips, but it compresses everything: middle
+    grey shows as \(0.18/1.18 \approx 0.15\), and white is never reached. The paper's extended form,
+    \(v\,(1 + v/v_w^2)/(1 + v)\), reaches white at \(v_w\). Applied to luminance, as the paper does, it keeps the RGB
+    ratios; applied to each channel, as games often did, it skews.</li>
+    <li><em>Hable (2010)</em>, the filmic curve of Uncharted 2 (<a class="cite" href="#r-hable10">Hable 2010</a>),
+    is a rational function with a toe and a shoulder,
+    $$f(x) = \frac{x(Ax + CB) + DE}{x(Ax + B) + DF} - \frac{E}{F},$$
+    with \(A = 0.15\), \(B = 0.50\), \(C = 0.10\), \(D = 0.20\), \(E = 0.02\) and \(F = 0.30\) as his
+    <a class="cite" href="#r-hable10b">blog post</a> of the same year publishes it, applied to twice the exposed
+    value and divided by its value at a white point of 11.2. It is applied per channel, and skews hue as a film stock does.
+    <a class="cite" href="#r-hable17">Hable (2017)</a> replaced it with piecewise power curves whose toe and shoulder
+    an artist sets directly.</li>
+    <li><em>ACES</em>, the Academy Color Encoding System: its 1.x reference rendering and output transforms apply a
+    filmic S-curve per channel in wide primaries, with a glow module, a red modifier and a global desaturation around
+    it, a strong look of their own. Games often use a rational fit of it, <a class="cite" href="#r-narkowicz16">Narkowicz's
+    (2016)</a> alone or <a class="cite" href="#r-hill16">Hill's (2016)</a> with the transform's matrices. By the
+    book it shows exposed grey at about 10% of a 100 cd/m² display's white; Narkowicz's fit is pre-exposed, so that 1
+    maps to about 0.8, and shows grey at 27%. Its saturated highlights skew notably. ACES 2.0 (2024) replaced these
+    transforms with a tone scale applied to lightness \(J\) alone in a colour-appearance space, followed by chroma
+    and gamut compression, designed to hold hue and to have an inverse
+    (<a class="cite" href="#r-aces20">Academy Software Foundation 2024</a>). Its tone scale, a Michaelis–Menten curve
+    set by the display's peak, shows exposed grey at 10 cd/m² on a 100 cd/m² display and at 14.5 on a 1,000 cd/m²
+    one: it knows the peak.</li>
+    <li><em>AgX</em> (<a class="cite" href="#r-sobotka22">Sobotka 2022</a>; in an adapted version, Blender's
+    default view transform since version 4.0, and taken up since by others, three.js among them) works, in the form
+    three.js publishes, in a log encoding from ten stops below grey to six and a half above it, after a matrix that pulls the primaries inward, so that bright saturated colours
+    desaturate gracefully toward white; a sigmoid then sets the contrast. Its middle tones are not the identity:
+    exposed grey shows at about 21%.</li>
+    <li><em>Tony McMapface</em> (<a class="cite" href="#r-stachowiak23">Stachowiak 2023</a>) is a lookup table that
+    compresses a brightness-equivalent luminance with a Reinhard-like curve and keeps hue, apart from a deliberate
+    Bezold–Brücke shift. <a class="cite" href="#r-lottes16">Lottes (2016)</a> gave games a parametric curve, a
+    contrast and a shoulder solved so that grey and the peak land where asked, applied to the largest channel.</li>
+    <li><em>Khronos PBR Neutral</em> (<a class="cite" href="#r-khronos24">2024</a>) leaves colours alone below a
+    threshold, apart from a small offset, and compresses above it in the plane of the colour and the grey axis, so it
+    shifts no hue in the first sense above. Its design goal is that a base colour between 0.08 and 0.8, on a glossy
+    dielectric facing the camera under unit white light, displays as exactly that colour; the offset, 0.04, removes
+    the specular reflection such a surface adds.</li>
+    <li><em>The GT curve</em> (<a class="cite" href="#r-uchimura17">Uchimura 2017</a>;
+    <a class="cite" href="#r-uchimura18">Uchimura and Suzuki 2018</a>) has a power toe, a linear section and an
+    exponential shoulder. <em>GT7's operator</em> (<a class="cite" href="#r-yasutomi25">Yasutomi, Suzuki and
+    Uchimura 2025</a>) builds on it with a second, hue-preserving path, and is the subject of the next section.</li>
+  </ul>
+
+  <figure class="wide" id="fig-14-8">
+    <div class="plate">
+      <svg viewBox="0 0 760 620" role="img" aria-label="Interactive. Top: display value against stops from middle grey for a clip, for GT7's operator and for a comparison curve. Below: grey, orange and blue ramps of rising luminance, shown through the clip, through GT7 and through the comparison curve. Through the clip the ramps go flat white early and the orange turns yellow and the blue cyan; through GT7 they roll off into white and keep their hue until near the end."></svg>
+      <div class="controls">
+        <label>Exposure compensation <input type="range" min="-3" max="3" step="0.1" value="0" aria-label="Exposure compensation"><output>0.0 EV</output></label>
+        <span class="group">Compare with
+          <button type="button" data-compare="reinhard" aria-pressed="false">Reinhard</button>
+          <button type="button" data-compare="hable" aria-pressed="true">Hable</button>
+          <button type="button" data-compare="aces" aria-pressed="false">ACES fit</button>
+          <button type="button" data-compare="agx" aria-pressed="false">AgX</button>
+          <button type="button" data-compare="pbrn" aria-pressed="false">PBR Neutral</button>
+        </span>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.8</span> A clip and GT7 agree on the middle tones, but above them the
+    clip flattens every colour to white and turns the orange a saturated yellow and the blue a saturated cyan on the
+    way. GT7 rolls the highlights off and keeps each hue while the display can show the colour; beyond that its
+    colours bend toward the secondaries too, later and paler, already fading into white. The third set of ramps is
+    the curve chosen for comparison: the per-channel curves, Reinhard's applied to each channel, Hable's and
+    Narkowicz's ACES fit, skew more gently than the clip; AgX desaturates instead; PBR Neutral runs straight to white.
+    Move the exposure and watch where each ramp turns white.</figcaption>
+  </figure>
+
+  <figure class="wide" id="fig-14-9">
+    <div class="plate">
+      <svg viewBox="0 0 760 470" role="img" aria-label="Interactive. The CIE 1976 u-prime v-prime chromaticity diagram with the Rec.709 and Rec.2020 triangles and the D65 white point. Paths show where an orange or a blue goes as its exposure rises, through a clip, through GT7, and through a chosen comparison curve; a dotted line of constant perceived hue runs from the colour to white. Swatches on the right show each operator's output at the chosen exposure."></svg>
+      <div class="controls">
+        <label>Exposure <input type="range" min="-3" max="9" step="0.1" value="2.5" aria-label="Exposure, in stops above middle grey"><output>+2.5 stops</output></label>
+        <span class="group">Colour
+          <button type="button" data-colour="orange" aria-pressed="true">orange</button>
+          <button type="button" data-colour="blue" aria-pressed="false">blue</button>
+        </span>
+        <span class="group">Compare with
+          <button type="button" data-path="hable" aria-pressed="false">Hable</button>
+          <button type="button" data-path="aces" aria-pressed="false">ACES fit</button>
+          <button type="button" data-path="hill" aria-pressed="false">Hill's fit</button>
+          <button type="button" data-path="agx" aria-pressed="false">AgX</button>
+          <button type="button" data-path="pbrn" aria-pressed="true">PBR Neutral</button>
+        </span>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.9</span> Where a colour goes as it brightens, on the CIE 1976 u′v′
+    chromaticity diagram, inside the Rec.709 triangle (Rec.2020's is faint). A per-channel curve bends the path toward
+    the secondary, yellow for the orange and cyan for the blue, before it reaches white. PBR Neutral runs straight to
+    white, which is not a line of constant perceived hue: the dotted curve holds the hue of Oklab
+    (<a class="cite" href="#r-ottosson20">Ottosson 2020</a>), and for the blue it bends away from the straight line,
+    the Abney effect. GT7 holds each hue while the display can show the colour at full saturation, up to 1.3 stops
+    above grey for this orange and 0.2 for this blue, and a little past it; then it bends toward the secondary, later
+    and paler than the clip. Dotted, GT7 before the final clip to the display's range: for the orange, most of the
+    early bend is that clip.</figcaption>
+  </figure>
+
+  <h2 id="gt7"><span class="sn">14.7</span>Gran Turismo 7's operator</h2>
+  <h3>Paper white and the peak</h3>
+  <p>GT7's operator works in physical luminance on the display side. Its frame buffer holds linear Rec.2020 values
+  in which 1.0 is 100 cd/m², and two numbers in the same units describe the display. The <em>peak</em> \(P\) is
+  what the display can emit: 10 for a 1,000 cd/m² HDR screen. <em id="def-paper-white">Paper white</em> is where a diffuse white should
+  appear, and GT7 takes 250 cd/m², 2.5. For SDR it sets \(P\) to that same 2.5, so that paper white is the screen's
+  white, and divides the result by \(P\). In HDR the output stays display light, in units of 100 cd/m², ready for
+  the PQ encode of section 14.8. The sample's stated aim is that brightness stays generally consistent between the
+  two: below the SDR curve's shoulder a frame-buffer value shows at the same luminance on either screen, and an HDR
+  screen adds room above it, up to its peak. The sample's parameters were chosen for that paper white,
+  and it accepts HDR peaks from 250 cd/m² up (<a class="cite" href="#r-yasutomi25">Yasutomi et al. 2025</a>).</p>
+  <p>A renderer whose exposed scene value 1 is diffuse white therefore multiplies by paper white, 2.5, before the
+  operator, and sets \(P\) from the display. The same curve serves both kinds of screen; only \(P\) changes. That,
+  not a match with a physical camera, is what GT7's absolute units buy: the exposure maps any scene's scale onto
+  them, and the display is described by one number.</p>
+  <p>The working space is linear Rec.2020. For Rec.709 content nothing would clip in Rec.709 either, since an
+  exposed Rec.709 colour is non-negative in both. The wider primaries matter for wide-gamut content, for HDR output,
+  whose container is Rec.2020, and for the hue path below, whose result can leave the Rec.709 gamut.</p>
+
+  <h3>The curve</h3>
+  <p>Per channel, the operator applies the GT curve with four parameters: a toe exponent \(t = 1.28\), a mid point
+  \(m = 0.538\), a linear section ending at \(lP\) with \(l = 0.444\), and a shoulder slope \(\alpha = 0.25\). Below
+  \(lP\) a power toe is blended into the identity by a smoothstep \(w(x) = \mathrm{smoothstep}(0, m, x)\); above it
+  the shoulder is an exponential:</p>
+  $$T(x) = \begin{cases}
+    \big(1 - w(x)\big)\, m\,(x/m)^{t} + w(x)\,x, &amp; 0 \le x \lt lP,\\[4pt]
+    P\,(l + k) - P\,k\,e^{(l - x/P)/k}, &amp; x \ge lP,
+  \end{cases}
+  \qquad k = \frac{1 - l}{1 - \alpha}. \tag{14.15}$$
+  <p>Four properties follow, and each is a design decision.</p>
+  <p><em>The middle is the identity.</em> For \(m \le x \lt lP\), \(w = 1\) and \(T(x) = x\). In SDR that is
+  exposed scene values from \(0.538/2.5 = 0.215\) to \(0.444\) of paper white shown exactly as they are; at
+  \(P = 10\), up to 1.78.</p>
+  <p><em>The shoulder joins smoothly.</em> At \(x = lP\) the exponential is \(P(l + k) - Pk = Pl\), the identity's
+  value, and its slope, \(e^{(l - x/P)/k}\), is 1, the identity's slope. Value and slope are continuous, so no
+  crease shows in a gradient there.</p>
+  <p><em>The shoulder meets the peak at slope \(\alpha\), and stops.</em> \(T(x) = P\) where
+  \(e^{(l - x/P)/k} = (l + k - 1)/k\), and by the definition of \(k\), \(l + k - 1 = \alpha k\). So the curve
+  reaches the peak at</p>
+  $$x_P = P\,(l - k\ln\alpha) \approx 1.472\,P, \tag{14.16}$$
+  <p>with slope exactly \(\alpha\) there, and the operator clips at \(P\) beyond it. At \(x_P\) the slope falls
+  from \(\alpha\) to 0 at once: the curve is continuous there but not smooth, a crease at white, and \(\alpha\) is
+  the knob that sets how abruptly gradation ends. Its authors accept the crease, since a television tone maps a
+  little on its own (<a class="cite" href="#r-yasutomi25">Yasutomi et al. 2025</a>). The exponential's own
+  asymptote, \(P(l + k) \approx 1.185P\), is never reached. In SDR, exposed values up to 1.47 times paper white
+  keep some gradation and brighter ones are white; at \(P = 10\) the limit is 5.9 times paper white.</p>
+  <p><em>Grey sits in the toe.</em> The toe's exponent above 1 deepens the darkest tones slightly. Middle grey is at
+  \(x = 0.18 \times 2.5 = 0.45\), where \(w = 0.928\) and</p>
+  $$T(0.45) = 0.072 \times 0.538 \times (0.45/0.538)^{1.28} + 0.928 \times 0.45 = 0.4484,$$
+  <p>which is 0.1794 of paper white: an exposed 18% grey shows as 17.9%, 0.35% low. Nor is the toe quite the
+  identity in slope: the curve's log-log slope at grey is 1.05, so the middle tones' local contrast is lifted by
+  5%. That is the operator's one deviation from the identity near grey, and it lies in the direction the appearance
+  argument above asks for. The toe does not depend on \(P\), so grey shows at 44.8 cd/m² in SDR and in HDR
+  alike.</p>
+
+  <figure class="wide" id="fig-14-10">
+    <div class="plate">
+      <svg viewBox="0 0 760 350" role="img" aria-label="Interactive. Left: GT7's curve on logarithmic axes in frame-buffer units, with the identity, the toe, the shoulder that meets the peak P at slope alpha with a crease where the clip begins, and the asymptote above. Middle grey and paper white are marked. Right: the fraction of chroma the hue path keeps, equal to 1 until the input's intensity reaches 0.98 of the peak's, falling smoothly to 0 at 1.16."></svg>
+      <div class="controls">
+        <label>Display peak <input type="range" min="250" max="1000" step="50" value="250" aria-label="Display peak luminance in candelas per square metre"><output>250 cd/m²</output></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.10</span> GT7's curve on logarithmic axes, in frame-buffer units
+    (1 = 100 cd/m²). The toe dips below the identity at the bottom; the identity runs from \(m\) to \(lP\); the
+    shoulder meets the peak at slope \(\alpha\), with a crease where the clip begins, and its asymptote lies above.
+    Move the display's peak from an SDR screen's 250 cd/m² to 1,000: the identity stretches and the shoulder rises,
+    while grey and the toe stay where they are. Right: the fraction of chroma the hue path keeps, (14.19).</figcaption>
+  </figure>
+
+  <h3>Keeping the hue</h3>
+  <p>Applied to each channel of a colour, (14.15) skews its hue as every per-channel curve does, if more gently
+  than a clip. GT7's answer is to compute a second result in a space where hue and intensity are separate, and to
+  blend the two. The space is ICtCp, defined in ITU-R BT.2100 for HDR video. Linear Rec.2020 colour is taken to
+  cone-like responses LMS by one matrix, each response is encoded by the PQ curve of SMPTE ST 2084
+  (<a class="cite" href="#r-st2084">SMPTE 2014</a>), and a second
+  matrix gives an intensity \(I\) and two opponent chroma axes \(C_T\) and \(C_P\):</p>
+  $$\begin{gathered}
+  \begin{pmatrix}L\\M\\S\end{pmatrix} = \frac{1}{4096}\begin{pmatrix}1688 &amp; 2146 &amp; 262\\ 683 &amp; 2951 &amp; 462\\ 99 &amp; 309 &amp; 3688\end{pmatrix}\begin{pmatrix}R\\G\\B\end{pmatrix}_{2020},\\[8pt]
+  \begin{pmatrix}I\\C_T\\C_P\end{pmatrix} = \frac{1}{4096}\begin{pmatrix}2048 &amp; 2048 &amp; 0\\ 6610 &amp; -13613 &amp; 7003\\ 17933 &amp; -17390 &amp; -543\end{pmatrix}\begin{pmatrix}L'\\M'\\S'\end{pmatrix},
+  \end{gathered} \tag{14.17}$$
+  <p>where \(L' = \mathrm{PQ}(L)\) and so on, with</p>
+  $$\mathrm{PQ}(Y) = \left(\frac{c_1 + c_2\,Y^{m_1}}{1 + c_3\,Y^{m_1}}\right)^{m_2}, \qquad Y = \frac{\text{luminance}}{10\,000\ \mathrm{cd/m^2}}, \tag{14.18}$$
+  <p>and the exact rationals \(m_1 = 2610/16384 = 0.1593\), \(m_2 = 2523/32 = 78.84\), \(c_1 = 3424/4096 = 0.8359\),
+  \(c_2 = 2413/128 = 18.85\) and \(c_3 = 2392/128 = 18.69\). PQ was fitted to the eye's threshold of contrast over
+  the whole range up to 10,000 cd/m² (<a class="cite" href="#r-miller13">Miller, Nezamabadi and Daly 2013</a>), so
+  that equal steps in it are close to equally visible. Each row of the first matrix sums to 4096, so a grey has
+  \(L = M = S\); the \(C_T\) and \(C_P\) rows of the second sum to zero, so it has no chroma. The hue-preserving
+  result takes the <em>intensity</em> of the per-channel result and the <em>chroma</em> of the input, scaled by a
+  fade:</p>
+  $$\begin{gathered}
+  \big(I, C_T, C_P\big)_{\text{hue}} = \Big(I\big[T(\mathbf c)\big],\; s\,C_T[\mathbf c],\; s\,C_P[\mathbf c]\Big),\\[6pt]
+  s = 1 - \mathrm{smoothstep}\big(0.98,\ 1.16,\ I[\mathbf c]/I_P\big),
+  \end{gathered} \tag{14.19}$$
+  <p>where \(I_P\) is the intensity of a grey at the peak. A colour well below the peak keeps its chroma, and so
+  its hue, exactly; as it approaches the peak its chroma fades out, so the brightest colours go to white, as an
+  over-exposed flame does on film. The operator's output is the blend, taken in linear Rec.2020:</p>
+  $$\mathbf d = \min\Big(0.4\;T(\mathbf c) + 0.6\;\mathrm{RGB}\big[(I, C_T, C_P)_{\text{hue}}\big],\ P\Big). \tag{14.20}$$
+  <p>Its authors give the reason for keeping 40% of the per-channel result: separating intensity from chroma
+  removes most of the twist, but a slight twist gives a natural, camera-like look
+  (<a class="cite" href="#r-yasutomi25">Yasutomi et al. 2025</a>). Since a grey has no chroma, both paths give the
+  same grey, and the middle-grey result above holds for the full operator. Neither the separation nor the blend is
+  new in games. <a class="cite" href="#r-lottes16">Lottes (2016)</a> tone mapped the largest channel and kept the
+  ratios. Frostbite's HDR display mapping desaturated by intensity in ICtCp and blended a compression that keeps
+  the RGB ratios with a per-channel one in the same 60 to 40 proportion, on the same grounds, that some hue shift
+  looks more pleasing (<a class="cite" href="#r-fry17">Fry 2017</a>). GT7's steps are to take the hue path's
+  intensity from the per-channel curve and its chroma from the input, both in ICtCp, and to publish a reference
+  sample anyone can check against.</p>
+  <p>In SDR the display sets a limit no operator escapes. A saturated colour brighter than the screen can show at
+  its chromaticity, like the orange of figure 14.9 more than 1.3 stops above grey, must give up saturation, hue or
+  brightness. GT7's hue path gives up saturation as the colour nears the peak, its 40% per-channel share gives up a
+  little hue, and where the result still exceeds the screen's white in one channel, the clip of section 14.8 gives
+  up more. Such colours bend toward the secondaries, later and paler than through a clip. The authors also note
+  that ICtCp twists high-chroma blues, which JzAzBz (<a class="cite" href="#r-safdar17">Safdar et al. 2017</a>)
+  avoids, and their sample offers both.</p>
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> ICtCp's hue is only approximately constant along lines of
+    constant \(C_P/C_T\), and the blend in (14.20) is a tuned compromise, not a model of any film or eye. The fade
+    from 0.98 to 1.16 of the peak's intensity, the blend's 0.6 and the curve's four parameters are the values of the
+    published sample; they are tuned choices, not derived ones, though Frostbite arrived at the same 0.6.</p>
+  </div>
+
+  <h2 id="pixel"><span class="sn">14.8</span>Gamut and encoding</h2>
+  <h3>Into the display's gamut</h3>
+  <p>An SDR display expects Rec.709 primaries. The operator's result, in Rec.2020, is converted back to them by the
+  inverse of the BT.2087 matrix (<a class="cite" href="#r-bt2087">ITU-R BT.2087</a>; the reverse direction is
+  discussed in <a class="cite" href="#r-bt2407">Report ITU-R BT.2407</a>), and whatever falls outside \([0,1]\) is
+  held to it. That clip acts on each channel, and for colours the display cannot show, outside its triangle or
+  brighter than it can make them at their chromaticity, it brings back the skew the hue path removed: the difference
+  between GT7's dotted and solid paths in figure 14.9. Gamut mapping is the principled fix: move such a colour
+  toward the grey axis along a path of constant hue until it fits. ACES 2.0 compresses in \(J\)
+  and \(M\) at constant \(h\), along lines that slope toward the \(J\) axis, so that bright colours also darken and
+  dark ones lighten as they lose colourfulness
+  (<a class="cite" href="#r-aces20">Academy Software Foundation 2024</a>); ACES 1.3 added a reference gamut
+  compression in RGB (<a class="cite" href="#r-aces13">2021</a>); and <a class="cite" href="#r-ottosson21">Ottosson
+  (2021)</a> gives cheap analytic clips for sRGB in Oklab. Oklab and JzAzBz are the alternatives to ICtCp where a
+  hue-linear space is wanted.</p>
+
+  <h3>SDR: the sRGB encode</h3>
+  <p>For SDR, the operator's output divided by \(P\) is linear display light with 1 at the screen's white. A
+  screen does not respond linearly to its codes, and the sRGB standard
+  (<a class="cite" href="#r-iec61966">IEC 61966-2-1</a>) defines the encoding a renderer applies:</p>
+  $$\mathrm{enc}(v) = \begin{cases} 12.92\,v, &amp; v \le 0.0031308,\\ 1.055\,v^{1/2.4} - 0.055, &amp; v \gt 0.0031308.\end{cases} \tag{14.21}$$
+  <p>The curve is close to a power of \(1/2.2\) but has a short linear segment at black. It must be applied exactly
+  once. A render target with an sRGB format encodes by this function in hardware when it is written, and decodes when
+  it is read; a renderer that also encodes in its shader applies the curve twice and lifts the whole image. Middle
+  grey, 0.1794 after GT7, encodes to 0.4606, code 117 of 255. ISO 12232's standard output sensitivity places an
+  18% grey at code 118, since \(\mathrm{enc}(0.18) = 0.4614\): the operator's 0.35% shows as one code.</p>
+  <p>Which function a display decodes with is less settled than which one encodes. The standard describes its
+  reference display by a pure power of 2.2, many displays decode that way, and others, often calibrated
+  professional ones, use the piecewise function; a close reading of the standard by the developers of the
+  colour-science library concludes that the piecewise function is the intended one
+  (<a class="cite" href="#r-colour19">Colour Developers 2019</a>). The two agree within about 2% from a tenth of
+  white up, but not near black: a pixel at 1% of white, code 25, is shown at 0.6% by a pure 2.2 decode, and code 10
+  at a quarter of its intended light. The mismatch also appears inside one machine. An operating system that composites
+  SDR content into an HDR desktop decodes it with one of the two, and content graded on a display of the other kind
+  shows its shadows lifted or crushed. This book takes the standard's side: encode with the piecewise function, the
+  exact inverse of the decode every sRGB texture and render target applies, so that a renderer's own round trips
+  are exact.</p>
+
+  <h3>HDR: PQ in a Rec.2020 container</h3>
+  <p>An HDR display is driven in absolute luminance. HDR10, the common format, is BT.2100's PQ: the inverse EOTF
+  of SMPTE ST 2084, (14.18), applied to display luminance, in Rec.2020 primaries and 10 bits a channel. PQ spaces
+  its codes by the eye's threshold of contrast, which is why 10 bits a channel can span the whole range. A PC swap
+  chain can also be linear: scRGB holds half floats in Rec.709 primaries with 1.0 at 80 cd/m², values above
+  1 and below 0 meaning brighter and more saturated, and the system encodes to PQ for the display
+  (<a class="cite" href="#r-microsoft">Microsoft</a>).</p>
+  <p>Three levels then place the image. The <em>peak</em> is the display's, read from the metadata it reports
+  (SMPTE ST 2086, through the operating system) or set by the player on a calibration screen. The HDR Gaming
+  Interest Group's guidelines ask a game to parameterise its tone mapper by the brightest level the display can show
+  without tone mapping of its own, and the display, in its game mode, to leave that range alone
+  (<a class="cite" href="#r-hgig19">HGIG 2019</a>). <em>Paper white</em> is where diffuse white sits. Report ITU-R
+  BT.2408 puts HDR reference white at 203 cd/m² (<a class="cite" href="#r-bt2408">ITU-R BT.2408</a>); Windows lets
+  the user set the level at which it shows SDR content, typically about 200 cd/m² on a desktop monitor
+  (<a class="cite" href="#r-microsoft">Microsoft</a>); GT7 uses 250. And content brighter than a display's peak is
+  compressed by the display or the player. The same report gives the usual example, an EETF that leaves the middle
+  of the PQ range alone and rolls the highlights off along a spline to the display's peak
+  (<a class="cite" href="#r-bt2408">ITU-R BT.2408</a>).</p>
+
+  <h2 id="dither"><span class="sn">14.9</span>Dither</h2>
+  <p>Eight bits a channel leave visible steps in a slow gradient of dark sky, and ten bits leave them in a slower
+  one. Adding a small noise before rounding trades the steps for grain the eye does not see as structure. Without
+  it, the rounding error is a fixed function of the signal, a sawtooth, and that function's structure is what shows
+  as bands. Let the total error be \(\varepsilon = Q(x + \nu) - x\) for a dither \(\nu\), in units of one code, and
+  let \(\qv{P_\nu}(u) = \mathbb E\big[e^{-2\pi i u \nu}\big]\) be the dither's characteristic function. Expanding the
+  sawtooth and its square in Fourier series, whose coefficients are non-zero at every non-zero integer frequency,
+  shows that the error's mean is independent of the signal exactly when \(\qv{P_\nu}\) vanishes at every non-zero
+  integer, and that its variance is independent too when the derivative vanishes there as well
+  (<a class="cite" href="#r-wannamaker00">Wannamaker et al. 2000</a>):</p>
+  $$\qv{P_\nu}(k) = 0 \quad\text{and}\quad \qv{P_\nu'}(k) = 0 \qquad \text{for every integer } k \ne 0. \tag{14.22}$$
+  <p>A uniform dither one code wide, <em>rectangular</em>, has \(\qv{P_\nu}(u) = \sin(\pi u)/(\pi u)\). Its zeros
+  make the mean error zero for every signal, but its derivative does not vanish there, and the error's variance
+  swings with the signal, from 0 on a code to a quarter of a code squared halfway between: the noise itself shows the
+  bands (figure 14.11). The difference of two independent uniforms, <em>triangular</em> and spanning one code either
+  way, has \(\qv{P_\nu} = \big(\sin(\pi u)/(\pi u)\big)^2\), with double zeros, and both moments become independent
+  of the signal (<a class="cite" href="#r-lipshitz92">Lipshitz, Wannamaker and Vanderkooy 1992</a>). The price is
+  noise: the total error's variance is a quarter of a code squared everywhere, the dither's sixth plus the rounding's
+  twelfth, three times the twelfth of plain rounding.</p>
+  <p>Which noise matters as much as its distribution. White noise has power at every spatial frequency; noise
+  whose power sits at high frequencies, <em>blue noise</em>, is harder to see, since the eye's sensitivity to
+  contrast falls at high frequencies. <a class="cite" href="#r-ulichney93">Ulichney's (1993)</a> void-and-cluster
+  method builds such masks, and a quasirandom sequence gives a cheap mask, computed rather than stored, whose
+  samples are also spread evenly (<a class="cite" href="#r-roberts18">Roberts 2018</a>). Spatiotemporal blue-noise masks
+  (<a class="cite" href="#r-wolfe22">Wolfe et al. 2022</a>) are blue in each frame and also over time, so that
+  averaging frames, by the eye or by a temporal filter, removes the noise sooner, and
+  <a class="cite" href="#r-donnelly24">Donnelly et al. (2024)</a> shape the spectrum to the filter that will
+  follow. A triangular value can be made from a single blue-noise uniform \(u\) by the triangular distribution's
+  inverse CDF,</p>
+  $$\nu = \operatorname{sgn}(u')\,\Big(1 - \sqrt{1 - |u'|}\Big), \qquad u' = 2u - 1,$$
+  <p>which keeps the mask's ordering and so most of its spectrum; a triangular dither summed from two masks is
+  triangular only if the two are independent. Changing the pattern every frame lets the eye and temporal filtering
+  average it away (<a class="cite" href="#r-gjol14">Gjøl 2014</a>). At the two ends of the range the dither must
+  not lift a black to a grey or pull a white down: faded out near black and white, it leaves both exact.</p>
+
+  <figure class="wide" id="fig-14-11">
+    <div class="plate">
+      <svg viewBox="0 0 760 470" role="img" aria-label="Interactive. A dark gradient, its contrast stretched, rounded to 8 bits four ways: plain rounding shows bands; a rectangular dither breaks them but its noise still varies with the signal; a triangular dither is even; triangular blue noise is even and finer. Below, two plots against where the signal falls between two codes: the mean error, a sawtooth without dither and flat with either dither; and the variance, zero without dither, an arch for the rectangular dither and flat for the triangular one."></svg>
+      <div class="controls">
+        <label>Dither amplitude <input type="range" min="0" max="2" step="0.05" value="1" aria-label="Dither amplitude relative to its nominal width"><output>1.00×</output></label>
+        <span class="group">Show
+          <button type="button" data-frames="1" aria-pressed="true">one frame</button>
+          <button type="button" data-frames="16" aria-pressed="false">sixteen frames averaged</button>
+        </span>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 14.11</span> A dark gradient, its contrast stretched twenty-five times,
+    rounded to 8 bits four ways. Plain rounding bands; a rectangular dither breaks the bands but its noise still
+    varies with the signal; a triangular one is even; triangular blue noise is even and finer. Below, the error's mean
+    and variance against where the signal falls between two codes. Average sixteen frames, each with a new pattern,
+    and the noise goes while the gradient stays; change the amplitude and the triangular dither loses its flat
+    variance.</figcaption>
+  </figure>
+  <div class="aside engine">
+    <p><span class="tag">In OHAO.</span> The dither is triangular and quasirandom, changed every frame, and held
+    off at black and white, so that black stays black and white stays white.</p>
+  </div>
+
+  <h2 id="choice"><span class="sn">14.10</span>The state of the art, and OHAO's choice</h2>
+  <p><em>The requirement.</em> The renderer is judged in scene-referred values, against its path tracer and
+  against closed forms (<a href="02-rendering-equation.html#referee">chapter 2</a>), and every image it shows
+  passes through the display transform. So the transform must not move the numbers the judge reads: what the meter
+  exposes as grey must show as grey, and what the two renderers agree on must look the same.</p>
+  <p><em>What the field does.</em> Engines expose like a physical camera (<a class="cite" href="#r-lagarde14">Lagarde
+  and de Rousiers 2014</a>; <a class="cite" href="#r-guy18">Guy and Agopian 2018</a>) and meter from a histogram of
+  log luminance. Local exposure by an edge-aware base (<a class="cite" href="#r-durand02">Durand and Dorsey
+  2002</a>) has moved through the bilateral grid (<a class="cite" href="#r-chen07">Chen et al. 2007</a>) into
+  shipped games (<a class="cite" href="#r-patry21">Patry 2021</a>) and general-purpose engines
+  (<a class="cite" href="#r-epic">Epic Games</a>), with exposure fusion as the newer alternative
+  (<a class="cite" href="#r-wronski22">Wronski 2022</a>). For the curve, filmic per-channel operators long dominated
+  games, from Hable's (2010) to fits of ACES 1.x; colour-managed transforms followed: AgX in Blender, Khronos PBR
+  Neutral for product and material viewing, ACES 2.0 for film, and GT7's operator, published with a reference sample
+  in 2025, after Frostbite's on the same idea (<a class="cite" href="#r-fry17">Fry 2017</a>). Table 14.2 and figure
+  14.12 measure the curves against the requirements of section 14.6, from their published formulas.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Table 14.2. Tone curves against the requirements, on an SDR display unless stated. Grey is an exposed
+      0.18; white is 99% of the display's white. Computed from the published formulas, except ACES 2.0's grey, from its
+      documentation, whose tone scale shows an input of 2.0, 3.5 stops above grey, at 64% of a 100 cd/m² white.</caption>
+      <thead><tr><th>Operator</th><th class="num">Grey shows as</th><th class="num">Stops above grey to white</th><th>Hue path</th><th>Knows the peak</th></tr></thead>
+      <tbody>
+        <tr><td>Clip</td><td class="num">18.0%</td><td class="num">2.5</td><td>per channel</td><td>no</td></tr>
+        <tr><td>Reinhard, \(v/(1+v)\)</td><td class="num">15.3%</td><td class="num">9.1</td><td>per channel, or luminance</td><td>no</td></tr>
+        <tr><td>Hable 2010</td><td class="num">12.8%</td><td class="num">4.9</td><td>per channel</td><td>no</td></tr>
+        <tr><td>ACES 1.x, Narkowicz's fit</td><td class="num">26.7%</td><td class="num">4.9</td><td>per channel</td><td>no</td></tr>
+        <tr><td>ACES 1.x, Hill's fit</td><td class="num">10.6%</td><td class="num">6.5</td><td>per channel, in ACES's primaries</td><td>no</td></tr>
+        <tr><td>ACES 2.0, 100 cd/m²</td><td class="num">10.0%</td><td class="num">more than 3.5</td><td>constant appearance hue</td><td>yes</td></tr>
+        <tr><td>AgX</td><td class="num">21.5%</td><td class="num">6.4</td><td>per channel, inset primaries</td><td>no</td></tr>
+        <tr><td>Khronos PBR Neutral</td><td class="num">14.0%</td><td class="num">5.1</td><td>straight line to white</td><td>no</td></tr>
+        <tr><td>GT7, SDR</td><td class="num">17.9%</td><td class="num">3.0</td><td>ICtCp, blended</td><td>yes</td></tr>
+        <tr><td>GT7, HDR at 1,000 cd/m²</td><td class="num">17.9% of paper white</td><td class="num">5.0</td><td>ICtCp, blended</td><td>yes</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="wide" id="fig-14-12">
+    <div class="plate">
+      <svg viewBox="0 0 760 380" role="img" aria-label="Each operator's grey ramp from four stops below middle grey to ten above, one row each, with a tick where it reaches 99 per cent of its display's white: the clip at 2.5 stops, GT7 in SDR at 3.0, GT7 on a 1,000 cd/m² display at 5.0, Hable at 4.9, Narkowicz's ACES fit at 4.9, PBR Neutral at 5.1, AgX at 6.4, Hill's ACES fit at 6.5 and Reinhard at 9.1."></svg>
+    </div>
+    <figcaption><span class="fn">Figure 14.12</span> Where each curve spends its range: every operator's grey ramp
+    from four stops below middle grey to ten above, as a fraction of its own display's white, with a tick at 99% of
+    it. A clip and GT7 in SDR keep the least room for highlights; GT7 on a 1,000 cd/m² display keeps two stops more
+    with the same curve; the filmic curves keep about five to six and a half, and move grey to pay for it.</figcaption>
+  </figure>
+
+  <p><em>What OHAO takes, and why.</em> Physical exposure (14.5); the centre-weighted percentile meter of (14.7)
+  and (14.8), with eased adaptation and a night key; local exposure by a bilateral grid where a camera asks for
+  it; GT7's operator by default, with Khronos PBR Neutral kept for reviewing materials; the exact sRGB encode with a
+  triangular quasirandom dither; and bloom that moves energy, by (14.13), with no threshold. GT7's curve is the
+  identity from 0.215 to 0.444 of paper white in SDR and moves middle grey by 0.35%, so what the meter exposes as
+  grey is shown as grey; its highlights roll into white, holding their hue while the display can show them and
+  skewing less than through a clip where it cannot; and one curve serves SDR and HDR, with one number for the
+  display. PBR Neutral stays because it promises identity for a
+  different thing. GT7 keeps exposed scene radiance, so an exposed grey of 0.18 shows as 0.179. PBR Neutral keeps a
+  base colour, on a glossy dielectric under unit white light, by subtracting the 4% specular reflection such a
+  surface adds, which is why an exposed grey shows as 0.14. A material review asks the second question; a frame asks
+  the first.</p>
+  <p><em>Three objections.</em> The first is the highlights. In SDR, GT7 reaches white 3.0 stops above grey, half a
+  stop after a clip, where Hable's curve and the ACES fits take about five to six and a half: it trades highlight
+  gradation for mid-tone fidelity, and a sunlit sky that a filmic curve would grade into white turns white sooner.
+  Saturated highlights pay too: a colour brighter than the screen can show still bends toward a secondary on its
+  way to white, if later and paler than through a clip, and only gamut mapping (section 14.8) would remove that.
+  Both prices are specific to SDR: with the same curve at \(P = 10\), white comes 5.0 stops above grey, and the
+  display can show far more of each colour. They are also the prices local exposure lowers, since (14.10) pulls
+  each region's mean toward the key before the curve, and the curve's three stops then have less range to
+  cover.</p>
+  <p>The second is appearance. Identity in the middle tones is fidelity to radiometry, not to appearance. A dim
+  surround and a dimmer display argue for more contrast, television builds in a system gamma of about 1.2, and
+  BT.2408 even places an 18% grey card at 26 cd/m², 12.8% of its reference white of 203. The answer is the
+  requirement: the images on the screen are the ones the referee's numbers describe, and a correction for
+  appearance applied inside the one transform every image passes through would be applied to the evidence too. GT7's
+  authors reached the same requirement from the other side: having started from AMD's filmic curve
+  (<a class="cite" href="#r-lottes16">Lottes 2016</a>), they found in their trials that a linear response across the
+  correctly exposed range is crucial for realism (<a class="cite" href="#r-yasutomi25">Yasutomi et al. 2025</a>). And GT7 concedes what it can without moving grey, a log-log slope of 1.05 there.</p>
+  <p>The third is ACES 2.0, which now holds hue and knows the peak as GT7 does. Its tone scale places grey at 10%
+  of a 100 cd/m² white by design, and its requirements allow a mid-tone slope up to 1.55: a look, which the
+  requirement excludes.</p>
+  <p><em>What it leaves out.</em> Looks that move the middle tones by design: ACES 1.x's per-channel skews, ACES
+  2.0's and AgX's tone scales; any threshold bloom; lens effects beyond the glow.</p>
+  <p><em>One transform for every image.</em> Every image the renderer produces, real-time, path traced or
+  denoised, passes through the same function. Two renderers' images therefore differ only where the renderers do,
+  and a difference seen on the screen is a difference in the light.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-aces13">Academy of Motion Picture Arts and Sciences. 2021. ACES 1.3: reference gamut compression. <a href="https://docs.acescentral.com/">docs.acescentral.com</a>.</li>
+      <li id="r-aces20">Academy Software Foundation. 2024. ACES 2.0 output transforms: technical details (rendering overview, tone mapping, chroma compression, gamut compression). Released to developers in 2024 and to users in 2025. <a href="https://docs.acescentral.com/">docs.acescentral.com</a>.</li>
+      <li id="r-aubry14">Mathieu Aubry, Sylvain Paris, Samuel W. Hasinoff, Jan Kautz and Frédo Durand. 2014. Fast local Laplacian filters. <i>ACM Transactions on Graphics</i> 33(5).</li>
+      <li id="r-bartleson67">C. J. Bartleson and E. J. Breneman. 1967. Brightness perception in complex fields. <i>Journal of the Optical Society of America</i> 57(7).</li>
+      <li id="r-chen07">Jiawen Chen, Sylvain Paris and Frédo Durand. 2007. Real-time edge-aware image processing with the bilateral grid. <i>ACM Transactions on Graphics</i> 26(3) (SIGGRAPH 2007).</li>
+      <li id="r-colour19">Colour Developers. 2019. sRGB EOTF: pure gamma 2.2 function or piece-wise function? <a href="https://www.colour-science.org/posts/srgb-eotf-pure-gamma-22-or-piece-wise-function/">colour-science.org</a>.</li>
+      <li id="r-donnelly24">William Donnelly, Alan Wolfe, Judith Bütepage and Jon Valdés. 2024. FAST: filter-adapted spatio-temporal sampling for real-time rendering. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 7(1) (I3D 2024).</li>
+      <li id="r-durand02">Frédo Durand and Julie Dorsey. 2002. Fast bilateral filtering for the display of high-dynamic-range images. <i>ACM Transactions on Graphics</i> 21(3) (SIGGRAPH 2002).</li>
+      <li id="r-eilertsen17">Gabriel Eilertsen, Rafał K. Mantiuk and Jonas Unger. 2017. A comparative review of tone-mapping algorithms for high dynamic range video. <i>Computer Graphics Forum</i> 36(2) (Eurographics 2017, state of the art report).</li>
+      <li id="r-epic">Epic Games. Auto exposure in Unreal Engine (histogram metering, adaptation speed, exposure compensation curve, local exposure) and Bloom in Unreal Engine (convolution bloom). Unreal Engine 5 documentation. <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/auto-exposure-in-unreal-engine">dev.epicgames.com</a>.</li>
+      <li id="r-fairchild13">Mark D. Fairchild. 2013. <i>Color Appearance Models</i>, 3rd edition. Wiley.</li>
+      <li id="r-ferwerda96">James A. Ferwerda, Sumanta N. Pattanaik, Peter Shirley and Donald P. Greenberg. 1996. A model of visual adaptation for realistic image synthesis. <i>Proceedings of SIGGRAPH 96</i>.</li>
+      <li id="r-fry17">Alex Fry. 2017. High dynamic range color grading and display in Frostbite. <i>Game Developers Conference 2017</i>, Electronic Arts.</li>
+      <li id="r-gjol14">Mikkel Gjøl. 2014. Banding in games: a noisy rant. Presentation, Playdead. <a href="http://loopit.dk/banding_in_games.pdf">loopit.dk</a>.</li>
+      <li id="r-guy18">Romain Guy and Mathias Agopian. 2018. Physically based rendering in Filament (sections on the physically based camera and pre-exposed lights). <a href="https://google.github.io/filament/Filament.md.html">google.github.io/filament</a>.</li>
+      <li id="r-hable10">John Hable. 2010. Uncharted 2: HDR lighting. <i>Game Developers Conference 2010.</i></li>
+      <li id="r-hable10b">John Hable. 2010. Filmic tonemapping operators. Blog post, filmicworlds.com, 5 May 2010. <a href="http://filmicworlds.com/blog/filmic-tonemapping-operators/">filmicworlds.com</a>.</li>
+      <li id="r-hable17">John Hable. 2017. Filmic tonemapping with piecewise power curves. Blog post, filmicworlds.com, 26 March 2017. <a href="http://filmicworlds.com/blog/filmic-tonemapping-with-piecewise-power-curves/">filmicworlds.com</a>.</li>
+      <li id="r-hasinoff16">Samuel W. Hasinoff, Dillon Sharlet, Ryan Geiss, Andrew Adams, Jonathan T. Barron, Florian Kainz, Jiawen Chen and Marc Levoy. 2016. Burst photography for high dynamic range and low-light imaging on mobile cameras. <i>ACM Transactions on Graphics</i> 35(6) (SIGGRAPH Asia 2016).</li>
+      <li id="r-hellwig22">Luke Hellwig and Mark D. Fairchild. 2022. Brightness, lightness, colorfulness, and chroma in CIECAM02 and CAM16. <i>Color Research and Application</i> 47(5).</li>
+      <li id="r-hgig19">HDR Gaming Interest Group. 2019. For a better HDR gaming experience: best practice recommendations for game HDR creation, version 1.1. <a href="https://www.hgig.org/">hgig.org</a>.</li>
+      <li id="r-hill16">Stephen Hill. 2016. A fit of the ACES reference rendering and output transforms, with their input and output matrices. Published in the BakingLab sample of Matt Pettineo and David Neubelt.</li>
+      <li id="r-hunt04">R. W. G. Hunt. 2004. <i>The Reproduction of Colour</i>, 6th edition. Wiley.</li>
+      <li id="r-iec61966">IEC. 1999. IEC 61966-2-1: Multimedia systems and equipment – Colour measurement and management – Part 2-1: Colour management – Default RGB colour space – sRGB.</li>
+      <li id="r-iso12232">ISO. 2019. ISO 12232: Photography – Digital still cameras – Determination of exposure index, ISO speed ratings, standard output sensitivity, and recommended exposure index.</li>
+      <li id="r-iso2720">ISO. 1974. ISO 2720: General purpose photographic exposure meters (photoelectric type) – Guide to product specification.</li>
+      <li id="r-bt709">ITU-R. 2015. Recommendation BT.709-6: Parameter values for the HDTV standards for production and international programme exchange.</li>
+      <li id="r-bt1886">ITU-R. 2011. Recommendation BT.1886: Reference electro-optical transfer function for flat panel displays used in HDTV studio production.</li>
+      <li id="r-bt2087">ITU-R. 2015. Recommendation BT.2087: Colour conversion from Recommendation ITU-R BT.709 to Recommendation ITU-R BT.2020.</li>
+      <li id="r-bt2100">ITU-R. 2025. Recommendation BT.2100-3: Image parameter values for high dynamic range television for use in production and international programme exchange.</li>
+      <li id="r-bt2407">ITU-R. 2017. Report BT.2407: Colour gamut conversion from Recommendation ITU-R BT.2020 to Recommendation ITU-R BT.709.</li>
+      <li id="r-bt2408">ITU-R. 2026. Report BT.2408-9: Guidelines for operational practices in high dynamic range television production. Table 1 (reference levels) and Annex 5 (the EETF).</li>
+      <li id="r-jimenez14">Jorge Jimenez. 2014. Next generation post processing in Call of Duty: Advanced Warfare. <i>SIGGRAPH 2014 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-karis13">Brian Karis. 2013. Tone mapping. Blog post, Graphic Rants, 15 December 2013. <a href="http://graphicrants.blogspot.com/2013/12/tone-mapping.html">graphicrants.blogspot.com</a>.</li>
+      <li id="r-khronos24">The Khronos Group. 2024. Khronos PBR Neutral tone mapper. <a href="https://github.com/KhronosGroup/ToneMapping">github.com/KhronosGroup/ToneMapping</a>.</li>
+      <li id="r-kirk11">Adam G. Kirk and James F. O'Brien. 2011. Perceptually based tone mapping for low-light conditions. <i>ACM Transactions on Graphics</i> 30(4) (SIGGRAPH 2011).</li>
+      <li id="r-lagarde14">Sébastien Lagarde and Charles de Rousiers. 2014. Moving Frostbite to physically based rendering. <i>SIGGRAPH 2014 course: Physically Based Shading in Theory and Practice.</i> <a href="https://blog.selfshadow.com/publications/s2014-shading-course/">Course page</a>.</li>
+      <li id="r-li17">Changjun Li, Zhiqiang Li, Zhifeng Wang, Yang Xu, Ming Ronnier Luo, Guihua Cui, Manuel Melgosa, Michael H. Brill and Michael Pointer. 2017. Comprehensive color solutions: CAM16, CAT16, and CAM16-UCS. <i>Color Research and Application</i> 42(6).</li>
+      <li id="r-lipshitz92">Stanley P. Lipshitz, Robert A. Wannamaker and John Vanderkooy. 1992. Quantization and dither: a theoretical survey. <i>Journal of the Audio Engineering Society</i> 40(5).</li>
+      <li id="r-lottes16">Timothy Lottes. 2016. Advanced techniques and optimization of HDR VDR color pipelines. <i>Game Developers Conference 2016</i>, AMD.</li>
+      <li id="r-mantiuk08">Rafał Mantiuk, Scott Daly and Louis Kerofsky. 2008. Display adaptive tone mapping. <i>ACM Transactions on Graphics</i> 27(3) (SIGGRAPH 2008).</li>
+      <li id="r-mertens07">Tom Mertens, Jan Kautz and Frank Van Reeth. 2007. Exposure fusion. <i>Pacific Graphics 2007</i>.</li>
+      <li id="r-microsoft">Microsoft. Use DirectX with Advanced Color on high/standard dynamic range displays. Win32 documentation. <a href="https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range">learn.microsoft.com</a>.</li>
+      <li id="r-miller13">Scott Miller, Mahdi Nezamabadi and Scott Daly. 2013. Perceptual signal coding for more efficient usage of bit codes. <i>SMPTE Motion Imaging Journal</i> 122(4).</li>
+      <li id="r-narkowicz16">Krzysztof Narkowicz. 2016. ACES filmic tone mapping curve. Blog post, 6 January 2016. <a href="https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/">knarkowicz.wordpress.com</a>.</li>
+      <li id="r-ottosson20">Björn Ottosson. 2020. A perceptual color space for image processing (Oklab). Blog post. <a href="https://bottosson.github.io/posts/oklab/">bottosson.github.io</a>.</li>
+      <li id="r-ottosson21">Björn Ottosson. 2021. sRGB gamut clipping. Blog post. <a href="https://bottosson.github.io/posts/gamutclipping/">bottosson.github.io</a>.</li>
+      <li id="r-paris06">Sylvain Paris and Frédo Durand. 2006. A fast approximation of the bilateral filter using a signal processing approach. <i>European Conference on Computer Vision (ECCV 2006)</i>.</li>
+      <li id="r-paris11">Sylvain Paris, Samuel W. Hasinoff and Jan Kautz. 2011. Local Laplacian filters: edge-aware image processing with a Laplacian pyramid. <i>ACM Transactions on Graphics</i> 30(4) (SIGGRAPH 2011).</li>
+      <li id="r-patry21">Jasmin Patry. 2021. Real-time samurai cinema: lighting, atmosphere, and tonemapping in Ghost of Tsushima. <i>SIGGRAPH 2021 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-pattanaik00">Sumanta N. Pattanaik, Jack Tumblin, Hector Yee and Donald P. Greenberg. 2000. Time-dependent visual adaptation for fast realistic image display. <i>Proceedings of SIGGRAPH 2000</i>.</li>
+      <li id="r-reinhard02">Erik Reinhard, Michael Stark, Peter Shirley and James Ferwerda. 2002. Photographic tone reproduction for digital images. <i>ACM Transactions on Graphics</i> 21(3) (SIGGRAPH 2002).</li>
+      <li id="r-ritschel09">Tobias Ritschel, Matthias Ihrke, Jeppe Revall Frisvad, Joris Coppens, Karol Myszkowski and Hans-Peter Seidel. 2009. Temporal glare: real-time dynamic simulation of the scattering in the human eye. <i>Computer Graphics Forum</i> 28(2) (Eurographics 2009).</li>
+      <li id="r-roberts18">Martin Roberts. 2018. The unreasonable effectiveness of quasirandom sequences. Blog post, extremelearning.com.au.</li>
+      <li id="r-safdar17">Muhammad Safdar, Guihua Cui, Youn Jin Kim and Ming Ronnier Luo. 2017. Perceptually uniform color space for image signals including high dynamic range and wide gamut. <i>Optics Express</i> 25(13).</li>
+      <li id="r-st2084">SMPTE. 2014. ST 2084: High dynamic range electro-optical transfer function of mastering reference displays.</li>
+      <li id="r-sobotka22">Troy Sobotka. 2022. AgX, a picture formation transform. An adapted version has been Blender's default view transform since version 4.0 (2023). <a href="https://github.com/sobotka/AgX">github.com/sobotka/AgX</a>.</li>
+      <li id="r-spencer95">Greg Spencer, Peter Shirley, Kurt Zimmerman and Donald P. Greenberg. 1995. Physically-based glare effects for digital images. <i>Proceedings of SIGGRAPH 95</i>.</li>
+      <li id="r-stachowiak23">Tomasz Stachowiak. 2023. Tony McMapface: a display transform for real-time applications. <a href="https://github.com/h3r2tic/tony-mc-mapface">github.com/h3r2tic/tony-mc-mapface</a>.</li>
+      <li id="r-uchimura17">Hajime Uchimura. 2017. HDR theory and practice. <i>CEDEC 2017.</i></li>
+      <li id="r-uchimura18">Hajime Uchimura and Kentaro Suzuki. 2018. Practical HDR and wide color techniques in Gran Turismo Sport. <i>SIGGRAPH Asia 2018 courses.</i></li>
+      <li id="r-ulichney93">Robert A. Ulichney. 1993. Void-and-cluster method for dither array generation. <i>Proceedings of SPIE</i> 1913, Human Vision, Visual Processing, and Digital Display IV.</li>
+      <li id="r-cie99">J. J. Vos. 1999. Disability glare. CIE 135/1, in <i>CIE Collection 1999: Vision and Colour, Physical Measurement of Light and Radiation</i>. The report of CIE TC 1-18, which recommends the CIE standard glare observer.</li>
+      <li id="r-wannamaker00">Robert A. Wannamaker, Stanley P. Lipshitz, John Vanderkooy and J. Nelson Wright. 2000. A theory of nonsubtractive dither. <i>IEEE Transactions on Signal Processing</i> 48(2).</li>
+      <li id="r-wolfe22">Alan Wolfe, Nathan Morrical, Tomas Akenine-Möller and Ravi Ramamoorthi. 2022. Spatiotemporal blue noise masks. <i>Eurographics Symposium on Rendering 2022</i>.</li>
+      <li id="r-wronski22">Bart Wronski. 2022. Exposure fusion: local tonemapping for real-time rendering. Blog post, bartwronski.com, 28 February 2022.</li>
+      <li id="r-yasutomi25">Kenichiro Yasutomi, Kentaro Suzuki and Hajime Uchimura. 2025. Driving toward reality: physically based tone mapping and perceptual fidelity in Gran Turismo 7. <i>SIGGRAPH 2025 course: Physically Based Shading in Theory and Practice</i>, with a reference implementation under the MIT licence. <a href="https://blog.selfshadow.com/publications/s2025-shading-course/">Course page</a>.</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="13-time.html"><span>Chapter 13</span>Time</a>
+    <a class="next" href="15-bc6h.html"><span>Chapter 15</span>Compressing light</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noai, noimageai">
+<title>Layers | Drawing Light</title>
+<meta name="description" content="OpenPBR Surface as a stack of layers: the adding equation and albedo scaling, the clear coat with its absorption and Saunderson darkening, the exact interfaced Lambertian, fuzz from linearly transformed cosines, thin-film interference integrated in Fourier space, thin panes and anisotropy, and why OHAO layers this way.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&amp;display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="book.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="js/book.js"></script>
+<script defer src="js/ch06.js"></script>
+<style>
+  /* The table of options in section 6.9. */
+  table.options td:not(:first-child), table.options th:not(:first-child) { text-align: center; }
+  table.options td:first-child { min-width: 12rem; }
+  table.options th:not(:first-child) { min-width: 5.5rem; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="book-name" href="index.html">Drawing Light</a>
+  <span class="bar-links"><a href="index.html#contents">Contents</a><a href="glossary.html">Glossary</a></span>
+</header>
+
+<main class="page chapter" id="main">
+  <header class="ch-head">
+    <p class="ch-num">Chapter 6</p>
+    <h1>Layers</h1>
+    <p class="lede">Car paint is pigment and metal flakes under a clear lacquer; velvet is a pile of fibres over woven
+    cloth; a soap bubble is a film about as thick as a wavelength of light. One material model, OpenPBR Surface,
+    describes all of them as a stack of layers. This chapter takes the stack apart: one equation for how layers
+    combine, then what the coat, the fuzz and the thin film each add to it, with the exact solutions that show where
+    each approximation stands.</p>
+  </header>
+
+  <h2 id="openpbr"><span class="sn">6.1</span>One material for every renderer</h2>
+  <p>A material model is a contract between whoever makes a surface and whatever renders it. OpenPBR Surface, an open
+  specification of the Academy Software Foundation (<a class="cite" href="#r-aswf">OpenPBR 2026</a>), is the contract
+  the film and design industries are converging on: it was synthesised from Autodesk Standard Surface and the Adobe Standard
+  Material, it has a reference implementation in MaterialX, and production renderers such as Arnold implement it. Its
+  parameters have physical meanings, so a material looks the same in any renderer that implements them faithfully. Its
+  authors' companion paper (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>) derives the
+  parts the specification only states, and is the source of several results below.</p>
+  <p>It is built from the pieces of the chapters around this one: GGX microfacets with energy compensation
+  (<a href="03-microfacets.html">chapter 3</a>, <a href="04-fresnel-and-energy.html">chapter 4</a>), the F82-tint
+  Fresnel for metals (<a href="04-fresnel-and-energy.html#f82">chapter 4</a>), EON for diffuse
+  (<a href="05-rough-diffuse.html">chapter 5</a>), and subsurface scattering, the subject of the next chapter
+  (<a href="07-subsurface.html">chapter 7</a>). This chapter is about what holds them together.</p>
+
+  <figure class="wide" id="fig-6-1">
+    <div class="plate"><img src="images/materials_pt.jpg" alt="Four spheres on a grey floor, path traced: deep blue car paint with a clear coat, red velvet with a soft sheen at its rim, brushed metal with highlights stretched around it, and lacquered brown wood." width="1280" height="720" loading="lazy"></div>
+    <figcaption><span class="fn">Figure 6.1</span> Four layered OpenPBR materials, path traced by OHAO: car paint
+    under a clear coat, velvet whose fuzz brightens toward its rim, brushed metal stretched by anisotropy, and lacquered
+    wood. The bright specks are Monte Carlo noise not yet averaged away.</figcaption>
+  </figure>
+
+  <h2 id="stack"><span class="sn">6.2</span>The stack</h2>
+  <p>OpenPBR combines its pieces with two operators. A <em>mix</em> places two materials side by side, in patches
+  smaller than a pixel and scattered at random, in proportion to a weight \(w\). Light meets one patch or the other,
+  so the mixture's BSDF is linear in its parts:</p>
+  $$\qp{f_{\text{mix}}} = (1-w)\,\qp{f_0} + w\,\qp{f_1}. \tag{6.1}$$
+  <p>A <em>layer</em> puts one material on top of another, so light reaches the lower one only through the upper. What
+  the lower layer contributes then depends on what the upper one reflects, transmits and absorbs, and on the light that
+  bounces between them: a layer is not a weighted sum of its parts, and most of this chapter is about how to approximate
+  it. A weighted layer covers a fraction \(w\) of a material with another, which is a mix of the layered and the bare
+  material. The surface is a tree of the two (figure 6.2):</p>
+  $$\begin{aligned}
+    M_{\text{surface}} &amp;= \operatorname{layer}\big(M_{\text{coated base}},\ \text{fuzz},\ w_F\big)\\
+    M_{\text{coated base}} &amp;= \operatorname{layer}\big(M_{\text{base}},\ \text{coat},\ w_C\big)\\
+    M_{\text{base}} &amp;= \operatorname{mix}\big(M_{\text{dielectric}},\ \text{metal},\ m\big)\\
+    M_{\text{dielectric}} &amp;= \operatorname{mix}\big(M_{\text{opaque}},\ \text{transmission},\ w_T\big)\\
+    M_{\text{opaque}} &amp;= \operatorname{mix}\big(\operatorname{layer}(\text{diffuse},\ \text{gloss}),\ \text{subsurface},\ w_S\big)
+  \end{aligned} \tag{6.2}$$
+  <p>Here \(w_F\) and \(w_C\) are the fuzz's and the coat's weights, \(m\) is the metalness, \(w_T\) and \(w_S\) the
+  transmission and subsurface weights, and the gloss is the dielectric's specular interface, a thin dielectric layer
+  over the diffuse slab. The subsurface and transmission slabs are dielectrics bounded by the same interface, so one
+  specular lobe serves all three. Two more pieces sit in the tree without an operator of their own. A <em id="def-thin-film">thin
+  film</em> lies on the base's interface, metal and dielectric alike, beneath the coat, and changes the Fresnel factor
+  of the base's specular reflection (<a href="#thin-film">section 6.6</a>). <em>Emission</em> comes from the base,
+  beneath the coat, which absorbs some of it on the way out:
+  \(\qy{L_e} = \operatorname{lerp}\big(1,\ T_c(\wo),\ w_C\big)\,\qy{L_E}\), with \(\qy{L_E}\) the emission the base gives
+  off and \(T_c(\wo)\) the coat's transmittance along the view (<a href="#coat">section 6.4</a>). And <em>opacity</em>
+  is one more mix, of the whole surface with empty space, so a leaf's cut-out edge is a material parameter rather than
+  geometry.</p>
+  <p>One quantity carries the chapter: a BSDF's directional albedo,
+  \(\qt{E}(\wo) = \int_\Omega \qp{f}(\wi,\wo)\,\qo{\cos\theta_i}\,\dd\wi\), the fraction of light arriving from
+  \(\wo\) that the surface sends back (<a href="04-fresnel-and-energy.html#lost">chapter 4</a>). Albedos are teal in
+  this chapter, in the equations and the figures. Cosines of angles to the normal are written \(\qo{\mu} = \qo{\cos\theta}\).</p>
+
+  <figure class="wide" id="fig-6-2">
+    <div class="plate"><svg class="fluid" viewBox="0 0 760 330" role="img" aria-label="Left: a cross-section of an OpenPBR surface. Fibres cover part of the top, a clear coat covers most of the surface, and the base below is a row of patches: metal, gloss over diffuse, subsurface and transmission, with a thin iridescent film over the whole base and emission rising from beneath the coat. A ray of light comes in at 50 degrees, part reflects from the coat, part refracts to 30.7 degrees inside, reflects from the base and leaves at 50 degrees. Right: the same structure as a tree of layer and mix operations."></svg></div>
+    <figcaption><span class="fn">Figure 6.2</span> OpenPBR's surface as a cross-section and as the tree of (6.2).
+    Fibres cover part of the surface and the coat another part, as their weights say; the base mixes metal, gloss over
+    diffuse, subsurface and transmission side by side; a thin film lies on the base's interface, and emission rises from
+    beneath the coat. The ray refracts into a coat of index 1.5 by Snell's law, reflects from the base and leaves at its
+    angle of entry.</figcaption>
+  </figure>
+
+  <h2 id="adding"><span class="sn">6.3</span>Adding layers</h2>
+  <p>Exact layering is light transport inside the stack, and its bookkeeping is a geometric series. Describe an
+  interface by four numbers: of the light arriving from above it reflects \(R_{12}\) and transmits \(T_{12}\); of the
+  light arriving from below it reflects \(R_{21}\) and transmits \(T_{21}\). Under it lies a substrate of albedo
+  \(\qt{E_{\text{sub}}}\). Light from above is either reflected at once, or it enters, is reflected by the substrate,
+  and then either leaves or is turned back down to meet the substrate again (figure 6.3). Summing the paths,</p>
+  $$\qt{E} = R_{12} + T_{12}\,\qt{E_{\text{sub}}}\,T_{21}\sum_{k\ge0}\big(R_{21}\,\qt{E_{\text{sub}}}\big)^k
+    = R_{12} + \frac{T_{12}\,T_{21}\,\qt{E_{\text{sub}}}}{1 - R_{21}\,\qt{E_{\text{sub}}}}. \tag{6.3}$$
+  <p>This is the adding equation of radiative transfer, written for energies. It is exact when the same four numbers
+  hold on every pass, which is the case for diffuse light, whose spread of directions is the same at every bounce. For
+  a beam they depend on where the light goes, and an exact solution carries them as matrices over directions
+  (<a class="cite" href="#r-jakob14a">Jakob, d'Eon et al. 2014</a>) or follows the paths by Monte Carlo
+  (<a class="cite" href="#r-guo18">Guo, Hašan and Zhao 2018</a>). Every scheme in this chapter is (6.3) with some of
+  its terms simplified.</p>
+
+  <figure class="wide" id="fig-6-3">
+    <div class="plate"><svg class="fluid" viewBox="0 0 760 300" role="img" aria-label="A ray of light meets an interface over a substrate. Part reflects at once, weighted R12. The rest enters, is reflected by the substrate, and at the interface part of it leaves, weighted T12 E T21, while the rest is reflected back down, to meet the substrate again and leave weighted by one more factor of R21 E at each round trip. The outgoing rays fade geometrically."></svg></div>
+    <figcaption><span class="fn">Figure 6.3</span> Every path through an interface over a substrate: reflected at
+    once, or entering, scattered by the substrate, and leaving after \(k\) round trips, each weighted by one more factor
+    of \(R_{21}\qt{E_{\text{sub}}}\). The weights fall geometrically, and their sum is (6.3).</figcaption>
+  </figure>
+
+  <p>Renderers that must be fast drop the round trips. Set \(R_{21} \to 0\), so nothing the substrate sends up is
+  turned back, and \(T_{12}T_{21} \to 1 - \qt{E_{\text{top}}}(\wo)\), so whatever the top layer does not reflect is
+  assumed to reach the substrate and come back out. Applied to the BSDFs rather than their albedos, this is
+  <em id="def-albedo-scaling">albedo scaling</em>:</p>
+  $$\qp{f_{\text{layer}}}(\wi,\wo) = \qp{f_{\text{top}}}(\wi,\wo) + \big(1 - \qt{E_{\text{top}}}(\wo)\big)\,\qp{f_{\text{sub}}}(\wi,\wo). \tag{6.4}$$
+  <p>Integrating against \(\qo{\cos\theta_i}\) gives the stack's albedo,</p>
+  $$\qt{E_{\text{layer}}}(\wo) = \qt{E_{\text{top}}}(\wo) + \big(1 - \qt{E_{\text{top}}}(\wo)\big)\,\qt{E_{\text{sub}}}(\wo) \le 1, \tag{6.5}$$
+  <p>a convex combination of 1 and \(\qt{E_{\text{sub}}}\): the stack conserves energy whenever its layers do, and when
+  the lower layer is white (\(\qt{E_{\text{sub}}} = 1\)) it preserves energy exactly, so a white coated material passes
+  the white furnace. A weight \(w\) mixes the layered material with the bare one, and (6.1) and (6.4) give</p>
+  $$\qp{f} = w\,\qp{f_{\text{top}}} + \big(1 - w\,\qt{E_{\text{top}}}(\wo)\big)\,\qp{f_{\text{sub}}}. \tag{6.6}$$
+  <p>When the top layer also absorbs, with a transmittance \(T\) over the way down and back, the substrate's factor
+  becomes \(1 - w + w\,T\,(1-\qt{E_{\text{top}}})\), which is no longer \(1 - w\,\qt{E_{\text{top}}}\); that is why
+  the specification writes the weighted layer as an interpolation,</p>
+  $$\qp{f} = w\,\qp{f_{\text{top}}} + \operatorname{lerp}\!\big(1,\ T\,(1 - \qt{E_{\text{top}}}(\wo)),\ w\big)\,\qp{f_{\text{sub}}}. \tag{6.7}$$
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> Albedo scaling ignores what happens inside the stack: light
+    turned back down by the top layer's underside (\(R_{21}\), which the coat's darkening puts back), the narrowing of
+    the cone of directions by refraction, and the lower layer's response at the refracted angle rather than the outside
+    one. It is also not reciprocal: swapping \(\wi\) and \(\wo\) in (6.4) changes \(\qt{E_{\text{top}}}(\wo)\) into
+    \(\qt{E_{\text{top}}}(\wi)\). The reciprocal alternative scales by both directions,
+    \(\big(1-\qt{E_{\text{top}}}(\wi)\big)\big(1-\qt{E_{\text{top}}}(\wo)\big)\) times a normalising constant
+    (<a class="cite" href="#r-kelemen01">Kelemen and Szirmay-Kalos 2001</a>), and the specification allows either. For a
+    smooth coat over a diffuse base, with the darkening of <a href="#coat">section 6.4</a> included, the reciprocal form turns out to be the
+    exact one (6.11).</p>
+  </div>
+
+  <h2 id="coat"><span class="sn">6.4</span>The coat</h2>
+  <p>The coat is a clear dielectric slab: a GGX interface with its own index of refraction \(\eta_c\) and roughness,
+  over everything below. Four things happen to light that passes through it.</p>
+
+  <h3>Absorption</h3>
+  <p>A tinted lacquer absorbs. Let \(\tau\) be the coat's optical depth, so light crossing it straight down keeps
+  \(e^{-\tau}\). OpenPBR's coat colour is \(e^{-2\tau}\), the square of that transmittance: the colour light takes on
+  going down to the base and back up. At other angles the path is longer. A ray at angle \(\theta\) outside travels at
+  \(\theta^t\) inside, with \(\qo{\mu^t} = \sqrt{1 - (1-\qo{\mu}^2)/\eta_c^2}\) by Snell's law, and crosses the slab
+  over a length proportional to \(1/\qo{\mu^t}\). Beer–Lambert's law
+  (<a href="07-subsurface.html#medium">chapter 7</a>) gives each leg a transmittance, and the two legs their product:</p>
+  $$T_c(\omega) = e^{-\tau/\qo{\mu^t}},\qquad T_c(\wi,\wo) = T_c(\wi)\,T_c(\wo) = \big(e^{-2\tau}\big)^{\frac12\left(1/\qo{\mu_i^t} + 1/\qo{\mu_o^t}\right)}, \tag{6.8}$$
+  <p>which is the coat colour at normal incidence and deepens toward grazing angles. Only the base is tinted; the
+  coat's own reflection, which never enters the slab, is not.</p>
+
+  <h3>Darkening</h3>
+  <p>A diffuse base under a clear coat looks darker and more saturated than the same base bare, which is part of why
+  wet stones look darker than dry ones (<a class="cite" href="#r-lekner88">Lekner and Dorf 1988</a>); water filling
+  their pores, which lowers the index contrast inside them, darkens them too
+  (<a class="cite" href="#r-twomey86">Twomey, Bohren and Mergenthaler 1986</a>), a second mechanism OpenPBR leaves out.
+  The cause is the term albedo scaling dropped: light the coat turns back down. Put it back into (6.3). From outside,
+  the coat reflects its Fresnel reflectance \(\qp{F_c}(\wo)\) and transmits the rest; from inside, of the diffuse
+  light the base sends up, it turns back a fraction \(K\) and lets out \(1-K\). With \(R_{12} = \qp{F_c}\),
+  \(T_{12} = 1 - \qp{F_c}\), \(R_{21} = K\) and \(T_{21} = 1-K\), (6.3) becomes</p>
+  $$\qt{E_c}(\wo) = \qp{F_c}(\wo) + \big(1 - \qp{F_c}(\wo)\big)\,\qt{E_b}\,\Delta,\qquad \Delta = \frac{1-K}{1 - \qt{E_b}\,K}. \tag{6.9}$$
+  <p>This is the correction <a class="cite" href="#r-saunderson42">Saunderson (1942)</a> derived for the colour of
+  pigmented plastics, used in colorimetry ever since, and it is OpenPBR's darkening factor. When the coat also
+  absorbs, every round trip loses another \(e^{-2\tau}\), and the specification's authors put that into the
+  denominator, \(1 - \qt{E_b}\,K\,e^{-2\tau}\), calling it a very rough approximation
+  (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>): it charges each round trip the colour
+  at normal incidence, while the light that total internal reflection traps travels slantwise and loses more. The
+  specification itself leaves \(K\) unchanged by absorption, noting the effect and setting it aside. Figure 6.5 shows
+  how far off the round trip's charge is.</p>
+  <p>What is \(K\)? For a diffusing base it is the coat's internal diffuse reflectance, and it follows from how
+  refraction squeezes directions. Diffuse light inside the slab meets the surface with its directions spread as the
+  cosine, and the share arriving within a cone of half-angle \(\theta\) is \(\sin^2\theta\). Snell's law,
+  \(\eta_c\sin\theta^t = \sin\theta\), maps the whole outside hemisphere into a cone inside of half-angle
+  \(\theta_{\text{crit}} = \arcsin(1/\eta_c)\), and divides \(\sin^2\theta\) by \(\eta_c^2\), uniformly. So
+  \(1/\eta_c^2\) of the light arrives inside the cone, and \(1 - 1/\eta_c^2\) outside it, where it is totally
+  reflected. Within the cone, the transmittance at each inside direction equals the transmittance \(1-\qp{F}\) at the
+  matching outside one, and since the squeeze is uniform the cone lets out \((1 - \bar F)/\eta_c^2\), where
+  \(\bar F = 2\int_0^1 \qp{F}(\qo{\mu})\,\qo{\mu}\,\dd\qo{\mu}\) is the cosine-weighted average of the Fresnel
+  reflectance from outside. Hence</p>
+  $$K = 1 - \frac{1 - \bar F(\eta_c)}{\eta_c^2}. \tag{6.10}$$
+  <p>For \(\eta_c = 1.5\), \(\theta_{\text{crit}} = 41.8^\circ\), \(\bar F = 0.092\) and \(K = 0.596\), of which
+  \(1 - 1/\eta_c^2 = 0.556\), 93% of it, is total internal reflection, and only 0.041 is Fresnel reflection inside the
+  cone. A mid-grey base of albedo 0.5 then shows \(0.5\,\Delta = 0.29\) through the coat. And \(\Delta\) falls as
+  \(\qt{E_b}\) falls, from 0.87 at \(\qt{E_b} = 0.9\) to 0.43 at 0.1, so dark channels are darkened more than bright
+  ones and colours saturate (figure 6.4).</p>
+  <p>For a smooth, mirror-like base OpenPBR takes \(K = \qp{F_c}(\wo)\) instead, since a mirror sends light back up at
+  the angle it came down, and it leaves as it entered; it blends the two values of \(K\) by the base's roughness. A
+  darkening parameter \(\xi_d \in [0,1]\) scales the effect from physical to none: the base is multiplied by
+  \(\operatorname{lerp}(1, \Delta, w_C\,\xi_d)\).</p>
+
+  <figure class="wide" id="fig-6-4">
+    <div class="plate">
+      <svg class="fluid" viewBox="0 0 760 380" role="img" aria-label="Interactive. Left: a diffuse base inside a clear coat sends light up at all angles, drawn as rays each carrying an equal share. Rays inside the escape cone leave the coat and bend away from the normal; rays outside it are totally reflected back to the base. Right: a plot of Delta, the fraction of the base's albedo that survives, against the base's albedo, lowest for dark colours; below it, a row of colours bare and under the coat."></svg>
+      <div class="controls">
+        <label for="eta64">Coat index <output id="eta64o">1.50</output><input type="range" id="eta64" min="1.01" max="2" step="0.01" value="1.5"></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 6.4</span> Light the base sends up meets the coat at every angle, drawn here
+    with one ray per equal share of a diffuse base's light. Inside the escape cone it leaves; outside, it is totally
+    reflected and meets the base again. The plot shows \(\Delta\), the fraction of the base's albedo that survives,
+    smallest for dark colours; the swatches show base colours bare (top) and under the coat (bottom), at normal
+    incidence and without the coat's own reflection.</figcaption>
+  </figure>
+
+  <h3>An exact solution</h3>
+  <p>For one configuration the whole stack can be solved exactly: a smooth, clear coat in optical contact with a
+  Lambertian base of albedo \(\qt{E_b}\), the <em id="def-interfaced-lambertian">interfaced Lambertian</em>
+  (<a class="cite" href="#r-elias01">Elias, Simonot and Menu 2001</a>; <a class="cite" href="#r-deon22">d'Eon 2022</a>).
+  Irradiance \(E_i\) arriving from \(\wi\) crosses the interface with the fraction \(1 - \qp{F_c}(\wi)\). Inside, the
+  base reflects diffusely and the coat turns \(K\) of the upward light back down, so the irradiance on the base
+  settles at \(\big(1 - \qp{F_c}(\wi)\big)E_i/(1 - \qt{E_b}K)\), and the radiance leaving the base is \(\qt{E_b}/\pi\)
+  times that. Crossing the interface toward \(\wo\) keeps the fraction \(1 - \qp{F_c}(\wo)\) of the radiance and divides
+  it by \(\eta_c^2\), since radiance divided by the square of the index is what is conserved across an interface. So</p>
+  $$\qp{f}(\wi,\wo) = \frac{\big(1-\qp{F_c}(\wi)\big)\big(1-\qp{F_c}(\wo)\big)\,\qt{E_b}}{\pi\,\eta_c^2\,\big(1 - \qt{E_b}\,K\big)}. \tag{6.11}$$
+  <p>It is reciprocal, and since \(\eta_c^2(1-K) = 1-\bar F\) by (6.10), it is exactly the reciprocal form of the aside
+  above: \(\big(1-\qp{F_c}(\wi)\big)\big(1-\qp{F_c}(\wo)\big)/(1-\bar F)\) times \(\qt{E_b}\Delta/\pi\). Its directional
+  albedo is \(\qp{F_c}(\wo) + \big(1 - \qp{F_c}(\wo)\big)\qt{E_b}\Delta\), the same as (6.9), and the same as that of
+  the albedo-scaled, darkened model, whose base term is \(\big(1-\qp{F_c}(\wo)\big)\,\Delta\,\qt{E_b}/\pi\). The two
+  BSDFs differ by a factor that depends on the light's direction alone,</p>
+  $$\frac{\qp{f_{\text{exact}}}}{\qp{f_{\text{scaled}}}} = \frac{1 - \qp{F_c}(\wi)}{1 - \bar F}, \tag{6.12}$$
+  <p>which for \(\eta_c = 1.5\) is 1.057 at normal incidence, 1.003 at 60°, 0.67 at 80° and 0 at grazing (figure 6.6).
+  Albedo scaling with darkening puts the right amount of light into every direction of view and misplaces where it
+  comes from: it gives light from overhead 5.4% too little, and lets light from near the horizon reach the base that
+  the coat would have reflected. A white furnace, which measures only albedos, cannot see the difference.</p>
+
+  <figure class="wide" id="fig-6-5">
+    <div class="plate">
+      <svg class="fluid" viewBox="0 0 760 340" role="img" aria-label="Interactive stacked chart against the angle of view, for a smooth coat over a diffuse base. From the bottom: the share the coat reflects, small at normal incidence and growing to all of the light at grazing; the share the base returns through the coat; and the share absorbed. A dashed line shows the exact solution's total reflection."></svg>
+      <div class="controls">
+        <label for="n65">Coat index <output id="n65o">1.50</output><input type="range" id="n65" min="1" max="2" step="0.01" value="1.5"></label>
+        <label for="c65">Coat colour <output id="c65o">1.00</output><input type="range" id="c65" min="0.1" max="1" step="0.01" value="1"></label>
+        <label for="e65">Base albedo <output id="e65o">0.50</output><input type="range" id="e65" min="0" max="1" step="0.01" value="0.5"></label>
+        <div class="cases" role="group" aria-label="Which model">
+          <button type="button" data-mode="scale" aria-pressed="false">Albedo scaling</button>
+          <button type="button" data-mode="dark" aria-pressed="true">With darkening</button>
+          <button type="button" data-mode="exact" aria-pressed="false">Exact</button>
+        </div>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 6.5</span> Where the light goes, for a smooth coat over a diffuse base, against
+    the angle of view. Albedo scaling alone gives the base its whole share back and overstates it. With darkening the
+    coat's internal reflection is put back, and the total lands on the exact solution (dashed) whenever the coat is
+    clear. Under a tinted coat the darkened model returns somewhat more than the exact solution, since trapped light
+    loses more on its slanted paths than the round trip it is charged: 8.5% more of the base's share for a mid-grey
+    base under a coat of index 1.5 and colour 0.7. At white, with a clear coat, every model reflects all the
+    light.</figcaption>
+  </figure>
+
+  <figure class="wide" id="fig-6-6">
+    <div class="plate"><svg class="fluid" viewBox="0 0 760 300" role="img" aria-label="Left: the base's BRDF plotted against the direction of the incoming light, for a smooth coat over a diffuse base. The albedo-scaled one is a semicircle, the same from every direction; the exact one is a little larger overhead and shrinks to zero at the horizon. Right: their ratio against the angle of the light, about 1.06 overhead, 1.00 at 60 degrees, 0.67 at 80 degrees and zero at 90 degrees."></svg></div>
+    <figcaption><span class="fn">Figure 6.6</span> The base's BRDF against the direction of the light, for a smooth
+    coat of index 1.5 over a diffuse base: exact (6.11), and albedo-scaled with darkening, scaled alike. The
+    albedo-scaled one is the same from every direction; the exact one takes a little more from overhead and nothing
+    from the horizon, and weighted by the cosine the two send the eye the same total. Right: their ratio,
+    (6.12).</figcaption>
+  </figure>
+
+  <h3>The base seen through the coat</h3>
+  <p>Two more corrections follow from the base now sitting under a dielectric instead of under air. Its specular
+  reflection happens at the boundary between base and coat, so its Fresnel factor uses the ratio of the base's index
+  \(n_b\) to the coat's \(n_c\), blended by the coat's weight with the ratio to the ambient medium's \(n_a\):</p>
+  $$\eta_s = \operatorname{lerp}\big(n_b/n_a,\ n_b/n_c,\ w_C\big). \tag{6.13}$$
+  <p>A varnish of index 1.5 over wood of index 1.5 hides the wood's own sheen entirely. When the coat is the denser,
+  \(n_c > n_b\), light inside the coat could in principle be totally reflected at the base. For smooth parallel
+  interfaces no light from outside ever is, because refraction into the coat has already bent it inside the critical
+  angle; but a lobe evaluated at the outside angle would show a spurious bright ring near grazing, so OpenPBR inverts
+  the ratio to \(n_c/n_b\) in that case, after <a class="cite" href="#r-kutz21">Kutz, Hašan and Edmondson (2021)</a>. A
+  more physical treatment follows the refracted directions through the stack
+  (<a class="cite" href="#r-weidlich07">Weidlich and Wilkie 2007</a>).</p>
+  <p>And a rough coat blurs everything under it. Treat each GGX lobe as a Gaussian in slope space, with a variance
+  proportional to \(\alpha^2 = r^4\) (GGX's own slopes have heavier tails, so this is the approximation); slopes added
+  by independent interfaces add their variances; and light crosses the coat twice, on its way in and on its way out.
+  So the base's roughness widens to</p>
+  $$r_b' = \operatorname{lerp}\Big(r_b,\ \min\big(1,\ r_b^4 + 2\,r_c^4\big)^{1/4},\ w_C\Big), \tag{6.14}$$
+  <p>a heuristic the specification recommends, clamped at the top of the roughness range. Its authors' companion paper
+  refines it by weighting the coat's term by \(1 - \min(\eta_c, 1/\eta_c)\), since a coat whose index matches the
+  medium above it bends no light and so blurs nothing
+  (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>).</p>
+
+  <h3>The whole stack</h3>
+  <p>Put together, OpenPBR's stack evaluates as</p>
+  $$\begin{aligned}\qp{f} = w_F\,\qp{f_{\text{fuzz}}} + \big(1 - w_F\,\qt{E_{\text{fuzz}}}(\wo)\big)\Big[\,&amp;w_C\,\qp{f_{\text{coat}}}\\
+    +\,&amp;\operatorname{lerp}\!\big(1,\ T_c(\wi,\wo)\,(1-\qt{E_{\text{coat}}}(\wo)),\ w_C\big)\,
+    \operatorname{lerp}(1,\Delta,w_C\,\xi_d)\;\qp{f_{\text{base}}'}\,\Big],\end{aligned} \tag{6.15}$$
+  <p>with \(\qp{f_{\text{base}}'}\) the base seen through the coat: its specular Fresnel factor at \(\eta_s\), its
+  roughness \(r_b'\). The fuzz's term is next.</p>
+
+  <h2 id="fuzz"><span class="sn">6.5</span>Fuzz: sheen from fibres</h2>
+  <p>Velvet, peach skin, felt and dust share a look: a soft brightening toward the silhouette. Microfacet theory does
+  not describe it, because the scatterers are not a surface but a thin volume, and a volume's reflection grows at
+  grazing angles for a simple reason. In a slab of optical depth \(\tau\), with single-scattering albedo \(\varpi\) and
+  a phase function \(p\) normalised over the sphere, the light scattered once and returned is
+  (<a class="cite" href="#r-hanrahan93">Hanrahan and Krueger 1993</a>)</p>
+  $$\qp{f_1}(\wi,\wo) = \varpi\,p(\wi,\wo)\,\frac{1 - e^{-\tau\left(1/\qo{\mu_i} + 1/\qo{\mu_o}\right)}}{\qo{\mu_i} + \qo{\mu_o}}, \tag{6.16}$$
+  <p>which for a thin slab tends to \(\varpi\,p\,\tau/(\qo{\mu_i}\qo{\mu_o})\): each leg of the path runs through the
+  fibres for a length that grows as \(1/\qo{\mu}\), so an eye looking along the surface sees through more of them.</p>
+  <p><a class="cite" href="#r-zeltner22">Zeltner, Burley and Chiang (2022)</a> simulated such a volume, a non-absorbing
+  layer of unit optical depth filled with fibre-like flakes with the SGGX microflake distribution
+  (<a class="cite" href="#r-heitz15">Heitz et al. 2015</a>), by Monte Carlo transport with all its multiple scattering,
+  and fitted what came out with a function cheap enough for any renderer: a <em>linearly transformed cosine</em>
+  (<a class="cite" href="#r-heitz16">Heitz et al. 2016</a>).</p>
+  <p>Take the clamped cosine \(\qo{D_o}(\omega) = \max(0,\omega_z)/\pi\), a distribution of directions whose integral
+  over the sphere is 1. Transform every direction by a matrix \(\mathbf M\) and normalise. The new directions have a
+  new distribution, and its density follows from a change of variables. A linear map \(\mathbf A\) multiplies volumes
+  by \(\lvert\mathbf A\rvert\). A thin shell of a cone, of volume \(r^2\,\dd r\,\dd\omega\), goes to a shell about
+  \(\mathbf A\omega\) whose radius and thickness are both stretched by \(\lVert\mathbf A\omega\rVert\), so its volume is
+  \(\lVert\mathbf A\omega\rVert^3 r^2\,\dd r\,\dd\omega'\); equating the two gives
+  \(\dd\omega'/\dd\omega = \lvert\mathbf A\rvert/\lVert\mathbf A\omega\rVert^3\). With \(\mathbf A = \mathbf M^{-1}\),
+  carrying a new direction back to the cosine's,</p>
+  $$\qp{D}(\omega) = \qo{D_o}\!\left(\frac{\mathbf M^{-1}\omega}{\lVert\mathbf M^{-1}\omega\rVert}\right)
+    \frac{\lvert\mathbf M^{-1}\rvert}{\lVert\mathbf M^{-1}\omega\rVert^{3}}. \tag{6.17}$$
+  <p>For the sheen fit the inverse matrix, in a frame whose \(x\) axis points along the view's azimuth, has two free
+  entries,</p>
+  $$\mathbf M^{-1} = \begin{pmatrix} a &amp; 0 &amp; b\\ 0 &amp; a &amp; 0\\ 0 &amp; 0 &amp; 1\end{pmatrix},$$
+  <p>and with \(\mathbf w = \mathbf M^{-1}\omega\), \(\lvert\mathbf M^{-1}\rvert = a^2\) and
+  \(\qo{D_o}(\mathbf w/\lVert\mathbf w\rVert) = w_z/(\pi\lVert\mathbf w\rVert)\), the density (6.17) simplifies to</p>
+  $$\qp{D}(\omega) = \frac{w_z}{\pi}\left(\frac{a}{\lVert\mathbf w\rVert^2}\right)^{\!2}. \tag{6.18}$$
+  <p>What \(a\) does is easiest to see with \(b = 0\). Then \(\lVert\mathbf w\rVert^2 = a^2(1-\qo{\mu}^2) + \qo{\mu}^2\),
+  and \(\qp{D} = a^2\qo{\mu}/\big(\pi\,(a^2 + (1-a^2)\qo{\mu}^2)^2\big)\), which is \(a^2/\pi\) at the normal, 0 at the
+  horizon, and for \(a \lt \sqrt3/2\) largest between them, at \(\qo{\mu} = a/\sqrt{3(1-a^2)}\): a ring around the
+  normal, close to the horizon when \(a\) is small (75° for \(a = 0.4\)). A slice through it shows two lobes, one on
+  each side of the normal (figure 6.7). The entry \(b\) tilts the ring toward or away from the view. The BSDF is that
+  distribution times the layer's albedo,</p>
+  $$\qp{f_{\text{fuzz}}}(\wi,\wo)\,\qo{\cos\theta_i} = \mathbf c_{\text{fuzz}}\;\qt{E_{\text{fuzz}}}(\qo{\mu_o}, r)\;\qp{D}(\wi), \tag{6.19}$$
+  <p>where \(\mathbf c_{\text{fuzz}}\) is the fuzz colour and \(\qt{E_{\text{fuzz}}}\), \(a\) and \(b\) are fitted
+  values tabulated over the view's cosine and the fuzz roughness \(r\) (a 32 × 32 table in the paper). Low roughness
+  gives long, aligned fibres and a sharp rim; high roughness gives dusty, rounder flakes. Sampling is exact and cheap:
+  draw a cosine-distributed direction, multiply by \(\mathbf M\), normalise. The sample's density is \(\qp{D}\) itself,
+  so the BSDF over its density is the constant \(\mathbf c_{\text{fuzz}}\,\qt{E_{\text{fuzz}}}\).</p>
+  <p>Over the layer below, fuzz is layered by albedo scaling with its untinted albedo,
+  \(w_F\,\qp{f_{\text{fuzz}}} + (1 - w_F\,\qt{E_{\text{fuzz}}})\,\qp{f_{\text{below}}}\): the specification treats the
+  fibres as purely scattering, so what they do not reflect passes on, untinted. And with unit optical depth, even
+  full coverage lets
+  \(e^{-1} \approx 37\%\) of the light at normal incidence cross without meeting a fibre
+  (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>): fuzz dims a base, it never hides one.</p>
+
+  <figure class="wide" id="fig-6-7">
+    <div class="plate">
+      <svg class="fluid" viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: a slice of the sheen lobe through the plane of the view, beside the clamped cosine it was made from; with the default matrix the slice shows two lobes near the horizon. Right: the whole lobe seen from above in an equal-area projection of the hemisphere, a bright ring near the rim, with cosine-distributed sample points carried onto it by the matrix."></svg>
+      <div class="controls">
+        <label for="a67">Entry <i>a</i> <output id="a67o">0.40</output><input type="range" id="a67" min="0.05" max="1.2" step="0.01" value="0.4"></label>
+        <label for="b67">Entry <i>b</i> <output id="b67o">0.00</output><input type="range" id="b67" min="-0.8" max="0.8" step="0.01" value="0"></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 6.7</span> Left: a slice of the sheen lobe \(\qp{D}\) through the plane of the
+    view, beside the clamped cosine it came from, each scaled to fit. Right: the whole lobe over the hemisphere, seen
+    from above in an equal-area projection, with cosine-distributed points carried onto it by \(\mathbf M\), so their
+    density follows \(\qp{D}\). With \(b = 0\) the lobe is a ring around the normal, which a slice shows as two lobes;
+    \(b\) tilts it. The ring needs \(a \lt \sqrt3/2\); above that the lobe peaks at the normal. The readout integrates
+    \(\qp{D}\) numerically, and it stays 1 for every matrix.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">Where it is approximate.</span> The LTC reproduces the simulated volume's reflectance closely
+    but not exactly, holds over the fitted range of roughness, and is only approximately reciprocal, because the cosine
+    is baked into the fitted lobe so that sampling it is exact
+    (<a class="cite" href="#r-zeltner22">Zeltner, Burley and Chiang 2022</a>). Earlier sheen models were cheaper and
+    less physical: the velvet distribution of <a class="cite" href="#r-ashikhmin00">Ashikhmin, Premože and Shirley
+    (2000)</a>, and the "Charlie" sheen of <a class="cite" href="#r-estevez17">Conty Estevez and Kulla (2017)</a>, a
+    microfacet distribution \(\qr{D} \propto \sin^{1/\alpha}\theta\) with no multiple scattering, which glTF's sheen
+    extension still uses, layered by the reciprocal form of albedo scaling that takes the smaller of the two
+    directions' factors (<a class="cite" href="#r-khronos-sheen">Khronos Group 2020</a>).
+    The fuzz's lineage runs through volumes: microfacet and microflake theory meet in a layer of flakes
+    (<a class="cite" href="#r-dupuy16">Dupuy, Heitz and d'Eon 2016</a>), and SpongeCake models whole surfaces as layered
+    microflake volumes (<a class="cite" href="#r-wang22">Wang et al. 2022</a>).</p>
+  </div>
+
+  <h2 id="thin-film"><span class="sn">6.6</span>Thin films</h2>
+  <p>A film of thickness comparable to the wavelength of light, an oil slick, a soap bubble, the oxide on heated steel,
+  colours what it reflects by interference. Light reflected at the film's top surface and light that crossed the film,
+  reflected at its bottom and crossed back, travel different distances. The second wave's extra optical path is</p>
+  $$\text{OPD} = 2\,\eta_2\,d\cos\theta_2, \tag{6.20}$$
+  <p>for a film of index \(\eta_2\) and thickness \(d\), crossed at angle \(\theta_2\), and its phase lags by
+  \(\delta = 2\pi\,\text{OPD}/\lambda\). Number the media 1 above, 2 the film and 3 below, and let \(r_{ij}\) and
+  \(t_{ij}\) be the Fresnel amplitude coefficients for light going from medium \(i\) into \(j\). The reflected wave is
+  the sum of every path: reflected at once, or transmitted in, reflected \(k\) more times inside, and transmitted out,
+  each round trip adding the phase \(\delta\):</p>
+  $$r = r_{12} + t_{12}\,t_{21}\,r_{23}\,e^{i\delta}\sum_{k\ge0}\big(r_{21}\,r_{23}\,e^{i\delta}\big)^k
+    = r_{12} + \frac{t_{12}\,t_{21}\,r_{23}\,e^{i\delta}}{1 - r_{21}\,r_{23}\,e^{i\delta}}, \tag{6.21}$$
+  <p>the <em id="def-airy-sum">Airy sum</em>, the same geometric series as (6.3), carried in amplitudes. Stokes's relations,
+  \(r_{21} = -r_{12}\) and \(t_{12}t_{21} = 1 - r_{12}^2\), which follow from reversing time (a reflected and a
+  transmitted wave, run backwards, must recombine into the incident one alone), simplify it to</p>
+  $$r = \frac{r_{12} + r_{23}\,e^{i\delta}}{1 + r_{12}\,r_{23}\,e^{i\delta}},\qquad
+    R(\lambda) = |r|^2 = \frac{r_{12}^2 + r_{23}^2 + 2r_{12}r_{23}\cos\delta}{1 + r_{12}^2r_{23}^2 + 2r_{12}r_{23}\cos\delta}, \tag{6.22}$$
+  <p>for each polarisation. For non-absorbing media \(r_{12}\) and \(r_{23}\) are real, their signs carrying the
+  half-turns of phase that reflection can add; figure 6.8 draws the sum as arrows. The reflectance swings between its
+  extremes as \(\delta\) changes with wavelength, angle and thickness, and two consequences can be read off at once.
+  A soap film in air has the same medium on both sides, so \(r_{23} = -r_{12}\) and \(R = 0\) as \(\delta \to 0\): a
+  film much thinner than a wavelength reflects nothing, which is the black film seen at the top of a bubble just
+  before it bursts. And as a film thickens, the order of its colours is fixed by the order in which wavelengths come
+  into step: the sequence of interference colours Newton described, and the one mineralogists read from the
+  Michel-Lévy chart (figure 6.8's strips).</p>
+
+  <h3>Integrating the fringes</h3>
+  <p>The reflectance must become a colour, and that is the hard part for a renderer. A colour is
+  \(\int R(\lambda)\,\bar x(\lambda)\,\dd\lambda\) and its kin, with the eye's colour-matching functions, and for a
+  thick film \(R\) oscillates many times across the visible range: three samples, one per RGB channel, alias badly.
+  <a class="cite" href="#r-belcour17">Belcour and Barla (2017)</a> found a way through. Squaring the Airy sum and
+  collecting the products of paths that differ by \(m\) round trips gives a Fourier series in \(\delta\),</p>
+  $$R = c_0 + 2\sum_{m\ge1} c_m\cos\big(m(\delta + \varphi)\big),\qquad
+    c_0 = R_{12} + R^\star,\quad c_m = \big(R_{12}R_{23}\big)^{m/2}\big(R^\star - (1 - R_{12})\big), \tag{6.23}$$
+  <p>with \(R_{ij} = r_{ij}^2\) the interfaces' reflectances, \(R^\star = (1-R_{12})^2R_{23}/(1 - R_{12}R_{23})\), and
+  \(\varphi = \varphi_{23} + \varphi_{21}\) the phase the two internal reflections add, 0 or \(\pi\) each for
+  non-absorbing media. Now change variable from wavelength to wavenumber, \(\nu = 1/\lambda\). Then
+  \(\delta = 2\pi\,\text{OPD}\,\nu\), so each term is a pure sinusoid in \(\nu\). Re-express a colour-matching
+  function in wavenumber, \(S(\nu) = \bar x(1/\nu)/\nu^2\), normalised so that \(\int S\,\dd\nu = 1\); then each term
+  integrates to that function's Fourier transform, \(\hat S(x) = \int S(\nu)\,e^{-2\pi i x\nu}\,\dd\nu\), evaluated at
+  \(x = m\cdot\text{OPD}\):</p>
+  $$\int \cos\big(2\pi m\,\text{OPD}\,\nu + m\varphi\big)\,S(\nu)\,\dd\nu = \operatorname{Re}\Big[e^{im\varphi}\,\overline{\hat S(m\cdot\text{OPD})}\Big], \tag{6.24}$$
+  <p>and the spectral integral becomes a short sum, in units of the band's response to white,</p>
+  $$X = c_0 + 2\sum_{m\ge1} c_m\,\operatorname{Re}\Big[e^{im\varphi}\,\overline{\hat S_x(m\cdot\text{OPD})}\Big], \tag{6.25}$$
+  <p>and its kin for \(Y\) and \(Z\), under one assumption: the Fresnel coefficients are held constant across each
+  colour band. The terms fade as the transforms decay, so fringes too fine to see average away and nothing aliases at
+  any thickness. The transforms can be tabulated or, with the functions fitted by Gaussians (two for \(\bar x\), one
+  each for \(\bar y\) and \(\bar z\)), written in closed form. A Gaussian of width \(\sigma\) in wavenumber transforms
+  to the envelope \(e^{-2\pi^2\sigma^2x^2}\), so the \(m\)-th term dies as
+  \(e^{-2\pi^2\sigma^2 m^2\,\text{OPD}^2}\). Belcour and Barla found the sum truncated at \(m = 1\) to 3 nearly
+  indistinguishable from the spectral reference, and the Gaussian fits slightly over-saturated on conductors and at
+  grazing angles.</p>
+  <p>As a film thickens every term with \(m \ge 1\) dies, and the colour tends to
+  \(c_0 = R_{12} + (1-R_{12})^2R_{23}/(1-R_{12}R_{23})\): the reflections summed in intensity rather than in amplitude,
+  the limit in which the film's two surfaces simply add their reflections, as they would for incoherent light.
+  <a href="#thin-walled">Section 6.7</a> meets it again in a window pane.</p>
+
+  <figure class="wide" id="fig-6-8">
+    <div class="plate">
+      <svg class="fluid" viewBox="0 0 760 540" role="img" aria-label="Interactive thin-film figure. Three strips show the colour a film reflects at each thickness from 0 to 3 micrometres: computed from three wavelengths, from the full spectrum, and from Belcour and Barla's sum with two orders. A marker shows the chosen thickness. Below: the reflectance against wavelength at that thickness; the Airy sum at 550 nanometres drawn as arrows added tip to tail; the Fourier transforms of the colour-matching functions with the orders m times the optical path difference marked; and swatches of the three colours."></svg>
+      <div class="controls">
+        <label for="d68">Thickness <output id="d68o">400 nm</output><input type="range" id="d68" min="0" max="3000" step="5" value="400"></label>
+        <label for="t68">Angle <output id="t68o">0°</output><input type="range" id="t68" min="0" max="80" step="1" value="0"></label>
+        <div class="cases" role="group" aria-label="Which film">
+          <button type="button" data-case="soap" aria-pressed="true">Soap film in air</button>
+          <button type="button" data-case="glass" aria-pressed="false">Film of index 2 on glass</button>
+          <button type="button" data-case="coat" aria-pressed="false">The same, under a coat</button>
+        </div>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 6.8</span> A film's colour against its thickness, three ways: \(R\) sampled at
+    three wavelengths as an RGB renderer would, the exact spectral integral, and Belcour and Barla's sum (6.25) with two
+    orders. The three-wavelength strip keeps fringing where the eye sees the colours fade to the thick-film limit, and
+    the two-order sum matches the spectral one. Below: the spectrum at the marked thickness, the Airy sum (6.21) as arrows
+    added tip to tail, and the transforms of the colour-matching functions with the orders \(m\cdot\text{OPD}\) marked;
+    as the film thickens, the orders slide into the transforms' tails and the colour fades.</figcaption>
+  </figure>
+
+  <div class="aside approx">
+    <p><span class="tag">How the figure is computed.</span> It is exact for its dielectric films in the reflectance
+    itself, both polarisations, summed every 2 nm across the visible against an analytic fit of the CIE colour-matching
+    functions (<a class="cite" href="#r-wyman13">Wyman, Sloan and Shirley 2013</a>) under a 6504 K blackbody. Its
+    bottom strip evaluates (6.25) with those same functions' transforms computed numerically rather than fitted, so
+    it differs from the middle strip only by the orders it leaves out. Colours are shown brighter than they are, and
+    brought into the sRGB gamut by desaturating toward their own luminance, then scaling down whatever still exceeds
+    white, rather than by clipping each channel.</p>
+  </div>
+
+  <p>Three cautions apply to real stacks. Under a coat, the film's upper medium is the coat rather than air, which
+  changes \(r_{12}\): figure 6.8's third case puts the second film under a coat of index 1.5, and its colours weaken.
+  On a metal, \(r_{23}\) is complex, so \(\varphi_{23}\) can take any value and the transform's imaginary part matters
+  too; OpenPBR's F82-tint metal does not name a complex index, and the specification suggests mapping it to one
+  (<a class="cite" href="#r-gulbrandsen14">Gulbrandsen 2014</a>). And the practice that ships simplifies further: glTF's
+  iridescence extension evaluates Belcour and Barla's sum with the constant term and orders \(m = 1\) and 2, ignores
+  polarisation, and gives every substrate, metals included, the dielectric index its normal-incidence reflectance
+  implies, with no extinction (<a class="cite" href="#r-khronos-iri">Khronos Group 2022</a>). A spectral renderer can
+  instead evaluate the Airy sum (6.21), complex coefficients and both polarisations, per wavelength, sampling
+  wavelengths per path
+  (<a class="cite" href="#r-wilkie14">Wilkie et al. 2014</a>), which the specification's authors describe as the locally
+  spectral alternative (<a class="cite" href="#r-portsmouth25">Portsmouth, Kutz and Hill 2025</a>), and
+  <a class="cite" href="#r-kneiphof19">Kneiphof, Golla and Klein (2019)</a> extend the closed form to image-based
+  lighting.</p>
+
+  <h2 id="thin-walled"><span class="sn">6.7</span>Thin walls: the incoherent film</h2>
+  <p>A <em id="def-thin-walled">thin-walled</em> surface has no inside: a window pane, a leaf, a lamp shade, a soap bubble, modelled as a
+  single sheet of geometry, so light that enters through one face leaves through the other at once. A pane of glass is
+  a film too, thousands of wavelengths thick, and its reflections sum by the same geometric series, but in intensity:
+  at an optical path difference of millimetres every \(m \ge 1\) term of (6.25) has long died, and only the \(c_0\) part
+  is left. With \(R\) the reflectance of each face at the angle of incidence and \(T_a\) the internal transmittance of
+  one crossing,</p>
+  $$R_s = R + \frac{(1-R)^2\,R\,T_a^2}{1 - R^2T_a^2},\qquad T_s = \frac{(1-R)^2\,T_a}{1 - R^2T_a^2}. \tag{6.26}$$
+  <p>Without absorption these are \(R_s = 2R/(1+R)\) and \(T_s = (1-R)/(1+R)\): for glass of index 1.5 at normal
+  incidence, 7.7% and 92.3%, nearly twice the 4% that one face reflects. Coherence is the only difference between
+  this pane and the soap film of <a href="#thin-film">section 6.6</a>, whose \(c_0\) is the same sum. A smooth pane
+  displaces a ray sideways by a negligible amount and does not bend it, so crossing it changes no direction: it only
+  multiplies what the ray carries by \(T_s\) at the ray's angle, computed for each polarisation and averaged
+  (figure 6.9). For subsurface scattering, thin-walled means a translucent sheet that diffuses light to both sides
+  (<a href="07-subsurface.html#sheet">chapter 7</a>).</p>
+
+  <figure class="wide" id="fig-6-9">
+    <div class="plate">
+      <svg class="fluid" viewBox="0 0 760 300" role="img" aria-label="Interactive plot against the angle of incidence for a pane of glass of index 1.5: the pane's reflectance, near 8 percent at normal incidence and rising to 1 at grazing; one face's reflectance, about half of it; and the pane's transmittance, near 92 percent falling to zero; with absorption the gap between them is shaded."></svg>
+      <div class="controls">
+        <label for="ta69">Internal transmittance <output id="ta69o">1.00</output><input type="range" id="ta69" min="0.3" max="1" step="0.01" value="1"></label>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 6.9</span> A pane of glass of index 1.5, summed over its inner reflections
+    (6.26): it reflects nearly twice what one face does, and transmits the rest unless the glass absorbs. Lower the
+    internal transmittance at normal incidence to see absorption take light from both.</figcaption>
+  </figure>
+
+  <h2 id="anisotropy"><span class="sn">6.8</span>Anisotropy</h2>
+  <p>Brushed metal reflects a highlight stretched across the brushing. Its grooves leave the surface's slopes varying
+  little along them and much across them, so the microfacet normals spread across the grooves, and the highlight,
+  which lies where the normals point halfway between light and eye, spreads the same way. GGX extends to two widths,
+  \(\alpha_t\) along a tangent and \(\alpha_b\) along the bitangent:</p>
+  $$\qr{D}(\qr{\mathbf m}) = \frac{1}{\pi\,\alpha_t\,\alpha_b\,\big(m_t^2/\alpha_t^2 + m_b^2/\alpha_b^2 + m_n^2\big)^2}. \tag{6.27}$$
+  <p>Smith masking takes the roughness projected onto the plane of each direction
+  (<a class="cite" href="#r-heitz14">Heitz 2014</a>): for a direction at azimuth \(\phi\) from the tangent,</p>
+  $$\alpha(\phi) = \sqrt{\alpha_t^2\cos^2\phi + \alpha_b^2\sin^2\phi}. \tag{6.28}$$
+  <p>OpenPBR sets the two widths from a roughness \(r\) and an anisotropy \(a\), along a tangent direction supplied with
+  the geometry, one for the base and one for the coat:</p>
+  $$\alpha_t = r^2\sqrt{\frac{2}{1 + (1-a)^2}},\qquad \alpha_b = (1-a)\,\alpha_t. \tag{6.29}$$
+  <p>The mapping keeps \(\alpha_t^2 + \alpha_b^2 = 2r^4\) fixed, so the average roughness does not change as the
+  anisotropy grows, and a renderer that drops anisotropy still draws a highlight of about the right size. The tangent
+  is the direction in which the distribution is stretched; the grooves run along the bitangent (figure 6.10).</p>
+
+  <figure class="wide" id="fig-6-10">
+    <div class="plate">
+      <svg class="fluid" viewBox="0 0 760 330" role="img" aria-label="Interactive. Left: a brushed metal disc seen from above under a lamp, its highlight stretched across the grooves. Right: the distribution of microfacet slopes as an ellipse, long along the tangent and short along the bitangent, the direction the grooves run."></svg>
+      <div class="controls">
+        <label for="an610">Anisotropy <output id="an610o">0.70</output><input type="range" id="an610" min="0" max="0.95" step="0.01" value="0.7"></label>
+        <label for="r610">Roughness <output id="r610o">0.35</output><input type="range" id="r610" min="0.15" max="0.6" step="0.01" value="0.35"></label>
+        <div class="cases" role="group" aria-label="Which grooves">
+          <button type="button" data-field="straight" aria-pressed="true">Straight grooves</button>
+          <button type="button" data-field="circular" aria-pressed="false">Circular grooves</button>
+        </div>
+      </div>
+      <p class="readout" aria-live="polite"></p>
+    </div>
+    <figcaption><span class="fn">Figure 6.10</span> A brushed metal disc under a lamp, from above, shaded with (6.27)
+    to (6.29). Straight grooves stretch the highlight across them; circular grooves, as on a turned part, draw it into a
+    streak along the radius. At zero anisotropy both are the same round highlight. Right: the slopes' distribution,
+    whose half-maximum contour is an ellipse with axes in proportion to \(\alpha_t\) and \(\alpha_b\).</figcaption>
+  </figure>
+
+  <h2 id="choice"><span class="sn">6.9</span>The state of the art, and OHAO's choice</h2>
+  <p><em>The requirements.</em> R1: one surface description, evaluated the same way by the rasterised frame and by the
+  path tracer that referees it (<a href="02-rendering-equation.html#referee">chapter 2</a>). R2: energy conservation
+  always, and exact preservation for white layers, so the referee's first closed form, the white furnace, holds. R3: a
+  bounded, deterministic cost per shading point, with no noise inside a BSDF evaluation, since a real-time frame has
+  no samples to average it away. R4: parameters with published physical meanings, so a material means the same in
+  other tools. R5: reciprocity, which matters only where a path traced from the light scatters off a glossy or diffuse
+  surface before it reaches the eye, as in bidirectional path tracing and photon mapping. The referee's paths start at
+  the camera (<a href="02-rendering-equation.html#choice">chapter 2</a>); the light it traces for caustics crosses
+  only smooth surfaces, where albedo scaling weighs both directions alike, and is joined to the camera at the first
+  rough one (<a href="08-path-tracing.html#caustics">chapter 8</a>).</p>
+
+  <div class="table-wrap wide">
+    <table class="options">
+      <caption>Table 6.1. Five ways to layer a material, against the requirements.</caption>
+      <thead><tr><th>Option</th><th>R1 one definition</th><th>R2 energy</th><th>R3 bounded, noise-free</th><th>R4 portable meaning</th><th>R5 reciprocal</th></tr></thead>
+      <tbody>
+        <tr><td>A bespoke BRDF with special cases for coat and cloth (<a class="cite" href="#r-drobot17">Drobot 2017</a>)</td><td>✓</td><td>case by case</td><td>✓</td><td>✗</td><td>case by case</td></tr>
+        <tr><td>An engine's slab system, or statistical layering (<a class="cite" href="#r-hillaire23">Hillaire and de Rousiers 2023</a>; <a class="cite" href="#r-belcour18">Belcour 2018</a>)</td><td>✓</td><td>✓</td><td>✓</td><td>✗ an engine's own</td><td>not guaranteed</td></tr>
+        <tr><td>OpenPBR Surface with albedo scaling (<a class="cite" href="#r-aswf">OpenPBR 2026</a>)</td><td>✓</td><td>✓ exact for white</td><td>✓</td><td>✓</td><td>✗</td></tr>
+        <tr><td>Stochastic exact layering (<a class="cite" href="#r-guo18">Guo, Hašan and Zhao 2018</a>; <a class="cite" href="#r-pharr23">Pharr, Jakob and Humphreys 2023</a>)</td><td>✓</td><td>✓</td><td>✗ unbounded walk, noise</td><td>any stack, no standard</td><td>✓</td></tr>
+        <tr><td>Neural materials (<a class="cite" href="#r-zeltner24">Zeltner et al. 2024</a>)</td><td>weakened</td><td>learned</td><td>✓</td><td>✗</td><td>not guaranteed</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><em>The options.</em> Production rendering standardised on über-materials: the Disney principled BRDF
+  (<a class="cite" href="#r-burley12">Burley 2012</a>) and BSDF (<a class="cite" href="#r-burley15">Burley 2015</a>),
+  Autodesk Standard Surface (<a class="cite" href="#r-georgiev19">Georgiev et al. 2019</a>), the Adobe Standard
+  Material (<a class="cite" href="#r-kutz21">Kutz, Hašan and Edmondson 2021</a>), Dassault Systèmes' Enterprise PBR,
+  and now OpenPBR. Standard Surface and OpenPBR layer by albedo scaling; Imageworks layers its coatings by the same
+  idea made reciprocal, scaling what lies beneath by the smaller of \(1-\qt{E}(\wi)\) and \(1-\qt{E}(\wo)\), at the
+  price of a little lost energy (<a class="cite" href="#r-kulla17">Kulla and Conty 2017</a>). Games have mostly
+  shipped a bespoke BRDF per engine,
+  extended with special cases for clear coat and cloth; Call of Duty's multilayered materials are a well-documented
+  example (<a class="cite" href="#r-drobot17">Drobot 2017</a>). Such a model can be fast and good, but its parameters
+  mean what that engine says they mean, and it needs a reference of its own. Unreal Engine 5's Substrate generalises it
+  to slabs that a material stacks and mixes (<a class="cite" href="#r-hillaire23">Hillaire and de Rousiers 2023</a>),
+  and Unity's High Definition Render Pipeline offers a two-layer lit material with iridescence and a hazy gloss.
+  Statistical layering carries
+  each lobe's energy, mean direction and spread through the stack, which gives it the angular fidelity albedo scaling
+  lacks (<a class="cite" href="#r-belcour18">Belcour 2018</a>), and it has been extended to anisotropic interfaces
+  (<a class="cite" href="#r-weier20">Weier and Belcour 2020</a>) and diffuse ones
+  (<a class="cite" href="#r-dedinechin22">de Dinechin and Belcour 2022</a>); but it is a method an engine adopts, not a
+  portable specification of what a material is.</p>
+  <p>Offline, exact layered transport exists by precomputed scattering matrices
+  (<a class="cite" href="#r-jakob14a">Jakob, d'Eon et al. 2014</a>; <a class="cite" href="#r-zeltner18">Zeltner and
+  Jakob 2018</a>) and by stochastic evaluation, a random walk inside the stack at every BSDF query
+  (<a class="cite" href="#r-guo18">Guo, Hašan and Zhao 2018</a>), as in <i>Physically Based Rendering</i>
+  (<a class="cite" href="#r-pharr23">Pharr, Jakob and Humphreys 2023</a>, section 14.3). It is exact in expectation,
+  but the walk has no bound on its length and adds noise to every evaluation. The newest option learns the material:
+  neural layered BRDFs (<a class="cite" href="#r-fan22">Fan et al. 2022</a>), and real-time neural appearance models,
+  which turn a layered material into learned textures read by a small network and can run over an order of magnitude
+  faster than the layered originals (<a class="cite" href="#r-zeltner24">Zeltner et al. 2024</a>). They are fast, but
+  their parameters have no published physical meaning, and a referee would judge the frame against an approximation of
+  the material rather than the material.</p>
+
+  <p><em>What OHAO takes.</em> The one option that passes R1 to R4: OpenPBR Surface, with EON diffuse,
+  energy-compensated GGX, F82-tint metals, the coat with its absorption, darkening and roughening, fuzz by LTC,
+  thin-film iridescence integrated in closed form into RGB, anisotropy, transmission with dispersion, subsurface
+  scattering and thin walls, its layers combined by albedo scaling, non-reciprocal as the specification allows. One
+  definition serves every renderer in the engine, real-time and offline, so a difference between the real-time frame
+  and the path tracer can only come from light transport, never from two descriptions of a surface drifting apart.
+  Albedo scaling conserves energy at a cost a real-time frame can pay, and preserves energy exactly when the layers
+  below are white (6.5), which is what a white furnace measures.</p>
+
+  <p><em>What it costs.</em> Each thing left out has its price. Exact layered transport would cost noise and a variable
+  cost per evaluation (R3); doing without it costs the angular shape of the inter-reflections, which for a smooth coat
+  over a diffuse base (6.12) measures. Spectral evaluation of the film would cost wavelength noise that a deterministic
+  frame cannot use; Belcour and Barla's closed form converges to the spectral integral for the colour-matching
+  functions it is built on while the Fresnel factors are constant across a band, and it does not alias. Reciprocity
+  (R5) is given up, which the referee's paths do not need. And
+  the standard itself does not cover everything: a metallic paint's flakes sparkle as discrete glints, which call for
+  discrete microfacet models (<a class="cite" href="#r-jakob14b">Jakob, Hašan et al. 2014</a>;
+  <a class="cite" href="#r-zirr16">Zirr and Kaplanyan 2016</a>; <a class="cite" href="#r-deliot23">Deliot and Belcour
+  2023</a>), and a hazy gloss is a second, wider lobe beside the first
+  (<a class="cite" href="#r-barla18">Barla, Pacanowski and Vangorp 2018</a>). OpenPBR has a parameter for
+  neither.</p>
+
+  <p><em>What would prove this wrong.</em> Three things would. Looks that depend on what happens inside the stack,
+  which albedo scaling misplaces or misprices: a rough coat over a glossy metal seen near grazing, where the metal's
+  lobe is evaluated at the outside angles rather than the refracted ones, or a deep coloured lacquer, whose trapped
+  light is charged too little absorption (figure 6.5). A light transport method that
+  needs reciprocity, such as bidirectional path tracing or photon mapping. And, most important, the scope of the
+  referee. Because the path tracer shares the material definition, it referees light transport, not the material
+  model: an error in albedo scaling is in both images, and their difference cannot show it. That error has to be
+  bounded by other means, by exact solutions such as the interfaced Lambertian (6.11), and by published exact layered
+  references (<a class="cite" href="#r-jakob14a">Jakob, d'Eon et al. 2014</a>; <a class="cite" href="#r-guo18">Guo,
+  Hašan and Zhao 2018</a>).</p>
+
+  <p>The principle under all of it: be exact where both renderers and the eye depend on it, in Fresnel, in energy and
+  in transport, and approximate only where the approximation is bounded, shared and portable, in how the layers
+  couple.</p>
+
+  <section class="refs" aria-labelledby="refs">
+    <h2 id="refs">References</h2>
+    <ol>
+      <li id="r-aswf">Academy Software Foundation. 2026. OpenPBR Surface specification, version 1.1.2, 2026-10-28. <a href="https://academysoftwarefoundation.github.io/OpenPBR/">Specification</a>.</li>
+      <li id="r-ashikhmin00">Michael Ashikhmin, Simon Premože and Peter Shirley. 2000. A microfacet-based BRDF generator. <i>Proceedings of SIGGRAPH 2000</i>, 65–74.</li>
+      <li id="r-barla18">Pascal Barla, Romain Pacanowski and Peter Vangorp. 2018. A composite BRDF model for hazy gloss. <i>Computer Graphics Forum</i> 37(4), 55–66 (EGSR 2018).</li>
+      <li id="r-belcour17">Laurent Belcour and Pascal Barla. 2017. A practical extension to microfacet theory for the modeling of varying iridescence. <i>ACM Transactions on Graphics</i> 36(4), article 65 (SIGGRAPH 2017).</li>
+      <li id="r-belcour18">Laurent Belcour. 2018. Efficient rendering of layered materials using an atomic decomposition with statistical operators. <i>ACM Transactions on Graphics</i> 37(4) (SIGGRAPH 2018).</li>
+      <li id="r-burley12">Brent Burley. 2012. Physically-based shading at Disney. <i>SIGGRAPH 2012 course: Practical Physically Based Shading in Film and Game Production.</i></li>
+      <li id="r-burley15">Brent Burley. 2015. Extending the Disney BRDF to a BSDF with integrated subsurface scattering. <i>SIGGRAPH 2015 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-dedinechin22">Héloïse de Dinechin and Laurent Belcour. 2022. Rendering layered materials with diffuse interfaces. <i>Proceedings of the ACM on Computer Graphics and Interactive Techniques</i> 5(1) (I3D 2022).</li>
+      <li id="r-deon22">Eugene d'Eon. 2022. <i>A Hitchhiker's Guide to Multiple Scattering: Exact Analytic, Monte Carlo and Approximate Solutions in Transport Theory.</i></li>
+      <li id="r-deliot23">Thomas Deliot and Laurent Belcour. 2023. Real-time rendering of glinty appearances using distributed binomial laws on anisotropic grids. <i>Computer Graphics Forum</i> 42(8) (HPG 2023).</li>
+      <li id="r-drobot17">Michał Drobot. 2017. Practical multilayered materials in Call of Duty: Infinite Warfare. <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-dupuy16">Jonathan Dupuy, Eric Heitz and Eugene d'Eon. 2016. Additional progress towards the unification of microfacet and microflake theories. <i>Eurographics Symposium on Rendering: Experimental Ideas and Implementations</i>, 55–63.</li>
+      <li id="r-elias01">Mady Elias, Lionel Simonot and Michel Menu. 2001. Bidirectional reflectance of a diffuse background covered by a partly absorbing layer. <i>Optics Communications</i> 191(1), 1–7.</li>
+      <li id="r-estevez17">Alejandro Conty Estevez and Christopher Kulla. 2017. Production friendly microfacet sheen BRDF. Sony Pictures Imageworks technical report, supplementary to the <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-fan22">Jiahui Fan, Beibei Wang, Miloš Hašan, Jian Yang and Ling-Qi Yan. 2022. Neural layered BRDFs. <i>SIGGRAPH 2022 Conference Proceedings.</i></li>
+      <li id="r-georgiev19">Iliyan Georgiev, Jamie Portsmouth, Zap Andersson, Adrien Herubel, Alan King, Shinji Ogaki and Frédéric Servant. 2019. Autodesk Standard Surface. Autodesk white paper.</li>
+      <li id="r-gulbrandsen14">Ole Gulbrandsen. 2014. Artist friendly metallic Fresnel. <i>Journal of Computer Graphics Techniques</i> 3(4).</li>
+      <li id="r-guo18">Yu Guo, Miloš Hašan and Shuang Zhao. 2018. Position-free Monte Carlo simulation for arbitrary layered BSDFs. <i>ACM Transactions on Graphics</i> 37(6) (SIGGRAPH Asia 2018).</li>
+      <li id="r-hanrahan93">Pat Hanrahan and Wolfgang Krueger. 1993. Reflection from layered surfaces due to subsurface scattering. <i>Proceedings of SIGGRAPH 93</i>, 165–174.</li>
+      <li id="r-heitz14">Eric Heitz. 2014. Understanding the masking-shadowing function in microfacet-based BRDFs. <i>Journal of Computer Graphics Techniques</i> 3(2).</li>
+      <li id="r-heitz15">Eric Heitz, Jonathan Dupuy, Cyril Crassin and Carsten Dachsbacher. 2015. The SGGX microflake distribution. <i>ACM Transactions on Graphics</i> 34(4) (SIGGRAPH 2015).</li>
+      <li id="r-heitz16">Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt. 2016. Real-time polygonal-light shading with linearly transformed cosines. <i>ACM Transactions on Graphics</i> 35(4) (SIGGRAPH 2016).</li>
+      <li id="r-hillaire23">Sébastien Hillaire and Charles de Rousiers. 2023. Authoring materials that matters: Substrate in Unreal Engine 5. <i>SIGGRAPH 2023 course: Advances in Real-Time Rendering in Games.</i></li>
+      <li id="r-jakob14a">Wenzel Jakob, Eugene d'Eon, Otto Jakob and Steve Marschner. 2014. A comprehensive framework for rendering layered materials. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014).</li>
+      <li id="r-jakob14b">Wenzel Jakob, Miloš Hašan, Ling-Qi Yan, Jason Lawrence, Ravi Ramamoorthi and Steve Marschner. 2014. Discrete stochastic microfacet models. <i>ACM Transactions on Graphics</i> 33(4) (SIGGRAPH 2014).</li>
+      <li id="r-kelemen01">Csaba Kelemen and László Szirmay-Kalos. 2001. A microfacet based coupled specular-matte BRDF model with importance sampling. <i>Eurographics 2001 Short Presentations.</i></li>
+      <li id="r-khronos-sheen">Khronos Group. 2020. KHR_materials_sheen. <i>glTF 2.0 extension specification.</i></li>
+      <li id="r-khronos-iri">Khronos Group. 2022. KHR_materials_iridescence. <i>glTF 2.0 extension specification.</i></li>
+      <li id="r-kneiphof19">Tom Kneiphof, Tim Golla and Reinhard Klein. 2019. Real-time image-based lighting of microfacet BRDFs with varying iridescence. <i>Computer Graphics Forum</i> 38(4) (EGSR 2019).</li>
+      <li id="r-kulla17">Christopher Kulla and Alejandro Conty. 2017. Revisiting physically based shading at Imageworks. <i>SIGGRAPH 2017 course: Physically Based Shading in Theory and Practice.</i></li>
+      <li id="r-kutz21">Peter Kutz, Miloš Hašan and Paul Edmondson. 2021. Novel aspects of the Adobe Standard Material. Adobe white paper.</li>
+      <li id="r-lekner88">John Lekner and Michael C. Dorf. 1988. Why some things are darker when wet. <i>Applied Optics</i> 27(7), 1278–1280.</li>
+      <li id="r-pharr23">Matt Pharr, Wenzel Jakob and Greg Humphreys. 2023. <i>Physically Based Rendering: From Theory to Implementation</i>, 4th edition. MIT Press.</li>
+      <li id="r-portsmouth25">Jamie Portsmouth, Peter Kutz and Stephen Hill. 2025. OpenPBR: novel features and implementation details. <i>SIGGRAPH 2025 course: Physically Based Shading in Theory and Practice.</i> <a href="https://arxiv.org/abs/2512.23696">arXiv:2512.23696</a>.</li>
+      <li id="r-saunderson42">J. L. Saunderson. 1942. Calculation of the color of pigmented plastics. <i>Journal of the Optical Society of America</i> 32(12), 727–736.</li>
+      <li id="r-twomey86">Sean A. Twomey, Craig F. Bohren and John L. Mergenthaler. 1986. Reflectance and albedo differences between wet and dry surfaces. <i>Applied Optics</i> 25(3), 431–437.</li>
+      <li id="r-wang22">Beibei Wang, Wenhua Jin, Miloš Hašan and Ling-Qi Yan. 2022. SpongeCake: a layered microflake surface appearance model. <i>ACM Transactions on Graphics</i> 42(1), article 8.</li>
+      <li id="r-weidlich07">Andrea Weidlich and Alexander Wilkie. 2007. Arbitrarily layered micro-facet surfaces. <i>GRAPHITE 2007.</i></li>
+      <li id="r-weier20">Philippe Weier and Laurent Belcour. 2020. Rendering layered materials with anisotropic interfaces. <i>Journal of Computer Graphics Techniques</i> 9(2), 37–57.</li>
+      <li id="r-wilkie14">Alexander Wilkie, Sehera Nawaz, Marc Droske, Andrea Weidlich and Johannes Hanika. 2014. Hero wavelength spectral sampling. <i>Computer Graphics Forum</i> 33(4), 123–131 (EGSR 2014).</li>
+      <li id="r-wyman13">Chris Wyman, Peter-Pike Sloan and Peter Shirley. 2013. Simple analytic approximations to the CIE XYZ color matching functions. <i>Journal of Computer Graphics Techniques</i> 2(2).</li>
+      <li id="r-zeltner18">Tizian Zeltner and Wenzel Jakob. 2018. The layer laboratory: a calculus for additive and subtractive composition of anisotropic surface reflectance. <i>ACM Transactions on Graphics</i> 37(4) (SIGGRAPH 2018).</li>
+      <li id="r-zeltner22">Tizian Zeltner, Brent Burley and Matt Jen-Yuan Chiang. 2022. Practical multiple-scattering sheen using linearly transformed cosines. <i>SIGGRAPH 2022 Talks.</i></li>
+      <li id="r-zeltner24">Tizian Zeltner, Fabrice Rousselle, Andrea Weidlich, Petrik Clarberg, Jan Novák, Benedikt Bitterli, Alex Evans, Tomáš Davidovič, Simon Kallweit and Aaron Lefohn. 2024. Real-time neural appearance models. <i>ACM Transactions on Graphics</i> (SIGGRAPH 2024).</li>
+      <li id="r-zirr16">Tobias Zirr and Anton S. Kaplanyan. 2016. Real-time rendering of procedural multiscale materials. <i>ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games</i> (I3D 2016).</li>
+    </ol>
+  </section>
+
+  <nav class="pager" aria-label="Chapters">
+    <a class="prev" href="05-rough-diffuse.html"><span>Chapter 5</span>Rough diffuse</a>
+    <a class="next" href="07-subsurface.html"><span>Chapter 7</span>Light beneath the surface</a>
+  </nav>
+</main>
+
+<footer class="foot">
+  <p>Text and figures © 2024–2026 Qervas. All rights reserved.</p>
+</footer>
+</body>
+</html>
