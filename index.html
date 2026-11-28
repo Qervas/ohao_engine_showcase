@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OHAO Engine</title>
+<meta name="description" content="OHAO, a C++20 / Vulkan game engine built for AI agents, with a real-time renderer checked against its own path tracer.">
+<meta name="robots" content="noai, noimageai">
+<meta property="og:title" content="OHAO Engine">
+<meta property="og:description" content="A real-time renderer checked against its own path tracer.">
+<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/images/showcase_sponza_night.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #2a2a2a;          /* a colourist's viewer grey: the renders read true on it */
+    --surface: #323232;
+    --ink: #ececec;
+    --muted: #a8a8a8;
+    --rule: #444;
+    --realtime: #f0a44b;    /* the lamplight: the real-time frame */
+    --reference: #8ec5e8;   /* the sky: the path-traced reference */
+    --measure: 68ch;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: "Archivo", system-ui, sans-serif; font-stretch: 100%;
+    font-size: 17px; line-height: 1.6; font-weight: 400;
+  }
+  img { display: block; max-width: 100%; height: auto; }
+  a { color: var(--ink); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { color: #fff; text-decoration-thickness: 2px; }
+  :focus-visible { outline: 2px solid var(--reference); outline-offset: 3px; }
+
+  .wrap { width: min(1180px, 100% - 32px); margin-inline: auto; }
+  .prose { max-width: var(--measure); }
+  h2 {
+    font-stretch: 112%; font-weight: 650; font-size: clamp(1.5rem, 1.1rem + 1.4vw, 2.1rem);
+    line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 0.6em;
+  }
+  section { padding-block: clamp(56px, 8vw, 104px); }
+  section + section { border-top: 1px solid var(--rule); }
+
+  /* The opening: the night render, the name set wide over its dark sky. */
+  .hero { position: relative; padding: 0; background: #000; }
+  .hero img { width: 100%; max-height: 86vh; object-fit: cover; }
+  .hero__text {
+    position: absolute; inset: auto 0 0 0; padding: clamp(20px, 5vw, 64px) 0;
+    background: linear-gradient(to top, rgba(0,0,0,0.78), rgba(0,0,0,0));
+  }
+  .hero h1 {
+    margin: 0; font-stretch: 125%; font-weight: 800; line-height: 0.9; letter-spacing: -0.02em;
+    font-size: clamp(3.4rem, 1rem + 11vw, 10rem);
+  }
+  .hero p { margin: 0.5em 0 0; font-size: clamp(1.05rem, 0.9rem + 0.6vw, 1.4rem); max-width: 40ch; color: #e2e2e2; }
+  .hero__credit { position: absolute; top: 14px; right: 16px; font-size: 13px; color: #cfcfcf; }
+
+  .note {
+    padding: 18px 0; background: var(--surface); border-bottom: 1px solid var(--rule);
+  }
+  .note p { margin: 0; border-left: 3px solid var(--realtime); padding-left: 14px; max-width: var(--measure); }
+
+  /* The referee: one image, two renderers, a line to drag. */
+  .compare {
+    position: relative; margin-top: 28px; aspect-ratio: 16 / 9; overflow: hidden; background: #000;
+    touch-action: pan-y; user-select: none; --pos: 50%;
+  }
+  .compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .compare .rt { clip-path: inset(0 calc(100% - var(--pos)) 0 0); }
+  .compare__line {
+    position: absolute; top: 0; bottom: 0; left: var(--pos); width: 2px; margin-left: -1px;
+    background: linear-gradient(var(--realtime), var(--reference)); pointer-events: none;
+  }
+  .compare__knob {
+    position: absolute; top: 50%; left: var(--pos); width: 40px; height: 40px; margin: -20px 0 0 -20px;
+    border-radius: 50%; border: 2px solid #fff; background: rgba(20,20,20,0.55); pointer-events: none;
+  }
+  .compare__knob::before, .compare__knob::after {
+    content: ""; position: absolute; top: 50%; width: 0; height: 0; margin-top: -6px;
+    border: 6px solid transparent;
+  }
+  .compare__knob::before { left: 4px; border-right-color: var(--realtime); }
+  .compare__knob::after { right: 4px; border-left-color: var(--reference); }
+  .compare input {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize;
+  }
+  .compare input:focus-visible ~ .compare__knob { outline: 2px solid #fff; outline-offset: 3px; }
+  .compare__tag {
+    position: absolute; top: 14px; padding: 4px 10px; font-size: 14px; font-weight: 600; color: #111;
+    pointer-events: none;
+  }
+  .compare__tag--rt { left: 14px; background: var(--realtime); }
+  .compare__tag--ref { right: 14px; background: var(--reference); }
+  .caption { color: var(--muted); font-size: 15px; margin-top: 12px; max-width: var(--measure); }
+
+  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin-top: 8px; }
+  .facts h3 { font-stretch: 100%; font-weight: 650; font-size: 1.1rem; margin: 0 0 0.35em; }
+  .facts p { margin: 0; color: #d6d6d6; }
+
+  .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 40px 28px; margin-top: 28px; }
+  .gallery figure { margin: 0; }
+  .gallery figcaption { color: var(--muted); font-size: 15px; margin-top: 10px; max-width: 60ch; }
+  .gallery figcaption strong { color: var(--ink); font-weight: 600; }
+  .gallery .wide { grid-column: 1 / -1; }
+
+  .licence ul { padding-left: 1.2em; margin: 0.6em 0 1.2em; }
+  .licence li { margin: 0.25em 0; }
+
+  footer { padding-block: 40px 56px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 14px; }
+  footer p { margin: 0.4em 0; max-width: 90ch; }
+
+  @media (max-width: 860px) {
+    .facts { grid-template-columns: 1fr; gap: 24px; }
+    .gallery { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <img src="images/showcase_sponza_night.jpg" width="1280" height="720"
+       alt="The Sponza atrium at night, lit by 37 coloured lamps in OHAO's real-time frame">
+  <div class="hero__text">
+    <div class="wrap">
+      <h1>OHAO</h1>
+      <p>A game engine built for AI agents, with a real-time renderer that is checked against its own path tracer.</p>
+    </div>
+  </div>
+</header>
+
+<div class="note">
+  <div class="wrap">
+    <p>The engine's source is private for now, because public code is collected into AI training data whatever its
+      licence says. <a href="#private">Why, and how to use the engine</a>.</p>
+  </div>
+</div>
+
+<main>
+  <section id="referee">
+    <div class="wrap">
+      <div class="prose">
+        <h2>The real-time frame, held to a reference</h2>
+        <p>The same scene, in the same material model, rendered two ways. Drag across the image: on the left, the frame
+          a game draws at interactive rates; on the right, the path tracer at 256 samples per pixel with no denoiser, the
+          reference the real-time frame is measured against.</p>
+      </div>
+      <div class="compare" id="compare">
+        <img class="ref" src="images/showcase_glass_pt.jpg" width="1280" height="720"
+             alt="Glass and metal objects, path traced at 256 samples per pixel">
+        <img class="rt" src="images/showcase_glass_deferred.jpg" width="1280" height="720"
+             alt="The same glass and metal objects in the real-time frame">
+        <span class="compare__tag compare__tag--rt">Real time</span>
+        <span class="compare__tag compare__tag--ref">Path traced</span>
+        <input type="range" min="0" max="100" value="50" step="0.1"
+               aria-label="Divide between the real-time frame and the path-traced reference">
+        <div class="compare__line"></div>
+        <div class="compare__knob"></div>
+      </div>
+      <p class="caption">Clear, frosted and amber glass, a thin-walled bubble with a thin film, and anodised metal. In real
+        time each fragment traces its way through the solid with ray queries.</p>
+    </div>
+  </section>
+
+  <section id="what">
+    <div class="wrap">
+      <h2>What it is</h2>
+      <div class="facts">
+        <div>
+          <h3>Made for agents</h3>
+          <p>Every authoring operation goes through one typed interface with undo. Scenes are files with a published
+            schema, worlds replay exactly, and a live session is driven over MCP.</p>
+        </div>
+        <div>
+          <h3>One material, two renderers</h3>
+          <p>OpenPBR Surface runs in the hybrid real-time frame and in the path tracer. The path tracer is held to
+            closed-form results, and the real-time frame to the path tracer.</p>
+        </div>
+        <div>
+          <h3>Games as modules</h3>
+          <p>A game is a library built against the engine's SDK, loaded at start and reloaded live with its state
+            carried across.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="gallery">
+    <div class="wrap">
+      <h2>Rendered by OHAO</h2>
+      <div class="gallery">
+        <figure class="wide">
+          <img src="images/showcase_sponza_day.jpg" width="1280" height="720" alt="The Sponza atrium by day" loading="lazy">
+          <figcaption><strong>Sponza by day.</strong> A sun, five lamps and an HDRI sky. The sky lights the atrium
+            through ray-traced global illumination, and every reflection is ray traced.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/showcase_flight_helmet.jpg" width="1280" height="720" alt="The FlightHelmet model" loading="lazy">
+          <figcaption><strong>FlightHelmet</strong>, its glass lenses drawn by the sorted transparent pass.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/showcase_boombox.jpg" width="1280" height="720" alt="The Boom Box in a lit room" loading="lazy">
+          <figcaption><strong>The Boom Box</strong> in a lit room: its glowing panel, two lamps, temporal
+            anti-aliasing and bloom.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/showcase_subsurface.jpg" width="1280" height="720" alt="Subsurface materials" loading="lazy">
+          <figcaption><strong>Subsurface:</strong> skin-like, marble, jade and a diffuse reference.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/showcase_materials_pt.jpg" width="1280" height="720" alt="Layered materials, path traced" loading="lazy">
+          <figcaption><strong>Layered materials, path traced:</strong> car paint, velvet, brushed metal and lacquered
+            wood.</figcaption>
+        </figure>
+        <figure class="wide">
+          <img src="images/showcase_slice_hud.jpg" width="1280" height="720" alt="A first-person combat scene" loading="lazy">
+          <figcaption><strong>A first-person combat slice:</strong> two skinned enemies, the player's arms and rifle,
+            and the HUD.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="private" class="licence">
+    <div class="wrap"><div class="prose">
+      <h2>Why the source is private</h2>
+      <p>OHAO's source was public until November 2026. Public code is scraped into AI training sets regardless of its
+        licence, and I would rather the engine be credited than distilled. So the repository is private for now, and
+        the engine has its own licence instead of MIT.</p>
+      <p>The OHAO Engine License, in short:</p>
+      <ul>
+        <li>free for games and apps that show "Made with OHAO" at launch, in their credits and on their store page;</li>
+        <li>no competing engine made from it;</li>
+        <li>no use for machine learning.</li>
+      </ul>
+      <p>To use the engine in a game, or to see the source, write to <a href="https://github.com/Qervas">@Qervas</a> on
+        GitHub.</p>
+    </div></div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>The models in these renders come from the Khronos glTF sample models: Sponza (Crytek's public donation),
+      FlightHelmet (CC0, donated by Microsoft) and the Boom Box (CC0, Microsoft). The materials, scenes, lighting and
+      images are OHAO's own.</p>
+    <p>An older, longer tour of the engine's design: <a href="https://qervas.github.io/ohao_engine/">the Visual Textbook</a>.</p>
+    <p>Text and images © 2024–2026 Qervas. All rights reserved, except the third-party models above, which keep their
+      own licences.</p>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var box = document.getElementById("compare");
+    var range = box.querySelector("input");
+    function set(v) { box.style.setProperty("--pos", v + "%"); }
+    range.addEventListener("input", function () { set(range.value); });
+    set(range.value);
+  })();
+</script>
+<!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
+</body>
+</html>
