@@ -564,22 +564,22 @@
   for Disney's diffuse, which Frostbite evaluates toward the light's centre. The specular is an LTC per lobe, the base layer's and, on a
   coated material, the coat's, each at its own roughness and weighted by that lobe's directional albedo, as in (9.9),
   with the polygon clipped exactly at the horizon. Point and spot lights are spheres for their highlights:
-  a representative point, with the lobe widened by the sphere's angular size. These closed forms serve where the
-  ray-traced direct light of <a href="10-many-lights.html">chapter 10</a> does not reach; everywhere else the lamps
-  are shadowed by rays, as that chapter describes. The path tracer samples the same rectangles and spheres
-  directly.</p>
+  a representative point, with the lobe widened by the sphere's angular size. These closed forms are how the
+  real-time frame shades every rectangle and sphere lamp, unshadowed; the shadow is ray traced and multiplied in, the
+  split of <a href="10-many-lights.html#problem">(10.2)</a> that <a href="10-many-lights.html">chapter 10</a>
+  describes. The path tracer samples the same rectangles and spheres directly.</p>
   <p><em>What it leaves out.</em> Textured lights: a rectangle is one-sided and of uniform radiance in every path,
-  the path tracer's included, so a textured fallback would disagree with the frame it stands in for. Line and disc
+  the path tracer's included, so a textured light in the closed forms alone would disagree with the path tracer that referees them. Line and disc
   lights, which LTCs also handle (<a class="cite" href="#r-heitz17b">Heitz and Hill 2017</a>). The clip-free cap of
   section 9.3: its error sits where a light straddles a surface's horizon, which is where the specular is clipped
   exactly instead. The ratio estimator in the closed-form path, which traces no rays: there it has no
   visibility to estimate, and where the frame does trace rays, <a href="10-many-lights.html">chapter 10</a>'s split <a href="10-many-lights.html#problem">(10.2)</a> is already the
   estimator's. And the LTC for spheres: their highlights keep the representative point, the one place where the
-  fallback's specular is a heuristic rather than a fit.</p>
-  <p><em>Why.</em> Analytic area lighting is a fallback in this renderer, not its main path, so it should be as
-  right as a closed form allows and no more elaborate. A rectangle means the same thing in every path, one-sided and
-  of uniform radiance, and the path tracer samples the same rectangles and spheres, so it referees the fallback and
-  the ray-traced frame alike, and it can measure the errors the fallback's methods are known to make: the fit's at
+  closed-form specular is a heuristic rather than a fit.</p>
+  <p><em>Why.</em> Analytic area lighting carries every lamp's unshadowed light in the real-time frame, while rays
+  supply only the shadow, so it should be as right as a closed form allows and no more elaborate. A rectangle means the same thing in every path, one-sided and
+  of uniform radiance, and the path tracer samples the same rectangles and spheres, so it referees the closed forms
+  and the ray-traced shadows alike, and it can measure the errors the closed forms' methods are known to make: the fit's at
   high roughness and grazing views, and the representative point's energy (figure 9.7). The specular is the best
   known closed-form fit, clipped exactly rather than approximated at the horizon. The diffuse skips the clip, and
   the clip's branches with it: it is exact while the rectangle is above the horizon and approximate when it
