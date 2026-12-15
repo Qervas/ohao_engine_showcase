@@ -6,9 +6,9 @@
 tracer.**
 
 <p align="center">
-  <img src="images/showcase_flight_helmet.jpg" width="100%" alt="The FlightHelmet model in OHAO's real-time frame">
+  <img src="images/forest-mist.jpg" width="100%" alt="Sunlight filtering through a misty forest in OHAO">
   <br>
-  <sub>FlightHelmet in OHAO's real-time frame, its glass lenses drawn by the sorted transparent pass.</sub>
+  <sub>First light in the real-time renderer. <a href="https://qervas.github.io/ohao_engine_showcase/#forest">Compare the camera move with motion blur off and on</a>.</sub>
 </p>
 
 ## What it is
@@ -23,6 +23,10 @@ tracer.**
 ## Showcase
 
 All images are rendered by OHAO.
+
+![Ferns in low morning light under a canopy of trees](images/forest-morning.webp)
+
+The forest floor in the real-time renderer. [Watch the camera drift through the mist](images/forest-drift.webp).
 
 <table>
 
@@ -68,10 +72,11 @@ For access or licensing, contact [@Qervas](https://github.com/Qervas).
 
 ## Credits
 
-- The models in these renders come from the Khronos glTF sample models:
+- The forest uses Epic Games’ Megaplants. Ground materials powered by [Poly Haven](https://polyhaven.com/).
+- The following models come from the Khronos glTF sample library:
   - FlightHelmet: CC0, donated by Microsoft.
   - Boom Box: CC0, Microsoft.
-- The materials, scenes, lighting and every image here are OHAO's own.
+- OHAO rendered the scenes and lighting shown here.
 
 Text and images © 2024-2026 Qervas. All rights reserved, except the third-party models credited above, which remain
 under their own licences.

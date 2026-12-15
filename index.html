@@ -8,7 +8,7 @@
 <meta name="robots" content="noai, noimageai">
 <meta property="og:title" content="OHAO Engine">
 <meta property="og:description" content="A real-time renderer checked against its own path tracer.">
-<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/images/showcase_flight_helmet.jpg">
+<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/images/forest-mist.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
@@ -44,12 +44,13 @@
   section { padding-block: clamp(56px, 8vw, 104px); }
   section + section { border-top: 1px solid var(--rule); }
 
-  /* The opening: the night render, the name set wide over its dark sky. */
   .hero { position: relative; padding: 0; background: #000; }
-  .hero img { width: 100%; max-height: 86vh; object-fit: cover; }
+  .hero img { width: 100%; min-height: 440px; max-height: 86vh; object-fit: cover; object-position: 22% center; }
+  .hero__text .wrap { display: grid; justify-items: end; text-align: right; }
   .hero__text {
     position: absolute; inset: auto 0 0 0; padding: clamp(20px, 5vw, 64px) 0;
-    background: linear-gradient(to top, rgba(0,0,0,0.78), rgba(0,0,0,0));
+    background: linear-gradient(to top, rgba(0,0,0,0.94), rgba(0,0,0,0));
+    text-shadow: 0 1px 10px #000;
   }
   .hero h1 {
     margin: 0; font-stretch: 125%; font-weight: 800; line-height: 0.9; letter-spacing: -0.02em;
@@ -69,6 +70,10 @@
     touch-action: pan-y; user-select: none; --pos: 50%;
   }
   .compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  /* The two 803-row frames share one file with a six-row gutter. */
+  .pan { aspect-ratio: 1920 / 803; }
+  .pan .rt { object-position: center top; }
+  .pan .ref { object-position: center bottom; }
   .compare .rt { clip-path: inset(0 calc(100% - var(--pos)) 0 0); }
   .compare__line {
     position: absolute; top: 0; bottom: 0; left: var(--pos); width: 2px; margin-left: -1px;
@@ -121,12 +126,12 @@
 <body>
 
 <header class="hero">
-  <img src="images/showcase_flight_helmet.jpg" width="1280" height="720"
-       alt="The FlightHelmet model in OHAO's real-time frame">
+  <img src="images/forest-mist.jpg" width="1920" height="803" fetchpriority="high"
+       alt="Low sunlight streams through branches above a misty forest floor in OHAO">
   <div class="hero__text">
     <div class="wrap">
       <h1>OHAO</h1>
-      <p>A game engine built for AI agents, with a real-time renderer that is checked against its own path tracer.</p>
+      <p>A game engine built for AI agents, with a Vulkan renderer and a path tracer. <a href="#forest">Explore the forest</a>.</p>
     </div>
   </div>
 </header>
@@ -139,6 +144,27 @@
 </div>
 
 <main>
+  <section id="forest">
+    <div class="wrap">
+      <h2>First light</h2>
+      <p class="prose">The light catches the tips of the ferns first. Farther back, each row of trees fades a little deeper into the mist.</p>
+      <a href="images/forest-morning.webp"><img src="images/forest-morning.webp" width="1920" height="1080"
+           alt="Sunlight on bracken below a green canopy in OHAO's real-time forest" loading="lazy"></a>
+      <p class="caption"><a href="images/forest-drift.webp">Watch the camera drift through the mist</a> or
+        <a href="images/forest-mist.jpg">open the cover at full resolution</a>.</p>
+      <div class="compare pan">
+        <img class="ref" src="images/forest-pan.webp" alt="Forest during camera movement with motion blur" loading="lazy">
+        <img class="rt" src="images/forest-pan.webp" alt="The same view with motion blur disabled" loading="lazy">
+        <span class="compare__tag compare__tag--rt">Blur off</span>
+        <span class="compare__tag compare__tag--ref">Blur on</span>
+        <input type="range" min="0" max="100" value="50" step="0.1" aria-label="Divide between motion blur off and on">
+        <div class="compare__line"></div>
+        <div class="compare__knob"></div>
+      </div>
+      <p class="caption">Drag across a trunk to see how camera motion softens its edge during the exposure.</p>
+    </div>
+  </section>
+
   <section id="referee">
     <div class="wrap">
       <div class="prose">
@@ -203,6 +229,10 @@
       <h2>Rendered by OHAO</h2>
       <div class="gallery">
         <figure class="wide">
+          <img src="images/showcase_flight_helmet.jpg" width="1280" height="720" alt="Flight helmet with glass lenses" loading="lazy">
+          <figcaption><strong>FlightHelmet</strong> in the real-time renderer. A separate transparency pass draws the lenses.</figcaption>
+        </figure>
+        <figure class="wide">
           <img src="images/showcase_boombox.jpg" width="1280" height="720" alt="The Boom Box in a lit room" loading="lazy">
           <figcaption><strong>The Boom Box</strong> in a lit room: its glowing panel, two lamps, temporal
             anti-aliasing and bloom.</figcaption>
@@ -245,8 +275,8 @@
 
 <footer>
   <div class="wrap">
-    <p>The models in these renders come from the Khronos glTF sample models: FlightHelmet (CC0, donated by
-      Microsoft) and the Boom Box (CC0, Microsoft). The materials, scenes, lighting and images are OHAO's own.</p>
+    <p>Forest vegetation from Epic Games’ Megaplants. Ground materials powered by <a href="https://polyhaven.com/">Poly Haven</a>. FlightHelmet and Boom Box come from the Khronos glTF sample
+      models (both CC0, Microsoft). OHAO rendered every image on this page.</p>
     <p>The rendering theory behind it: <a href="book/">Drawing Light</a>, a book in sixteen chapters.</p>
     <p>Text and images © 2024–2026 Qervas. All rights reserved, except the third-party models above, which keep their
       own licences.</p>
@@ -254,13 +284,12 @@
 </footer>
 
 <script>
-  (function () {
-    var box = document.getElementById("compare");
+  document.querySelectorAll(".compare").forEach(function (box) {
     var range = box.querySelector("input");
     function set(v) { box.style.setProperty("--pos", v + "%"); }
     range.addEventListener("input", function () { set(range.value); });
     set(range.value);
-  })();
+  });
 </script>
 <!-- OHAO-CANARY 31ddf043-1d61-4c30-b35c-ae50b9efec32 -->
 </body>
