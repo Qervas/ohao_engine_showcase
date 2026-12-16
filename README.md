@@ -6,9 +6,9 @@
 tracer.**
 
 <p align="center">
-  <img src="images/forest-mist.jpg" width="100%" alt="Sunlight filtering through a misty forest in OHAO">
+  <img src="images/after-rain.webp" width="100%" alt="Moonlight Arcade after rain, rendered with OHAO’s real-time path tracer">
   <br>
-  <sub>First light in the real-time renderer. <a href="https://qervas.github.io/ohao_engine_showcase/#forest">Compare the camera move with motion blur off and on</a>.</sub>
+  <sub>After Rain. <a href="https://qervas.github.io/ohao_engine_showcase/#after-rain">Compare Hybrid and real-time path tracing from the crossing</a>.</sub>
 </p>
 
 ## What it is
@@ -24,9 +24,23 @@ tracer.**
 
 All images are rendered by OHAO.
 
+### After Rain
+
+| Night delivery | Midnight oden |
+| --- | --- |
+| ![Neon on the cab of a delivery truck](images/after-rain-cab-pt.webp) | ![A lantern-lit food stall](images/after-rain-food-pt.webp) |
+
+The cover and both close-ups use OHAO’s real-time path tracer with DLSS Ray Reconstruction.
+[Drag across the wet road](https://qervas.github.io/ohao_engine_showcase/#after-rain) to compare the two renderers at the same instant.
+
+### First light
+
 ![Ferns in low morning light under a canopy of trees](images/forest-morning.webp)
 
-The forest floor in the real-time renderer. [Watch the camera drift through the mist](images/forest-drift.webp).
+The forest floor in the real-time renderer. [Watch the camera drift through the mist](images/forest-drift.webp)
+or [compare motion blur off and on](https://qervas.github.io/ohao_engine_showcase/#forest).
+
+### Materials and lighting
 
 <table>
 
@@ -72,6 +86,7 @@ For access or licensing, contact [@Qervas](https://github.com/Qervas).
 
 ## Credits
 
+- After Rain uses Epic Games’ MetaHuman characters and Noto Sans JP and Noto Serif JP for signage.
 - The forest uses Epic Games’ Megaplants. Ground materials powered by [Poly Haven](https://polyhaven.com/).
 - The following models come from the Khronos glTF sample library:
   - FlightHelmet: CC0, donated by Microsoft.
