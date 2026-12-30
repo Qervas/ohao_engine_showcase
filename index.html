@@ -7,9 +7,9 @@
 <meta name="description" content="OHAO, a C++20 / Vulkan game engine built for AI agents, with a real-time renderer checked against its own path tracer.">
 <meta name="robots" content="noai, noimageai">
 <meta property="og:title" content="OHAO Engine">
-<meta property="og:description" content="Walk into Moonlight Arcade after rain. Compare OHAO’s hybrid renderer and real-time path tracer from the same crossing.">
-<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/images/after-rain.webp">
-<meta property="og:image:alt" content="Lanterns and neon reflected in the wet street outside Moonlight Arcade">
+<meta property="og:description" content="A C++20 / Vulkan engine and its path tracer. Watch The Dancer, a 36-second film with simulated dress, hair and water.">
+<meta property="og:image" content="https://qervas.github.io/ohao_engine_showcase/film/the-dancer.jpg">
+<meta property="og:image:alt" content="A woman in a red dress spins in shallow black water under one lamp">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
@@ -47,7 +47,7 @@
   section + section { border-top: 1px solid var(--rule); }
 
   .hero { position: relative; padding: 0; background: #000; }
-  .hero img { width: 100%; min-height: 480px; max-height: 90vh; object-fit: cover; object-position: 43% 40%; }
+  .hero img { width: 100%; min-height: 480px; max-height: 90vh; object-fit: cover; object-position: 0% 30%; }
   .hero__text .wrap { display: grid; justify-items: end; text-align: right; }
   .hero__text {
     position: absolute; inset: auto 0 0 0; padding: clamp(20px, 5vw, 64px) 0;
@@ -59,6 +59,8 @@
     font-size: clamp(3.4rem, 1rem + 11vw, 10rem);
   }
   .hero p { margin: 0.5em 0 0; font-size: clamp(1.05rem, 0.9rem + 0.6vw, 1.4rem); max-width: 40ch; color: #e2e2e2; }
+  .hero p.hero__links { max-width: none; }
+  .hero__links a { white-space: nowrap; }
   .hero__credit { position: absolute; top: 14px; right: 16px; font-size: 13px; color: #cfcfcf; }
 
   .note {
@@ -128,13 +130,13 @@
 <body>
 
 <header class="hero">
-  <img src="images/after-rain.webp" width="1920" height="1080" fetchpriority="high"
-       alt="A delivery truck and a lantern-lit stall flank the entrance to Moonlight Arcade after rain">
+  <img src="film/the-dancer-hair.jpg" width="1920" height="1080" fetchpriority="high"
+       alt="A woman with closed eyes, her long hair flying to the side with drops of water, from the film The Dancer">
   <div class="hero__text">
     <div class="wrap">
       <h1>OHAO</h1>
       <p>A game engine built for AI agents, with a Vulkan renderer and a path tracer.</p>
-      <p><a href="#the-dancer">The Dancer</a> &nbsp;·&nbsp; <a href="#after-rain">After Rain</a> &nbsp;·&nbsp; <a href="#forest">First light</a> &nbsp;·&nbsp; <a href="book/">Drawing Light</a></p>
+      <p class="hero__links"><a href="#the-dancer">The Dancer</a> &nbsp;·&nbsp; <a href="#after-rain">After Rain</a> &nbsp;·&nbsp; <a href="#forest">First light</a> &nbsp;·&nbsp; <a href="book/">Drawing Light</a></p>
     </div>
   </div>
 </header>
@@ -185,7 +187,7 @@
           <figcaption><strong>Midnight oden.</strong> A row of lanterns warms the counter across the street.</figcaption>
         </figure>
       </div>
-      <p class="caption">OHAO’s real-time path tracer rendered both close-ups and the <a href="images/after-rain.webp">full-resolution cover</a> with DLSS Ray Reconstruction.</p>
+      <p class="caption">OHAO’s real-time path tracer rendered both close-ups with DLSS Ray Reconstruction.</p>
     </div>
   </section>
 

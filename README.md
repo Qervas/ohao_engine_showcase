@@ -6,9 +6,9 @@
 tracer.**
 
 <p align="center">
-  <img src="images/after-rain.webp" width="100%" alt="Moonlight Arcade after rain, rendered with OHAO’s real-time path tracer">
+  <a href="https://qervas.github.io/ohao_engine_showcase/#the-dancer"><img src="film/the-dancer-loop.webp" width="100%" alt="A woman in a red dress spins in shallow black water, path traced in OHAO"></a>
   <br>
-  <sub>After Rain. <a href="https://qervas.github.io/ohao_engine_showcase/#after-rain">Compare Hybrid and real-time path tracing from the crossing</a>.</sub>
+  <sub>The Dancer. <a href="https://qervas.github.io/ohao_engine_showcase/#the-dancer">Watch the whole film with sound</a>.</sub>
 </p>
 
 ## What it is
@@ -26,8 +26,6 @@ All images are rendered by OHAO.
 
 ### The Dancer
 
-[![A woman in a red dress spins in shallow black water](film/the-dancer-loop.webp)](https://qervas.github.io/ohao_engine_showcase/#the-dancer)
-
 A 36-second short film. The dress, the hair and the water are simulated, and the offline path tracer rendered every frame
 on one laptop. [Watch it with sound](https://qervas.github.io/ohao_engine_showcase/#the-dancer); the credits are below the film.
 
@@ -37,7 +35,7 @@ on one laptop. [Watch it with sound](https://qervas.github.io/ohao_engine_showca
 | --- | --- |
 | ![Neon on the cab of a delivery truck](images/after-rain-cab-pt.webp) | ![A lantern-lit food stall](images/after-rain-food-pt.webp) |
 
-The cover and both close-ups use OHAO’s real-time path tracer with DLSS Ray Reconstruction.
+Both close-ups use OHAO’s real-time path tracer with DLSS Ray Reconstruction.
 [Drag across the wet road](https://qervas.github.io/ohao_engine_showcase/#after-rain) to compare the two renderers at the same instant.
 
 ### First light
