@@ -24,6 +24,13 @@ tracer.**
 
 All images are rendered by OHAO.
 
+### The Dancer
+
+[![A woman in a red dress spins in shallow black water](film/the-dancer-loop.webp)](https://qervas.github.io/ohao_engine_showcase/#the-dancer)
+
+A 36-second short film. The dress, the hair and the water are simulated, and the offline path tracer rendered every frame
+on one laptop. [Watch it with sound](https://qervas.github.io/ohao_engine_showcase/#the-dancer); the credits are below the film.
+
 ### After Rain
 
 | Night delivery | Midnight oden |

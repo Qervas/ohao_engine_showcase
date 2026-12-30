@@ -31,7 +31,8 @@
     font-family: "Archivo", system-ui, sans-serif; font-stretch: 100%;
     font-size: 17px; line-height: 1.6; font-weight: 400;
   }
-  img { display: block; max-width: 100%; height: auto; }
+  img, video { display: block; max-width: 100%; height: auto; }
+  video { margin-top: 28px; width: 100%; background: #000; }
   a { color: var(--ink); text-decoration-thickness: 1px; text-underline-offset: 3px; }
   a:hover { color: #fff; text-decoration-thickness: 2px; }
   :focus-visible { outline: 2px solid var(--reference); outline-offset: 3px; }
@@ -133,7 +134,7 @@
     <div class="wrap">
       <h1>OHAO</h1>
       <p>A game engine built for AI agents, with a Vulkan renderer and a path tracer.</p>
-      <p><a href="#after-rain">After Rain</a> &nbsp;·&nbsp; <a href="#forest">First light</a> &nbsp;·&nbsp; <a href="book/">Drawing Light</a></p>
+      <p><a href="#the-dancer">The Dancer</a> &nbsp;·&nbsp; <a href="#after-rain">After Rain</a> &nbsp;·&nbsp; <a href="#forest">First light</a> &nbsp;·&nbsp; <a href="book/">Drawing Light</a></p>
     </div>
   </div>
 </header>
@@ -146,6 +147,18 @@
 </div>
 
 <main>
+  <section id="the-dancer">
+    <div class="wrap">
+      <h2>The Dancer</h2>
+      <p class="prose">A 36-second short film. A woman dances alone in shallow black water. The dress, the hair and the water are simulated, and OHAO's offline path tracer rendered every frame on one laptop.</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="film/the-dancer.jpg" aria-label="The Dancer, a short film with music">
+        <source src="film/the-dancer.mp4" type="video/mp4">
+      </video>
+      <p class="caption">Best with sound. Rendered offline and denoised, not in real time: 792 frames in about three and a half hours, with the simulations and the denoising on top.</p>
+      <p class="caption">Motion capture, edited: Open Motion Project by ACCAD/The Ohio State University, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, and The 100STYLE Dataset - Ian Mason, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Voices, edited: <a href="https://doi.org/10.5281/zenodo.1203819">VocalSet</a> by Julia Wilkins, Prem Seetharaman, Alison Wahl and Bryan Pardo, CC BY 4.0. Instruments: VSCO 2 CE and University of Iowa Musical Instrument Samples. Character base: MetaHuman by Epic Games. Skin texture made with the help of Grok Imagine.</p>
+    </div>
+  </section>
+
   <section id="after-rain">
     <div class="wrap">
       <h2>After Rain</h2>
