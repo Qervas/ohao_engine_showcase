@@ -69,12 +69,10 @@ or [compare motion blur off and on](https://qervas.github.io/ohao_engine_showcas
     lacquered wood.</sub></td>
   </tr>
   <tr>
-    <td><img src="images/showcase_boombox.jpg" alt="The Boom Box in a room"></td>
-    <td><img src="images/showcase_slice_hud.jpg" alt="The first-person combat slice"></td>
+    <td colspan="2"><img src="images/showcase_boombox.jpg" alt="The Boom Box in a room"></td>
   </tr>
   <tr>
-    <td><sub><b>The Boom Box</b> in a lit room: its emissive panel, two lamps, TAA and bloom.</sub></td>
-    <td><sub><b>A first-person combat slice:</b> two skinned enemies, the player's arms and rifle, and the HUD.</sub></td>
+    <td colspan="2"><sub><b>The Boom Box</b> in a lit room: its emissive panel, two lamps, TAA and bloom.</sub></td>
   </tr>
 </table>
 
