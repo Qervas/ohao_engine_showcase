@@ -26,7 +26,7 @@ All images are rendered by OHAO.
 
 ### The Dancer
 
-A 36-second film. The dress, hair and water are simulated, and the offline path tracer rendered every frame on my laptop.
+A 40-second film. The dress, hair and water are simulated, and the offline path tracer rendered every frame on my laptop.
 [Watch it with sound](https://qervas.github.io/ohao_engine_showcase/#the-dancer). The credits are under the film.
 
 ### After Rain
